@@ -20,7 +20,7 @@ export const ADVISORS = ['sonnet', 'opus', 'fable'] as const
 export const agentName = (harness: string) => agentCapabilities(harness).name
 export const harnessOf = harnessId
 /** Another agent as the member's agent sees it: installed or not, and its profiles with the providers each connected. */
-export type AgentInfo = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[]; error?: string }
+export type AgentInfo = { harness: string; installed: boolean; version: string | null; profiles: { name: string; pool?: boolean; providers: string[] }[]; error?: string }
 const STATUSES = new Set<SessionStatus>(['working', 'waiting', 'idle', 'stopped', 'error'])
 type CatalogModel = { supportsSupervisor?: boolean; value: string; displayName: string; supportedEffortLevels?: string[] }
 const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/

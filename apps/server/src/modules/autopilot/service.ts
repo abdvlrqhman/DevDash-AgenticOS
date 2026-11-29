@@ -831,6 +831,13 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       const model = p.svModel?.trim() ?? (harness === r.sv_harness ? r.sv_model : harness === 'claude' ? DEFAULTS.svModel : '')
       const sameModel = harness === r.sv_harness && profile === r.sv_profile && model === r.sv_model
       const effort = p.svEffort !== undefined ? p.svEffort : sameModel ? r.sv_effort : null
+      if (harness === 'opencode' && /^account-pool(?:-[0-9]+)?$/.test(profile) && (p.svProfile !== undefined || p.svHarness !== undefined)) {
+        const { agents } = await claude.profiles(user)
+        if (agents.find(a => a.harness === harness)?.profiles.some(entry => entry.name === profile && entry.pool)) {
+          throw new AppError(400, 'bad_profile', 'Account pool profiles support interactive sessions only.')
+        }
+        if (JSON.stringify(settingsOf(r)) !== JSON.stringify(settingsOf(row(user.id)))) throw new AppError(409, 'settings_changed', 'Autopilot settings changed while checking the profile. Try again.')
+      }
       if (harness === 't3code' && profile !== 'default') throw new AppError(400, 'bad_profile', 'T3 Code uses your default member connection.')
       if (effort && (harness !== 't3code' || !model)) throw new AppError(400, 'bad_effort', 'Choose a T3 Code model for the supervisor thinking level.')
       if (harness === 't3code' && (p.svHarness !== undefined || p.svProfile !== undefined || p.svModel !== undefined || p.svEffort !== undefined)) {

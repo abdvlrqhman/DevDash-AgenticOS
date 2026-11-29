@@ -69,3 +69,11 @@ Open **MCP servers** below **Skills** to inspect or change a member’s provider
 A member can also ask Hamasa to list connections or create and edit one. Writes require a message typed by the owner. The **Provider skills** section reads the member’s installed skills in place, including shared skills and the skills reported by their T3 providers.
 
 When a followed session finishes, Hamasa uses the follow goal and the member’s Autopilot rules to decide how to continue. An eligible progress-only update gets one more wake for the same activity. Hamasa can explicitly pause for member input with `follow_wait`.
+
+## Pooled provider accounts in DevDash
+
+Open **Agent setup → Account pool** and add a Codex, Antigravity or Claude account. Complete the provider sign-in in the DevDash terminal. Repeat for each account, then press **Refresh**. In **New session**, select **OpenCode**, the **account-pool** profile and a model. CLIProxyAPI balances requests across signed-in accounts eligible for that model. T3 Code sessions continue to use their configured T3 provider instance.
+
+First-time setup downloads the pinned CLIProxyAPI v8.1.8 Linux binary and verifies its SHA-256 digest. The proxy listens on member-local HTTPS and requires a client key. Each member’s accounts, proxy configuration, key and certificate live under their private `~/.opencode-profiles/account-pool/`. If the name is taken, setup chooses a numbered profile. Back up that directory privately to preserve sign-ins. The executable cache is separate, under `~/.cache/devdash/account-pool/`. Setup can be repeated after a DevDash upgrade.
+
+The proxy runs in the member’s dedicated `devdash-pool` tmux server. To stop it, run `tmux -L devdash-pool kill-session -t '=account-pool'` as the member, using the profile name shown in Agent setup. Opening a pooled model picker or session starts it again.

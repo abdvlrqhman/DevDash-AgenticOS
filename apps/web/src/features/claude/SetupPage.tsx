@@ -24,7 +24,7 @@ import { effortLevels, type ModelInfo } from './models'
 type Profile = { name: string; loggedIn: boolean; authMethod: string | null; email: string | null; plan: string | null; memory: boolean }
 type Defaults = { harness: string; profile: string; model: string | null; effort: string | null; permission_mode: string; open_in: 'chat' | 'cli' }
 /** Another coding agent on this server, as the member's agent sees it (apps/agent/src/harness.ts). */
-type Agent = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[]; error?: string }
+type Agent = { harness: string; installed: boolean; version: string | null; profiles: { name: string; pool?: boolean; providers: string[] }[]; error?: string }
 
 const profileName = (p: Profile) => (p.name === 'default' ? 'Default' : p.name)
 
@@ -84,6 +84,21 @@ export function SetupPage() {
         </Group>
         {!q.isPending && profiles.length > 0 && <MemorySection profiles={profiles} />}
         {q.data && <OpenCodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'opencode')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `oc-${kind}-${p}` } })} />}
+        {q.data?.agents.some(a => a.harness === 'opencode' && a.installed) && (
+          <Group title="Account pool" description="Add multiple accounts, then choose the pooled OpenCode profile in New session. Requests rotate among accounts that offer the selected model.">
+            <div className="flex flex-wrap gap-2">
+              {(['Codex', 'Antigravity', 'Claude'] as const).map(provider => (
+                <Button key={provider} size="sm" variant="outline" onClick={() => navigate({ to: '/terminal', search: { open: `pool-${provider.toLowerCase()}` } })}>
+                  <Plus />Add {provider} account
+                </Button>
+              ))}
+              <Button size="sm" variant="ghost" disabled={q.isFetching} onClick={() => {
+                void q.refetch()
+                void qc.invalidateQueries({ queryKey: ['claude', 'commands', 'opencode'] })
+              }}><RotateCw />Refresh</Button>
+            </div>
+          </Group>
+        )}
         {q.data && <T3CodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 't3code')} onTerminal={(tab) => navigate({ to: '/terminal', search: { open: tab } })} />}
         {q.data && <DefaultsCard profiles={profiles} agents={q.data.agents as Agent[]} initial={q.data.defaults} />}
       </PageBody>
@@ -262,10 +277,10 @@ function OpenCodeSection({ agent, onConnect }: { agent: Agent | undefined; onCon
               <li key={p.name} className="flex items-center gap-3 rounded-xl px-3 py-3">
                 <span className="flex size-5 shrink-0 items-center justify-center"><StatusLight state={p.providers.length ? 'live' : 'idle'} /></span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{p.name === 'default' ? 'Default' : p.name}</span>
-                  <span className="block text-sm text-pretty text-muted-foreground">{p.providers.length ? p.providers.join(', ') : 'No provider connected. Its free models still work.'}</span>
+                  <span className="block truncate font-medium">{p.pool ? `Account pool · ${p.name}` : p.name === 'default' ? 'Default' : p.name}</span>
+                  <span className="block text-sm text-pretty text-muted-foreground">{p.providers.length ? p.providers.join(', ') : (p.pool ? 'Add an account below to get started.' : 'No provider connected. Its free models still work.')}</span>
                 </span>
-                <DropdownMenu>
+                {!p.pool && <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button size="sm" variant={p.providers.length ? 'ghost' : 'default'} className={p.providers.length ? 'hover:bg-surface-2 dark:hover:bg-surface-2' : undefined}>
                       <LogIn />{p.providers.length ? 'Connect another' : 'Sign in'}<ChevronDown />
@@ -278,7 +293,7 @@ function OpenCodeSection({ agent, onConnect }: { agent: Agent | undefined; onCon
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuContent>
-                </DropdownMenu>
+                </DropdownMenu>}
               </li>
             ))}
           </ul>

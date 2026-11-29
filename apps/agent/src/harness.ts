@@ -15,6 +15,7 @@ import {
 import { guestMay } from './guest.ts'
 import type { PermissionResult } from './sdk.ts'
 import { hasSession, tmux } from './tmux.ts'
+import { isPool, poolAccounts, poolProvider } from './account-pool.ts'
 import * as opencode from './opencode.ts'
 import * as t3code from './t3code.ts'
 import { supervisorText } from './t3-supervisor.ts'
@@ -72,6 +73,16 @@ export const AGENTS: Record<string, Agent> = {
     acpArgs: [fileURLToPath(new URL('./t3-acp.ts', import.meta.url))], cliArgs: () => { throw new Error('T3 Code sessions use Chat.') },
     loginArgs: () => { throw new Error('Configure your T3 Code integration connection.') }, signIns: {}, modeFor: (m) => m, commands: [],
   },
+}
+async function sessionEnvironment(agent: Agent, profile: string, options: Parameters<Agent['sessionEnv']>[0]) {
+  if (agent !== AGENTS.opencode || !isPool(profile)) return agent.sessionEnv(options)
+  const pool = await poolProvider(profile)
+  const models = pool.ids.map(id => `devdash-pool/${id}`)
+  const model = options.model || models[0]
+  if (!model || !models.includes(model)) throw new Error('Choose an available account pool model in Agent setup.')
+  return { ...agent.sessionEnv(options), ...pool.env,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...opencode.config(options), ...pool.config, model }),
+  }
 }
 export const isAcp = (harness: unknown): harness is string => typeof harness === 'string' && Object.hasOwn(AGENTS, harness)
 const agentOf = (harness: string) => {
@@ -290,7 +301,7 @@ async function startChat(l: Launch, configureSelection = false): Promise<Chat> {
   const hideSkills = (await sessionSkills(l.cwd).catch(() => null))?.hide
   const child = spawn(agent.bin, agent.acpArgs, {
     cwd: l.cwd,
-    env: { ...process.env, ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, hideSkills, permissionMode: l.permissionMode, model: l.model, effort: l.effort, title: l.title }) },
+    env: { ...process.env, ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...await sessionEnvironment(agent, l.profile, { rulesFile, mcp, hideSkills, permissionMode: l.permissionMode, model: l.model, effort: l.effort, title: l.title }) },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   child.stderr!.on('data', (d: Buffer) => console.error(`[${l.id.slice(0, 8)}] ${d.toString().trimEnd().slice(0, 2000)}`))
@@ -385,6 +396,14 @@ const option = (c: Chat, category: string) => c.config.find((o) => o.category ==
 async function applyModel(c: Chat, model: string | null) {
   const o = option(c, 'model')
   if (o?.currentValue) c.model = o.currentValue
+  if (c.agent === AGENTS.opencode && isPool(c.launch.profile)) {
+    if (!o || (model && !model.startsWith('devdash-pool/'))) throw new Error('Choose an account pool model.')
+    if (model && model !== o.currentValue) await setConfig(c, o.id, model)
+    const active = option(c, 'model')?.currentValue
+    if (!active?.startsWith('devdash-pool/') || (model && active !== model)) throw new Error('OpenCode did not select the requested account pool model.')
+    c.model = active
+    return
+  }
   if (!o || !model || model === o.currentValue) return
   await setConfig(c, o.id, model).catch((err: Error) => {
     emit({ ev: 'claude.status', id: c.launch.id, status: c.status, detail: `Model ${model} isn't available: ${err.message}`.slice(0, 300) })
@@ -831,7 +850,7 @@ export const openCli = (l: Launch, cols: number, rows: number) => serial(l.id, a
   }
   for (const [name, s] of Object.entries(tn?.mcpServers ?? {})) mcp[name] = { type: 'remote', url: (s as { url: string }).url }
   const hideSkills = (await sessionSkills(l.cwd).catch(() => null))?.hide
-  const env = { ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, cliMode: l.permissionMode, nativeId, hideSkills }) }
+  const env = { ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...await sessionEnvironment(agent, l.profile, { rulesFile, mcp, model: l.model, cliMode: l.permissionMode, nativeId, hideSkills }) }
   try {
     await tmux('new-session', '-d', '-s', cliSession(l.id), '-c', l.cwd, '-x', String(cols), '-y', String(rows),
       ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), agent.bin, ...agent.cliArgs(nativeId))
@@ -934,6 +953,10 @@ export const t3ConsumeResetCredit = (input: Parameters<typeof t3code.consumeRese
 export async function commandsAndModels(harness: string, profile: string, selected?: string, supervisor = false) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
   const agent = agentOf(harness)
+  if (harness === 'opencode' && isPool(profile)) {
+    const ids = supervisor ? [] : (await poolProvider(profile)).ids
+    return { commands: agent.commands, models: ids.map((id): ModelChoice => ({ value: `devdash-pool/${id}`, displayName: id, group: 'Account pool' })) }
+  }
   const forSupervisor = harness === 't3code' && supervisor
   const rev = harness === 't3code' ? `:${t3code.settingsRevision()}` : ''
   const key = `${harness}:${profile}${forSupervisor ? ':supervisor' : ''}${rev}`
@@ -1003,7 +1026,7 @@ export async function agents() {
     if (harness === 't3code') return t3code.info()
     if (!a.installed()) return { harness, installed: false, version: null, profiles: [] }
     const [profiles, version] = await Promise.all([
-      Promise.all(a.profileNames().map(async (name) => ({ name, providers: await providersOf(harness, a, name) }))),
+      Promise.all(a.profileNames().map(async (name) => (isPool(name) ? { name, pool: true, providers: poolAccounts(name) } : { name, providers: await providersOf(harness, a, name) }))),
       a.version(),
     ])
     return { harness, installed: true, version, profiles, providers: profiles.find((p) => p.name === 'default')?.providers ?? [] }
@@ -1017,6 +1040,7 @@ export async function agents() {
 export async function complete(harness: string, profile: string, prompt: string, o: { model?: string; system?: string; effort?: string } = {}) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
   const agent = agentOf(harness)
+  if (harness === 'opencode' && isPool(profile)) throw new Error('Account pool profiles support interactive sessions only.')
   if (harness === 't3code') {
     if (profile !== 'default' || !o.model) throw new Error('Choose a T3 Code supervisor model from your connected account.')
     const target = await t3code.supervisorTarget(o.model, o.effort)

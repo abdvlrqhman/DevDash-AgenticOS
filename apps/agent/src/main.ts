@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 import { createServer, type Socket } from 'node:net'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
+import { setupScript as accountPoolSetup } from './account-pool.ts'
 import * as claude from './claude.ts'
 import * as harness from './harness.ts'
 import * as services from './services.ts'
@@ -58,6 +59,8 @@ async function ensureTerminal(name: string, cols: number, rows: number) {
     return void (await tmux(...base, ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...args))
   }
   // OpenCode's sign-ins (oc-<kind>-<profile>: any provider, its own account, its Go key), else a Claude profile's.
+  const poolLogin = /^pool-(codex|antigravity|claude)$/.exec(name)
+  if (poolLogin) return void (await tmux(...base, accountPoolSetup, poolLogin[1]!))
   const other = /^oc-(login|acct|go)-(.+)$/.exec(name)
   if (other) {
     const { env, args } = harness.loginCommand('opencode', other[2]!, other[1]!)

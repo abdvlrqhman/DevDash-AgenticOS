@@ -230,7 +230,7 @@ function SupervisorForm({ supervisor, onSaved }: { supervisor: Supervisor; onSav
     !== JSON.stringify({ harness: supervisor.harness, profile: supervisor.profile, model: supervisor.model, effort: supervisor.effort, dailyCap: supervisor.dailyCap })
 
   const profiles = useQuery(profilesQuery)
-  const agents = (profiles.data?.agents as { harness: string; installed: boolean; profiles: { name: string }[] }[] | undefined) ?? []
+  const agents = (profiles.data?.agents as { harness: string; installed: boolean; profiles: { name: string; pool?: boolean }[] }[] | undefined) ?? []
   const claudeProfiles = (profiles.data?.profiles as { name: string; loggedIn: boolean }[] | undefined) ?? []
   const installed = agents.filter((a) => a.installed).map((a) => a.harness)
   const availableAgents: Harness[] = (['claude' as const, ...installed.filter((h) => h !== 'claude')]).filter(
@@ -239,7 +239,7 @@ function SupervisorForm({ supervisor, onSaved }: { supervisor: Supervisor; onSav
 
   const agentProfiles = v.harness === 'claude'
     ? claudeProfiles.map((p) => p.name)
-    : (agents.find((a) => a.harness === v.harness)?.profiles ?? []).map((p) => p.name)
+    : (agents.find((a) => a.harness === v.harness)?.profiles ?? []).filter(p => !p.pool).map((p) => p.name)
 
   const harness = harnessOf(v)
   const t3 = harness === 't3code'
