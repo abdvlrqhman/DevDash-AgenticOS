@@ -8,6 +8,8 @@ import { createServer, type Socket } from 'node:net'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import { setupScript as accountPoolSetup } from './account-pool.ts'
+import { startPoolCollector, poolTokenUsage } from './account-pool-usage.ts'
+import { poolLimits } from './account-pool-limits.ts'
 import * as claude from './claude.ts'
 import * as harness from './harness.ts'
 import * as services from './services.ts'
@@ -150,6 +152,11 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
     ...(typeof r.url === 'string' && r.url ? { url: r.url } : {}),
     ...(typeof r.baseDir === 'string' && r.baseDir ? { baseDir: r.baseDir } : {}),
   }),
+  'pool.usage.limits': async (r) => ({ accounts: await poolLimits(r.refresh === true) }),
+  'pool.usage.tokens': async (r) => ({ accounts: poolTokenUsage(
+    r.period === 'day' || r.period === 'week' || r.period === 'quarter' ? r.period : 'month',
+    typeof r.tz === 'string' ? r.tz : 'UTC',
+  ) }),
   't3.pool.sync': () => harness.syncT3Pool(),
   't3.disconnect': async () => harness.disconnectT3(),
   't3.usage.limits': async (r) => harness.t3UsageLimits({ refresh: r.refresh === true }),
@@ -371,5 +378,6 @@ void skills.syncProfiles().catch((err: Error) => console.error('skills:', err.me
 // The member's tailnet node comes back after the server restarts (tailscale.ts resume), if they're connected.
 void tailscale.resume().catch((err: Error) => console.error('tailscale:', err.message))
 // Prewarm the member's T3 Code model picker in the background so opening a session never waits on cold discovery.
+startPoolCollector()
 harness.backfillT3Pool()
 harness.warmT3()

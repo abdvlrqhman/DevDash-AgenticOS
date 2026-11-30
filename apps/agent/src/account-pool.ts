@@ -1,12 +1,13 @@
 // A pooled profile is opt-in. Only the generated provider overlay is passed to OpenCode.
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { get } from 'node:https'
+import { Agent, get } from 'node:https'
+import { connect } from 'node:tls'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { assertRegularMemberUid } from './t3-local.ts'
+import { assertMemberConnection, assertMemberEndpoint, assertRegularMemberUid } from './t3-local.ts'
 
 export const setupScript = fileURLToPath(new URL('../../../deploy/account-pool.sh', import.meta.url))
 const run = promisify(execFile)
@@ -24,18 +25,50 @@ export function poolAccounts(profile: string): string[] {
   } catch { return [] }
 }
 
-async function catalog(dir: string, port: number, key?: string): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = get({ hostname: '127.0.0.1', port, path: '/v1/models', ca: readFileSync(join(dir, 'tls.pem')),
-      signal: AbortSignal.timeout(2500), agent: false, headers: key ? { Authorization: `Bearer ${key}` } : {} }, res => {
-      let body = ''
-      res.setEncoding('utf8').on('data', (part: string) => {
-        body += part
-        if (body.length > 1024 * 1024) res.destroy(new Error('Account pool catalog is too large.'))
-      }).on('error', reject).on('end', () => resolve({ status: res.statusCode ?? 0, body }))
+export const poolUsagePath = '/v8/management/observability/usage/queue?count=32'
+export async function poolGet(port: number, ca: string, path: '/v1/models' | typeof poolUsagePath, key?: string): Promise<{ status: number; body: string }> {
+  if (path !== '/v1/models' && path !== poolUsagePath) throw new Error('Unsupported pool operation.')
+  await assertMemberEndpoint('http://127.0.0.1:' + port + '/mcp')
+  const agent = new Agent({ keepAlive: false })
+  const signal = AbortSignal.timeout(path === '/v1/models' ? 2500 : 5000)
+  // The Agent can write credentials only after both certificate and connected peer ownership checks.
+  agent.createConnection = (_options, callback) => {
+    const socket = connect({ host: '127.0.0.1', port, ca, rejectUnauthorized: true })
+    const abort = () => socket.destroy(new Error('Account pool connection timed out.'))
+    const failed = (err: Error) => callback!(err, socket)
+    socket.once('error', failed)
+    socket.once('close', () => signal.removeEventListener('abort', abort))
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    socket.once('secureConnect', () => {
+      void assertMemberConnection(socket).then(() => {
+        if (socket.destroyed) return
+        socket.removeListener('error', failed)
+        callback!(null, socket)
+      }, () => socket.destroy(new Error('Unverified account pool peer.')))
     })
-    req.on('error', reject)
-  })
+    return undefined
+  }
+  try {
+    return await new Promise((resolve, reject) => {
+      const req = get({ hostname: '127.0.0.1', port, path, agent, signal,
+        headers: key ? { Authorization: 'Bearer ' + key } : {} }, res => {
+        const chunks: Buffer[] = []
+        const limit = (path === '/v1/models' ? 1 : 8) * 1024 * 1024
+        let bytes = 0
+        res.on('error', reject).on('data', (chunk: Buffer) => {
+          bytes += chunk.length
+          if (bytes > limit) res.destroy(new Error('Oversized account pool response.'))
+          else if (key && res.statusCode === 200) chunks.push(chunk)
+        }).on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString() }))
+      })
+      req.on('error', reject)
+    })
+  } finally { agent.destroy() }
+}
+
+function catalog(dir: string, port: number, key?: string) {
+  return poolGet(port, readFileSync(join(dir, 'tls.pem'), 'utf8'), '/v1/models', key)
 }
 
 export async function poolProvider(profile: string) {

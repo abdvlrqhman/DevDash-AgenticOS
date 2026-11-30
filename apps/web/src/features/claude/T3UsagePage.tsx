@@ -104,6 +104,22 @@ export function T3UsagePage() {
     enabled: tab !== 'limits',
   })
 
+  const poolLimitsQ = useQuery({
+    queryKey: ['pool-usage', 'limits'],
+    queryFn: () => unwrap(api.api.claude.pool.limits.$get({ query: {} })),
+    enabled: tab === 'limits', refetchInterval: 30_000,
+  })
+  const poolTokensQ = useQuery({
+    queryKey: ['pool-usage', 'tokens', period, tz],
+    queryFn: () => unwrap(api.api.claude.pool.tokens.$get({ query: { period, tz } })),
+    enabled: tab === 'tokens', refetchInterval: 15_000,
+  })
+  const refreshPoolLimits = useMutation({
+    mutationFn: () => unwrap(api.api.claude.pool.limits.$get({ query: { refresh: 'true' } })),
+    onSuccess: data => qc.setQueryData(['pool-usage', 'limits'], data),
+    onError: err => toast.error(err.message),
+  })
+
   const refreshLimits = useMutation({
     mutationFn: () => unwrap(api.api.claude.t3.usage.limits.$get({ query: { refresh: 'true' } })),
     onSuccess: (data) => {
@@ -178,8 +194,8 @@ export function T3UsagePage() {
                 size="icon-sm"
                 variant="outline"
                 className="sm:h-7 sm:w-auto sm:px-3"
-                disabled={refreshLimits.isPending || limitsQ.isPending || !activeConnected}
-                onClick={() => refreshLimits.mutate()}
+                disabled={refreshLimits.isPending || refreshPoolLimits.isPending || limitsQ.isPending}
+                onClick={() => { refreshPoolLimits.mutate(); if (activeConnected) refreshLimits.mutate() }}
                 aria-label="Refresh limits"
                 title="Refresh limits"
               >
@@ -204,8 +220,8 @@ export function T3UsagePage() {
                   size="icon-sm"
                   variant="outline"
                   className="sm:h-7 sm:w-auto sm:px-3"
-                  disabled={refreshSummary.isPending || summaryQ.isPending || !activeConnected}
-                  onClick={() => refreshSummary.mutate()}
+                  disabled={refreshSummary.isPending || summaryQ.isPending || (!activeConnected && tab === 'price')}
+                  onClick={() => { if (tab === 'tokens') void poolTokensQ.refetch(); if (activeConnected) refreshSummary.mutate() }}
                   aria-label="Refresh usage"
                   title="Refresh usage"
                 >
@@ -227,7 +243,7 @@ export function T3UsagePage() {
             <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-muted-foreground">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-foreground">
                 <Gauge className="size-3.5 text-muted-foreground" />
-                T3 Code only
+                T3 Code & account pool
               </span>
               {activeConnected && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-surface px-2.5 py-0.5 text-xs tabular-nums text-muted-foreground">
@@ -245,7 +261,7 @@ export function T3UsagePage() {
                 </span>
               )}
               <span className="hidden md:inline">
-                Rate limits, processed tokens, and model pricing from your T3 Code instance.
+                Rate limits, processed tokens, and model pricing.
               </span>
             </div>
           </div>
@@ -329,10 +345,54 @@ export function T3UsagePage() {
           )}
         </div>
 
+        {tab === 'limits' && poolLimitsQ.error && <ErrorAlert error={poolLimitsQ.error} />}
+        {tab === 'limits' && Boolean(poolLimitsQ.data?.accounts.length) && (
+          <section aria-label="Pooled account limits" className="flex min-w-0 flex-col gap-3">
+            <h2 className="font-semibold">Pooled account limits</h2>
+            <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+              {poolLimitsQ.data?.accounts.map(a => (
+                <article key={a.id} className="flex min-w-0 flex-col gap-3 rounded-2xl bg-surface p-4">
+                  <div>
+                    <h3 className="break-words text-sm font-semibold">{a.label}</h3>
+                    <p className="text-xs text-muted-foreground">{providerLabel(a.driver)}{a.checked ? ' · Checked ' + formatLiveAge(new Date(a.checked).toISOString(), nowMs) : ''}</p>
+                  </div>
+                  {a.windows.map(w => <LimitWindowRow key={w.id} window={{ ...w, label: [w.group, w.label].filter(Boolean).join(' · ') }} color={providerColor(a.driver)} nowMs={nowMs} />)}
+                  {a.message && <p className="text-xs text-muted-foreground">{a.message}</p>}
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+        {tab === 'tokens' && poolTokensQ.error && <ErrorAlert error={poolTokensQ.error} />}
+        {tab === 'tokens' && Boolean(poolTokensQ.data?.accounts.length) && (
+          <section aria-label="Pooled account tokens" className="flex min-w-0 flex-col gap-3">
+            <div>
+              <h2 className="font-semibold">Pooled account tokens</h2>
+              <p className="text-xs text-muted-foreground">Requests through your pool in the selected period. Input includes cached reads.</p>
+            </div>
+            <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+              {poolTokensQ.data?.accounts.map(a => (
+                <article key={a.id} className="min-w-0 rounded-2xl bg-surface p-4">
+                  <h3 className="break-words text-sm font-semibold">{a.label}</h3>
+                  <p className="text-xs text-muted-foreground">{providerLabel(a.driver)}{a.started ? ' · Tracked since ' + new Date(a.started).toLocaleDateString() : ''}</p>
+                  {a.tokens ? (
+                    <dl className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                      {([['Total', a.tokens.total], ['Input', a.tokens.input], ['Cached reads', a.tokens.cached], ['Output', a.tokens.output]] as const).map(([label, value]) => (
+                        <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-medium tabular-nums">{formatInt(value)}</dd></div>
+                      ))}
+                    </dl>
+                  ) : <p className="mt-2 text-xs text-muted-foreground">Waiting for the pool's usage collector.</p>}
+                  {a.checked && nowMs - a.checked > 60_000 && <p className="mt-2 text-xs text-muted-foreground">Last collected {formatLiveAge(new Date(a.checked).toISOString(), nowMs)}.</p>}
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
         {!activeConnected ? (
           <div className="flex min-w-0 flex-col items-start gap-4 rounded-2xl bg-surface p-5 sm:p-6 md:p-8">
             <div className="flex max-w-prose flex-col gap-1.5">
-              <h2 className="text-base sm:text-lg font-semibold tracking-[-0.015em]">Connect T3 Code to view usage</h2>
+              <h2 className="text-base sm:text-lg font-semibold tracking-[-0.015em]">Connect T3 Code to view session usage</h2>
               <p className="text-sm text-pretty text-muted-foreground">
                 {(tab === 'limits' ? limitsQ.data?.error : summaryQ.data?.error)
                   || 'Usage reads rate limits, token history, and model costs directly from your personal T3 Code service.'}

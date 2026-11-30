@@ -1,3 +1,5 @@
+import type { poolTokenUsage } from '../../../../agent/src/account-pool-usage.ts'
+import type { poolLimits } from '../../../../agent/src/account-pool-limits.ts'
 import { HARNESSES, agentCapabilities, harnessId, supportsPermissionMode, type Harness } from '../../../../../packages/agents/capabilities.ts'
 export { HARNESSES, agentCapabilities, type Harness } from '../../../../../packages/agents/capabilities.ts'
 import { randomUUID } from 'node:crypto'
@@ -1486,6 +1488,10 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     disconnectT3: (user: User) =>
       agents.request<{ removed: boolean; revoked: boolean }>(user.username, { op: 't3.disconnect' }, 25_000),
     /** Live rate-limit & quota windows across providers connected in this member's T3 Code instance. */
+    poolUsageLimits: (user: User, refresh: boolean) =>
+      agents.request<{ accounts: Awaited<ReturnType<typeof poolLimits>> }>(user.username, { op: 'pool.usage.limits', refresh }, 15_000),
+    poolUsageTokens: (user: User, period: string, tz: string) =>
+      agents.request<{ accounts: ReturnType<typeof poolTokenUsage> }>(user.username, { op: 'pool.usage.tokens', period, tz }),
     t3UsageLimits: (user: User, refresh = false) =>
       agents.request<{
         connected: boolean

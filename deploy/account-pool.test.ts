@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,8 +13,7 @@ test('repeated and concurrent account setup preserves the existing profile, clie
 }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'devdash-pool-'))
   try {
-    const setup = join(home, 'setup.sh')
-    copyFileSync(new URL('./account-pool.sh', import.meta.url), setup)
+    const setup = new URL('./account-pool.sh', import.meta.url).pathname
     const cache = join(home, '.cache/devdash/account-pool/8.1.8')
     mkdirSync(cache, { recursive: true })
     chmodSync(join(home, '.cache/devdash/account-pool'), 0o700)
@@ -30,6 +29,9 @@ test('repeated and concurrent account setup preserves the existing profile, clie
     const parsed = JSON.parse(cfg)
     assert.equal(parsed.server.host, '127.0.0.1')
     assert.equal(parsed.server.tls.enable, true)
+    assert.equal(parsed.observability.usage['usage-statistics-enabled'], true)
+    assert.match(parsed.management['secret-key'], /^\$2/)
+    assert.ok(!cfg.includes(readFileSync(join(pool, 'usage-key'), 'utf8')))
     assert.equal(parsed.routing.strategy, 'round-robin')
     assert.equal(statSync(pool).mode & 0o777, 0o700)
     assert.equal(statSync(join(pool, 'client-key')).mode & 0o777, 0o600)
@@ -39,7 +41,6 @@ test('repeated and concurrent account setup preserves the existing profile, clie
     assert.equal(readFileSync(join(pool, 'client-key'), 'utf8'), parsed.access['api-keys'][0])
     assert.equal(readFileSync(join(pool, 'accounts', 'fixture.json'), 'utf8'), '{}')
     // The interactive sign-in notifies this member's agent only after the CLI succeeds.
-    copyFileSync(new URL('./sync-t3-pool.mjs', import.meta.url), join(home, 'sync-t3-pool.mjs'))
     const socketPath = join(home, 'agent.sock')
     const received: unknown[] = []
     const agent = createServer(socket => socket.once('data', data => {

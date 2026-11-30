@@ -87,6 +87,8 @@ fi
 private_dir "$dir"
 private_dir "$dir/accounts"
 cd "$dir"
+# Keep sign-in and inference available if a customized configuration cannot be metered.
+node "$script_dir/../apps/agent/src/account-pool-config.ts" "$dir" || echo 'Token metering is unavailable for this pool.' >&2
 proxy=(/usr/bin/env -i "HOME=$HOME" "PATH=/usr/local/bin:/usr/bin:/bin" "LANG=${LANG:-C.UTF-8}" "TERM=${TERM:-xterm}" "$bin")
 # A separate tmux server keeps the proxy alive across DevDash upgrades and terminal closures.
 if ! tmux -L devdash-pool has-session -t "=$profile" 2>/dev/null; then
