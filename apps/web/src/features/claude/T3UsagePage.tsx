@@ -352,11 +352,17 @@ export function T3UsagePage() {
             <div className="grid min-w-0 gap-3 lg:grid-cols-2">
               {poolLimitsQ.data?.accounts.map(a => (
                 <article key={a.id} className="flex min-w-0 flex-col gap-3 rounded-2xl bg-surface p-4">
-                  <div>
-                    <h3 className="break-words text-sm font-semibold">{a.label}</h3>
-                    <p className="text-xs text-muted-foreground">{providerLabel(a.driver)}{a.checked ? ' · Checked ' + formatLiveAge(new Date(a.checked).toISOString(), nowMs) : ''}</p>
-                  </div>
-                  {a.windows.map(w => <LimitWindowRow key={w.id} window={{ ...w, label: [w.group, w.label].filter(Boolean).join(' · ') }} color={providerColor(a.driver)} nowMs={nowMs} />)}
+                  <header className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2">
+                      <span className="mt-2 size-2.5 shrink-0 rounded-full" style={{ backgroundColor: providerColor(a.driver) }} />
+                      <div className="min-w-0">
+                        <h3 className="font-semibold">{providerLabel(a.driver)}</h3>
+                        <p className="break-words text-xs text-muted-foreground">{[a.plan, a.label].filter(Boolean).join(' · ')}</p>
+                      </div>
+                    </div>
+                    {a.checked && <span className="text-xs text-muted-foreground">Checked {formatLiveAge(new Date(a.checked).toISOString(), nowMs)}</span>}
+                  </header>
+                  <LimitWindowGroups windows={a.windows} color={providerColor(a.driver)} nowMs={nowMs} />
                   {a.message && <p className="text-xs text-muted-foreground">{a.message}</p>}
                 </article>
               ))}
@@ -579,30 +585,7 @@ function LimitsSection({
                   )}
                 </header>
 
-                <div className="flex min-w-0 flex-col gap-3.5">
-                  {groupLimitWindows(acc.windows).map((grp, gi) => (
-                    <div
-                      key={grp.key}
-                      className={cn('flex min-w-0 flex-col gap-3', gi > 0 && 'border-t border-border/60 pt-3.5')}
-                    >
-                      {grp.group && (
-                        <div className="flex min-w-0 flex-col gap-0.5" title={grp.groupDetail ?? undefined}>
-                          <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            {grp.group}
-                          </span>
-                          {grp.groupDetail && (
-                            <span className="line-clamp-2 break-words text-[11px] leading-snug text-muted-foreground/80 sm:block sm:truncate">
-                              {grp.groupDetail}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {grp.windows.map((w) => (
-                        <LimitWindowRow key={w.id} window={w} color={color} nowMs={nowMs} />
-                      ))}
-                    </div>
-                  ))}
-                </div>
+                <LimitWindowGroups windows={acc.windows} color={color} nowMs={nowMs} />
 
                 {acc.resetCredits && acc.resetCredits.availableCount > 0 && (
                   <div className="flex min-w-0 flex-col gap-2 border-t pt-3 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -679,6 +662,35 @@ function LimitsSection({
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function LimitWindowGroups({ windows, color, nowMs }: { windows: T3LimitWindow[]; color: string; nowMs: number }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-3.5">
+      {groupLimitWindows(windows).map((grp, gi) => (
+        <div
+          key={grp.key}
+          className={cn('flex min-w-0 flex-col gap-3', gi > 0 && 'border-t border-border/60 pt-3.5')}
+        >
+          {grp.group && (
+            <div className="flex min-w-0 flex-col gap-0.5" title={grp.groupDetail ?? undefined}>
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {grp.group}
+              </span>
+              {grp.groupDetail && (
+                <span className="line-clamp-2 break-words text-[11px] leading-snug text-muted-foreground/80 sm:block sm:truncate">
+                  {grp.groupDetail}
+                </span>
+              )}
+            </div>
+          )}
+          {grp.windows.map((w) => (
+            <LimitWindowRow key={w.id} window={w} color={color} nowMs={nowMs} />
+          ))}
+        </div>
+      ))}
     </div>
   )
 }

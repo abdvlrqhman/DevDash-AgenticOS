@@ -427,6 +427,50 @@ export function parseAntigravityPlanInfo(licensesRaw: unknown, loadCodeAssistRaw
   return { plan: null, externalUsage: null }
 }
 
+export async function readAntigravityQuota(
+  request: (url: string, init: { method: 'GET' | 'POST'; body?: string }) => Promise<{ data: unknown }>,
+  projectId: string | null,
+  needPlan: boolean,
+) {
+  const [aicodeQuotaRes, licensesRes] = await Promise.all([
+    request(`${AICODE_ORIGIN}/v1alpha/remote:getUserQuotaSummary`, { method: 'GET' }),
+    needPlan
+      ? request(`${AICODE_ORIGIN}/v1alpha:fetchLicenses`, { method: 'GET' })
+      : Promise.resolve({ status: 200, data: null }),
+  ])
+
+  let windows = parseAntigravityQuotaSummary(aicodeQuotaRes.data)
+  let lcaData: unknown = null
+
+  if (windows.length === 0) {
+    const projectPayload = projectId ? JSON.stringify({ project: projectId }) : '{}'
+    for (const origin of [DAILY_CLOUDCODE_ORIGIN, CLOUDCODE_ORIGIN]) {
+      const [ccSummary, ccModels, ccLca] = await Promise.all([
+        request(`${origin}/v1internal:retrieveUserQuotaSummary`, { method: 'POST', body: projectPayload }),
+        request(`${origin}/v1internal:fetchAvailableModels`, { method: 'POST', body: projectPayload }),
+        needPlan
+          ? request(`${origin}/v1internal:loadCodeAssist`, {
+              method: 'POST',
+              body: JSON.stringify({
+                metadata: { ideType: 'ANTIGRAVITY', platform: 'PLATFORM_UNSPECIFIED', pluginType: 'GEMINI' },
+              }),
+            })
+          : Promise.resolve({ status: 200, data: null }),
+      ])
+      if (ccLca.data) lcaData = ccLca.data
+      const ccWindows = parseAntigravityQuotaSummary(ccSummary.data)
+      const hasGeminiGroup = ccWindows.some((w) => /gemini/i.test(w.group ?? w.label))
+      const geminiFallback = hasGeminiGroup ? null : parseCloudCodeGeminiFallback(ccModels.data)
+      windows = [
+        ...(geminiFallback ? [geminiFallback] : []),
+        ...ccWindows,
+      ]
+      if (windows.length > 0) break
+    }
+  }
+  return { windows, planInfo: parseAntigravityPlanInfo(licensesRes.data, lcaData) }
+}
+
 export async function getAntigravityUsageLimits(opts: {
   baseDir: string
   instanceId: string
@@ -496,49 +540,12 @@ export async function getAntigravityUsageLimits(opts: {
         || cachedPlan.fingerprint !== creds.fingerprint
         || nowMs - cachedPlan.fetchedAtMs >= PLAN_FRESH_MS
 
-      const [aicodeQuotaRes, licensesRes] = await Promise.all([
-        callAuthedJson(`${AICODE_ORIGIN}/v1alpha/remote:getUserQuotaSummary`, { method: 'GET' }),
-        needPlan
-          ? callAuthedJson(`${AICODE_ORIGIN}/v1alpha:fetchLicenses`, { method: 'GET' })
-          : Promise.resolve({ status: 200, data: null }),
-      ])
-
-      let windows = parseAntigravityQuotaSummary(aicodeQuotaRes.data)
-      let lcaData: unknown = null
-
-      if (windows.length === 0) {
-        const projectPayload = creds.projectId ? JSON.stringify({ project: creds.projectId }) : '{}'
-        for (const origin of [DAILY_CLOUDCODE_ORIGIN, CLOUDCODE_ORIGIN]) {
-          const [ccSummary, ccModels, ccLca] = await Promise.all([
-            callAuthedJson(`${origin}/v1internal:retrieveUserQuotaSummary`, { method: 'POST', body: projectPayload }),
-            callAuthedJson(`${origin}/v1internal:fetchAvailableModels`, { method: 'POST', body: projectPayload }),
-            needPlan
-              ? callAuthedJson(`${origin}/v1internal:loadCodeAssist`, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    metadata: { ideType: 'ANTIGRAVITY', platform: 'PLATFORM_UNSPECIFIED', pluginType: 'GEMINI' },
-                  }),
-                })
-              : Promise.resolve({ status: 200, data: null }),
-          ])
-          if (ccLca.data) lcaData = ccLca.data
-          const ccWindows = parseAntigravityQuotaSummary(ccSummary.data)
-          const hasGeminiGroup = ccWindows.some((w) => /gemini/i.test(w.group ?? w.label))
-          const geminiFallback = hasGeminiGroup ? null : parseCloudCodeGeminiFallback(ccModels.data)
-          windows = [
-            ...(geminiFallback ? [geminiFallback] : []),
-            ...ccWindows,
-          ]
-          if (windows.length > 0) break
-        }
-      }
-
+      const { windows, planInfo } = await readAntigravityQuota(callAuthedJson, creds.projectId, Boolean(needPlan))
       let plan = cachedPlan?.fingerprint === creds.fingerprint ? cachedPlan.plan : null
       let externalUsage = cachedPlan?.fingerprint === creds.fingerprint ? cachedPlan.externalUsage : null
       if (needPlan) {
-        const parsedPlan = parseAntigravityPlanInfo(licensesRes.data, lcaData)
-        plan = parsedPlan.plan ?? plan
-        externalUsage = parsedPlan.externalUsage ?? externalUsage
+        plan = planInfo.plan ?? plan
+        externalUsage = planInfo.externalUsage ?? externalUsage
         planCache.set(cacheKey, {
           fingerprint: creds.fingerprint,
           fetchedAtMs: nowMs,

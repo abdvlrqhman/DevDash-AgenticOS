@@ -53,10 +53,28 @@ test('linked accounts keep isolated quota probes and durable, period-filtered pr
           return Response.json({ rate_limit: { primary_window: { used_percent: name === 'a' ? 23 : 75, limit_window_seconds: 18000, reset_at: 1820000000 } } })
         }
         if (account.driver === 'claude') return Response.json({ five_hour: { utilization: 0 }, seven_day: null })
-        assert.equal(new URL(String(url)).hostname, 'aicode.googleapis.com')
-        return Response.json({ groups: [{ buckets: [{ remainingFraction: 0.5 }] }] })
+        if (String(url).endsWith('fetchLicenses')) return Response.json({})
+        if (String(url).endsWith('getUserQuotaSummary')) return new Response(null, { status: 403 })
+        assert.equal(new URL(String(url)).hostname, 'daily-cloudcode-pa.googleapis.com')
+        if (String(url).endsWith('loadCodeAssist')) return Response.json({ paidTier: { name: 'Test plan' } })
+        if (String(url).endsWith('fetchAvailableModels')) return Response.json({ models: {
+          'gemini-a': { displayName: 'Gemini A', quotaInfo: { remainingFraction: 0.5 } },
+          'gemini-b': { displayName: 'Gemini B', quotaInfo: { remainingFraction: 0.5 } },
+        } })
+        assert.ok(String(url).endsWith('retrieveUserQuotaSummary'))
+        return Response.json({ groups: [{ displayName: 'Claude and GPT models', buckets: [
+          { bucketId: '3p-5h', window: '5h', remainingFraction: 1 },
+          { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.91 },
+        ] }] })
       })
       assert.equal(result.windows[0]?.remainingPercent, { a: 77, b: 25, g: 50, c: 100 }[name])
+      if (account.driver === 'antigravity') {
+        assert.deepEqual(result.windows.map(w => [w.group, w.label]), [
+          ['Gemini models', 'Session'], ['Claude & GPT models', 'Session'], ['Claude & GPT models', 'Weekly'],
+        ])
+        assert.equal(result.windows[0]?.groupDetail, 'Gemini A, Gemini B')
+        assert.equal(result.plan, 'Test plan')
+      }
       assert.doesNotMatch(JSON.stringify(result), /fixture-|invalid\.test/)
     }
     const a = accounts.find(a => a.label.startsWith('a@'))!, b = accounts.find(a => a.label.startsWith('b@'))!

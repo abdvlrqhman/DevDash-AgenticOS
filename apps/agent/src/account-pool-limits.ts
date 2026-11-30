@@ -1,11 +1,11 @@
 // Read each quota with that grant's access token. The proxy owns token refresh and credential writes.
-import { parseAntigravityQuotaSummary } from './t3-antigravity-limits.ts'
+import { readAntigravityQuota } from './t3-antigravity-limits.ts'
 import { obj, poolRoster, privateFile, type LinkedAccount } from './account-pool-usage.ts'
 import type { T3LimitWindow } from './t3-usage.ts'
 
-type Limits = { windows: T3LimitWindow[]; message: string | null; checked: number | null }
+type Limits = { plan: string | null; windows: T3LimitWindow[]; message: string | null; checked: number | null }
 const cache = new Map<string, Limits>()
-const empty = (message: string): Limits => ({ windows: [], message, checked: Date.now() })
+const empty = (message: string): Limits => ({ plan: null, windows: [], message, checked: Date.now() })
 function percentWindow(id: string, label: string, used: unknown, reset: unknown, mins: number | null): T3LimitWindow[] {
   if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > 100) return []
   const ms = typeof reset === 'number' ? reset * 1000 : typeof reset === 'string' ? Date.parse(reset) : NaN
@@ -29,6 +29,7 @@ export async function accountLimits(account: LinkedAccount, fetchImpl: typeof fe
       }
       return obj(await response.json())
     }
+    let plan: string | null = null
     let windows: T3LimitWindow[] = []
     if (account.driver === 'codex') {
       const headers: Record<string, string> = {}
@@ -60,19 +61,19 @@ export async function accountLimits(account: LinkedAccount, fetchImpl: typeof fe
       }
     } else {
       const headers = { 'User-Agent': 'antigravity/1.5.17 linux/' + (process.arch === 'arm64' ? 'arm64' : 'amd64') }
-      const summary = await request('https://aicode.googleapis.com/v1alpha/remote:getUserQuotaSummary', headers).catch(() => null)
-      windows = parseAntigravityQuotaSummary(summary)
-      if (!windows.length) {
-        const body = JSON.stringify(typeof cred.project_id === 'string' ? { project: cred.project_id } : {})
-        const data = await request('https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels', headers, body)
-        for (const [id, model] of Object.entries(obj(data.models))) {
-          const info = obj(obj(model).quotaInfo)
-          const fraction = info.remainingFraction ?? (typeof info.resetTime === 'string' ? 0 : null)
-          if (typeof fraction === 'number') windows.push(...percentWindow(id, id, (1 - fraction) * 100, info.resetTime, null))
+      let expired = false
+      const quota = await readAntigravityQuota(async (url, init) => {
+        try { return { data: await request(url, headers, init.body) } }
+        catch (error) {
+          if (error instanceof Error && error.message === 'expired') expired = true
+          return { data: null }
         }
-      }
+      }, typeof cred.project_id === 'string' ? cred.project_id : null, true)
+      windows = quota.windows
+      plan = quota.planInfo.plan
+      if (!windows.length && expired) return empty('Sign in again to check limits.')
     }
-    return { windows, checked: Date.now(), message: windows.length ? null : 'The provider did not report a limit for this account.' }
+    return { windows, plan, checked: Date.now(), message: windows.length ? null : 'The provider did not report a limit for this account.' }
   } catch (e) { return empty(e instanceof Error && e.message === 'expired' ? 'Sign in again to check limits.' : 'Could not read this account’s limits.') }
 }
 
@@ -92,5 +93,5 @@ export async function poolLimits(refresh = false) {
   try { await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, 7500) })]) }
   finally { clearTimeout(timer) }
   return roster.map(({ id, driver, label }) => ({ id, driver, label,
-    ...(cache.get(id) ?? { windows: [], message: 'Checking limits…', checked: null }) }))
+    ...(cache.get(id) ?? { windows: [], plan: null, message: 'Checking limits…', checked: null }) }))
 }
