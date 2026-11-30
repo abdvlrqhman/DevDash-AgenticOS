@@ -23,7 +23,7 @@ test('pool discovery verifies authentication before using the key and keeps the 
   const server = createServer({ cert: readFileSync(join(dir, 'tls.pem')), key: readFileSync(join(dir, 'tls.key')) }, (req, res) => {
     calls.push(req.headers.authorization)
     res.writeHead(protectedEndpoint && !req.headers.authorization ? 401 : 200)
-    res.end(JSON.stringify({ data: [{ id: 'fixture' }, { id: 'fixture' }, { id: 'invalid model' }] }))
+    res.end(JSON.stringify({ data: [{ id: 'fixture' }, { id: 'fixture' }, { id: 'invalid model' }, { id: 'antigravity/gemini-demo-high', owned_by: 'antigravity' }] }))
   })
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -35,7 +35,9 @@ test('pool discovery verifies authentication before using the key and keeps the 
     protectedEndpoint = true
     const provider = await poolProvider('account-pool')
     assert.deepEqual(calls, [undefined, undefined, 'Bearer fixture-secret'])
-    assert.deepEqual(provider.ids, ['fixture'])
+    assert.deepEqual(provider.ids, ['antigravity/gemini-demo-high', 'fixture'])
+    assert.deepEqual((await poolProvider('account-pool', 'antigravity')).ids, ['antigravity/gemini-demo-high'])
+    assert.deepEqual((await poolProvider('account-pool', 'other')).ids, ['fixture'])
     assert.doesNotMatch(JSON.stringify(provider), /fixture-secret/)
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()))

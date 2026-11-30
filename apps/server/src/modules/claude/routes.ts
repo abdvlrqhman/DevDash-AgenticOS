@@ -176,6 +176,13 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     .post('/signin-callback', json(z.object({ url: z.string().min(1).max(4000) })), async (c) => c.json(await claude.finishSignIn(c.get('user'), c.req.valid('json').url)))
     .post('/t3/connect', async (c) => c.json(await claude.connectT3(c.get('user'))))
     .post('/t3/pool/sync', async (c) => c.json(await claude.syncT3Pool(c.get('user'))))
+    .get('/pool/settings', async c => c.json(await claude.poolSettings(c.get('user'))))
+    .patch('/pool/settings', json(z.discriminatedUnion('action', [
+      z.object({ action: z.literal('strategy'), value: z.enum(['round-robin', 'fill-first', 'weighted-round-robin']) }),
+      z.object({ action: z.literal('weight'), id: z.string().regex(/^[0-9a-f]{16}$/), value: z.number().int().min(0).max(1000000) }),
+      z.object({ action: z.literal('priority'), id: z.string().regex(/^[0-9a-f]{16}$/), value: z.number().int().min(-10000).max(10000) }),
+      z.object({ action: z.literal('remove'), id: z.string().regex(/^[0-9a-f]{16}$/) }),
+    ])), async c => c.json(await claude.changePoolSetting(c.get('user'), c.req.valid('json'))))
     .get('/pool/limits', query(z.object({ refresh: z.literal('true').optional() })), async (c) =>
       c.json(await claude.poolUsageLimits(c.get('user'), c.req.valid('query').refresh === 'true')))
     .get('/pool/tokens', query(z.object({ period: z.enum(['day', 'week', 'month', 'quarter']), tz: z.string().max(100) })), async (c) => {

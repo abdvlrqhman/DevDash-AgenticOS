@@ -95,8 +95,8 @@ export function SetupPage() {
         </Group>
         {!q.isPending && profiles.length > 0 && <MemorySection profiles={profiles} />}
         {q.data && <OpenCodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'opencode')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `oc-${kind}-${p}` } })} />}
-        {q.data?.agents.some(a => a.harness === 'opencode' && a.installed) && (
-          <Group title="Account pool" description="Link your accounts here. Your connected T3 Code instance shows one provider, DevDash Account Pool. Each request uses an eligible account for the model you choose.">
+        {q.data && (
+          <Group title="Account pool" description="Link accounts and choose which ones handle requests. Antigravity accounts share a native Antigravity provider in T3 Code.">
             <div className="flex flex-wrap gap-2">
               {(['Codex', 'Antigravity', 'Claude'] as const).map(provider => (
                 <Button key={provider} size="sm" variant="outline" onClick={() => navigate({ to: '/terminal', search: { open: `pool-${provider.toLowerCase()}` } })}>
@@ -107,6 +107,7 @@ export function SetupPage() {
                 {syncPool.isPending ? <Spinner /> : <RotateCw />}Sync to T3 Code
               </Button>
             </div>
+            <PoolAccounts />
             <ErrorAlert error={syncPool.error} />
           </Group>
         )}
@@ -114,6 +115,56 @@ export function SetupPage() {
         {q.data && <DefaultsCard profiles={profiles} agents={q.data.agents as Agent[]} initial={q.data.defaults} />}
       </PageBody>
     </>
+  )
+}
+
+function PoolAccounts() {
+  const qc = useQueryClient()
+  const endpoint = api.api.claude.pool.settings
+  const q = useQuery({ queryKey: ['pool-settings'], queryFn: () => unwrap(endpoint.$get()), refetchInterval: 30_000 })
+  const change = useMutation({
+    mutationFn: (json: Parameters<typeof endpoint.$patch>[0]['json']) => unwrap(endpoint.$patch({ json })),
+    onSuccess: async () => {
+      await Promise.all([['pool-settings'], ['pool-usage'], profilesQuery.queryKey].map(queryKey => qc.invalidateQueries({ queryKey })))
+    },
+  })
+  if (q.error) return <ErrorAlert error={q.error} />
+  if (!q.data) return <Skeleton className="h-16 rounded-xl" />
+  if (!q.data.accounts.length) return <p className="text-sm text-muted-foreground">No accounts linked.</p>
+  return (
+    <div className="grid gap-3">
+      <label className="flex items-center gap-3 text-sm">Rotation
+        <select className="rounded-lg border bg-background p-2" value={q.data.strategy ?? ''} disabled={change.isPending}
+          onChange={e => change.mutate({ action: 'strategy', value: e.target.value as 'round-robin' | 'fill-first' | 'weighted-round-robin' })}>
+          <option value="round-robin">Round robin</option><option value="fill-first">Fill first</option><option value="weighted-round-robin">Weighted round robin</option>
+        </select>
+      </label>
+      <p className="text-xs text-muted-foreground">Higher priority accounts go first. Rotation applies to eligible accounts at the same priority.</p>
+      <ul className="grid gap-2">
+        {q.data.accounts.map(a => <li key={a.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-surface p-3">
+          <div className="min-w-0 flex-1"><div className="break-all text-sm font-medium">{a.label}</div><div className="text-xs capitalize text-muted-foreground">{a.driver}</div></div>
+          <form key={a.priority} className="flex items-center gap-2" onSubmit={e => {
+            e.preventDefault()
+            const value = Number(new FormData(e.currentTarget).get('priority'))
+            change.mutate({ action: 'priority', id: a.id, value })
+          }}>
+            <label className="text-xs">Priority <Input name="priority" aria-label={'Priority for ' + a.label} className="h-8 w-20" type="number" step="1" min="-10000" max="10000" defaultValue={a.priority} required /></label>
+            <Button size="sm" variant="outline" type="submit" disabled={change.isPending}>Save</Button>
+          </form>
+          {q.data?.strategy === 'weighted-round-robin' && <form key={'weight-' + a.weight} className="flex items-center gap-2" onSubmit={e => {
+            e.preventDefault()
+            change.mutate({ action: 'weight', id: a.id, value: Number(new FormData(e.currentTarget).get('weight')) })
+          }}>
+            <label className="text-xs">Weight <Input name="weight" type="number" className="h-8 w-20" min="0" max="1000000" step="1" defaultValue={a.weight} required /></label>
+            <Button size="sm" type="submit" variant="outline" disabled={change.isPending}>Save</Button>
+          </form>}
+          <Button size="sm" variant="ghost" disabled={change.isPending} onClick={async () => {
+            if (await confirmAction({ title: 'Remove pooled account?', description: a.label + ' will stop receiving pool requests.', action: 'Remove' })) change.mutate({ action: 'remove', id: a.id })
+          }}>Remove</Button>
+        </li>)}
+      </ul>
+      <ErrorAlert error={change.error} />
+    </div>
   )
 }
 

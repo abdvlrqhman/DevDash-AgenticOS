@@ -1,0 +1,33 @@
+#!/usr/bin/node
+// T3's Antigravity driver launches this for model discovery and native ACP sessions.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { poolProvider } from '../../apps/agent/src/account-pool.ts'
+import { pooledAntigravityBinary } from '../../apps/agent/src/t3code.ts'
+try {
+  const profile = process.env.DEVDASH_T3_POOL_PROFILE
+  const bin = pooledAntigravityBinary()
+  const argv = [bin, ...process.argv.slice(2)]
+  if (argv.includes('--version') || argv.includes('--help')) process.execve(bin, argv, process.env)
+  const pool = await poolProvider(profile, 'antigravity')
+  const ids = pool.ids.filter(id => id.includes('/'))
+  if (!ids.length) throw new Error('No linked Antigravity models.')
+  const dir = join(homedir(), '.opencode-profiles', profile)
+  const defaultModel = ids.find(id => /\/gemini-.*flash/.test(id) && !id.includes('image')) ?? ids[0]
+  const env = { ...process.env }
+  for (const k of Object.keys(env)) if (k.startsWith('AGY_LLM_GATEWAY_')) delete env[k]
+  process.execve(bin, argv, { ...env,
+    AGY_LLM_GATEWAY_URL: pool.config.providers['devdash-pool'].settings.baseURL,
+    AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai',
+    AGY_LLM_GATEWAY_API_KEY: readFileSync(join(dir, 'client-key'), 'utf8'),
+    AGY_LLM_GATEWAY_CA_CERT: join(dir, 'tls.pem'),
+    AGY_LLM_GATEWAY_MODELS: ids.join(','),
+    AGY_LLM_GATEWAY_TIER_PRO: defaultModel,
+    AGY_LLM_GATEWAY_TIER_FLASH: defaultModel,
+    AGY_LLM_GATEWAY_TIER_FLASH_LITE: defaultModel,
+  })
+} catch {
+  process.stderr.write('Could not launch the pooled Antigravity CLI. Check the linked accounts and native T3 CLI installation.\n')
+  process.exitCode = 1
+}

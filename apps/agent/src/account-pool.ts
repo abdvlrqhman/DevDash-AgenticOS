@@ -1,7 +1,7 @@
 // A pooled profile is opt-in. Only the generated provider overlay is passed to OpenCode.
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { Agent, get } from 'node:https'
+import { Agent, request } from 'node:https'
 import { connect } from 'node:tls'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -26,8 +26,21 @@ export function poolAccounts(profile: string): string[] {
 }
 
 export const poolUsagePath = '/v8/management/observability/usage/queue?count=32'
-export async function poolGet(port: number, ca: string, path: '/v1/models' | typeof poolUsagePath, key?: string): Promise<{ status: number; body: string }> {
-  if (path !== '/v1/models' && path !== poolUsagePath) throw new Error('Unsupported pool operation.')
+const poolStrategyPath = '/v8/management/config/routing/strategy'
+type PoolOperation =
+  | { method: 'GET'; path: '/v1/models' | typeof poolUsagePath | typeof poolStrategyPath }
+  | { method: 'PUT'; path: typeof poolStrategyPath; data: string }
+  | { method: 'PATCH'; path: '/v8/management/credentials/fields'; data: { name: string; priority: number } | { name: string; prefix: 'antigravity' } | { name: string; weight: number } }
+  | { method: 'DELETE'; path: '/v8/management/credentials'; data: { name: string } }
+
+async function poolRequest(port: number, ca: string, operation: PoolOperation, key?: string): Promise<{ status: number; body: string }> {
+  const { path, method } = operation
+  const allowed = (method === 'GET' && [poolStrategyPath, poolUsagePath, '/v1/models'].includes(path))
+    || (method === 'PUT' && path === poolStrategyPath)
+    || (method === 'PATCH' && path === '/v8/management/credentials/fields')
+    || (method === 'DELETE' && path === '/v8/management/credentials')
+  if (!allowed) throw new Error('Unsupported pool operation.')
+  const body = 'data' in operation ? JSON.stringify(operation.data) : undefined
   await assertMemberEndpoint('http://127.0.0.1:' + port + '/mcp')
   const agent = new Agent({ keepAlive: false })
   const signal = AbortSignal.timeout(path === '/v1/models' ? 2500 : 5000)
@@ -51,8 +64,9 @@ export async function poolGet(port: number, ca: string, path: '/v1/models' | typ
   }
   try {
     return await new Promise((resolve, reject) => {
-      const req = get({ hostname: '127.0.0.1', port, path, agent, signal,
-        headers: key ? { Authorization: 'Bearer ' + key } : {} }, res => {
+      const req = request({ method, hostname: '127.0.0.1', port, path, agent, signal,
+        headers: { ...(key ? { Authorization: 'Bearer ' + key } : {}),
+          ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}) } }, res => {
         const chunks: Buffer[] = []
         const limit = (path === '/v1/models' ? 1 : 8) * 1024 * 1024
         let bytes = 0
@@ -63,15 +77,32 @@ export async function poolGet(port: number, ca: string, path: '/v1/models' | typ
         }).on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString() }))
       })
       req.on('error', reject)
+      req.end(body)
     })
   } finally { agent.destroy() }
+}
+
+export function poolGet(port: number, ca: string, path: '/v1/models' | typeof poolUsagePath, key?: string) {
+  if (path !== '/v1/models' && path !== poolUsagePath) throw new Error('Unsupported pool operation.')
+  return poolRequest(port, ca, { method: 'GET', path }, key)
+}
+
+export async function managePool(profile: string, operation: Exclude<PoolOperation, { method: 'GET' }> | { method: 'GET'; path: typeof poolStrategyPath }) {
+  if (!isPool(profile)) throw new Error('Account pool not configured.')
+  const dir = directory(profile)
+  const port = Number(readFileSync(join(dir, 'port'), 'utf8'))
+  const ca = readFileSync(join(dir, 'tls.pem'), 'utf8')
+  if ((await poolRequest(port, ca, { method: 'GET', path: poolStrategyPath })).status !== 401) throw new Error('Could not verify account pool authentication.')
+  const result = await poolRequest(port, ca, operation, readFileSync(join(dir, 'usage-key'), 'utf8'))
+  if (result.status !== 200) throw new Error('The account pool could not apply this request. Refresh Agent setup and retry.')
+  return JSON.parse(result.body) as unknown
 }
 
 function catalog(dir: string, port: number, key?: string) {
   return poolGet(port, readFileSync(join(dir, 'tls.pem'), 'utf8'), '/v1/models', key)
 }
 
-export async function poolProvider(profile: string) {
+export async function poolProvider(profile: string, family?: 'antigravity' | 'other') {
   assertRegularMemberUid(process.getuid?.())
   if (!isPool(profile)) throw new Error('Choose a configured account pool.')
   const dir = directory(profile)
@@ -90,9 +121,9 @@ export async function poolProvider(profile: string) {
   if (anonymous?.status !== 401) throw new Error('Could not verify account pool authentication.')
   const result = await catalog(dir, port, readFileSync(join(dir, 'client-key'), 'utf8'))
   if (result.status !== 200) throw new Error('Account pool model discovery failed.')
-  const body = JSON.parse(result.body) as { data?: { id?: unknown }[] }
+  const body = JSON.parse(result.body) as { data?: { id?: unknown; owned_by?: unknown }[] }
   if (!Array.isArray(body.data)) throw new Error('Invalid account pool catalog.')
-  const ids = [...new Set(body.data.map(m => m?.id).filter((id): id is string => typeof id === 'string' && /^[a-zA-Z0-9][\w./:-]{0,199}$/.test(id)))].sort()
+  const ids = [...new Set(body.data.filter(m => !family || (m?.owned_by === 'antigravity') === (family === 'antigravity')).map(m => m?.id).filter((id): id is string => typeof id === 'string' && /^[a-zA-Z0-9][\w./:-]{0,199}$/.test(id)))].sort()
   return { ids, env: { NODE_EXTRA_CA_CERTS: join(dir, 'tls.pem') }, config: {
     enabled_providers: ['devdash-pool'],
     providers: { 'devdash-pool': { name: 'Account pool', package: '@opencode/ai/providers/openai-compatible',

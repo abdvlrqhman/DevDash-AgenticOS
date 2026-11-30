@@ -1,3 +1,4 @@
+import type { poolSettings } from '../../../../agent/src/account-pool-settings.ts'
 import type { poolTokenUsage } from '../../../../agent/src/account-pool-usage.ts'
 import type { poolLimits } from '../../../../agent/src/account-pool-limits.ts'
 import { HARNESSES, agentCapabilities, harnessId, supportsPermissionMode, type Harness } from '../../../../../packages/agents/capabilities.ts'
@@ -1488,6 +1489,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     disconnectT3: (user: User) =>
       agents.request<{ removed: boolean; revoked: boolean }>(user.username, { op: 't3.disconnect' }, 25_000),
     /** Live rate-limit & quota windows across providers connected in this member's T3 Code instance. */
+    poolSettings: (user: User) => agents.request<Awaited<ReturnType<typeof poolSettings>>>(user.username, { op: 'pool.settings' }),
+    changePoolSetting: (user: User, input: { action: string; id?: string; value?: string | number }) =>
+      agents.request<{ updated: boolean }>(user.username, { op: 'pool.change', ...input }),
     poolUsageLimits: (user: User, refresh: boolean) =>
       agents.request<{ accounts: Awaited<ReturnType<typeof poolLimits>> }>(user.username, { op: 'pool.usage.limits', refresh }, 15_000),
     poolUsageTokens: (user: User, period: string, tz: string) =>

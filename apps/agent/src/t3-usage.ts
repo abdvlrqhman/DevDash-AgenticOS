@@ -951,37 +951,43 @@ async function withRpc<T>(fn: (conn: T3RpcConnection) => Promise<T>): Promise<T>
 }
 
 /** Register one provider without replacing any T3 settings or exposing account credentials to T3. */
-export async function registerT3Pool(profile: string) {
-  const instanceId = 'devdash_account_pool'
-  const script = fileURLToPath(new URL('../../../deploy/t3-account-pool.mjs', import.meta.url))
-  const binaryPath = script.startsWith('/opt/devdash/releases/') ? '/opt/devdash/current/deploy/t3-account-pool.mjs' : script
-  const instance = {
-    driver: 'opencode', displayName: 'DevDash Account Pool', enabled: true, config: { binaryPath },
-    environment: [{ name: 'DEVDASH_T3_POOL_PROFILE', value: profile, sensitive: false }],
-  }
+export async function registerT3Pool(profile: string, drivers: string[]) {
   const conn = await getRpcConnection()
-  type Settings = { providerInstances: Record<string, typeof instance> }
-  const read = () => conn.call<Settings>('server.getSettings', {})
-  let existing = (await read()).providerInstances[instanceId]
-  if (!existing) {
-    try {
-      await conn.call('server.updateSettings', { patch: {}, providerInstanceMutation: { operation: 'create', instanceId, instance } })
-    } catch (err) {
-      // A concurrent sign-in might have created the same instance.
-      existing = (await read()).providerInstances[instanceId]
-      if (!existing) throw err
+  type Instance = { driver: string; displayName: string; enabled: boolean; config: { binaryPath: string }; environment: { name: string; value: string; sensitive: boolean }[] }
+  const settings = await conn.call<{ providerInstances: Record<string, Instance> }>('server.getSettings', {})
+  const agy = drivers.includes('antigravity')
+  const other = drivers.some(d => d !== 'antigravity')
+  for (const [instanceId, driver, wrapper, displayName, wanted] of [
+    ['devdash_antigravity_pool', 'antigravity', 'account-pool-bin/antigravity', 'Antigravity Account Pool', agy],
+    ['devdash_account_pool', 'opencode', 't3-account-pool.mjs', 'DevDash Account Pool', other],
+  ] as const) {
+    const script = fileURLToPath(new URL('../../../deploy/' + wrapper, import.meta.url))
+    const binaryPath = script.startsWith('/opt/devdash/releases/') ? '/opt/devdash/current/deploy/' + wrapper : script
+    const existing = settings.providerInstances[instanceId]
+    if (!wanted && !existing) continue
+    if (existing && (existing.driver !== driver || existing.config?.binaryPath !== binaryPath ||
+        !existing.environment?.some(e => e.name === 'DEVDASH_T3_POOL_PROFILE' && e.value === profile))) {
+      if (!wanted) continue
+      throw new Error('The pooled T3 provider ID already belongs to another configuration.')
     }
-  }
-  if (existing && (existing.driver !== instance.driver || existing.config?.binaryPath !== binaryPath ||
-    !existing.environment?.some(e => e.name === 'DEVDASH_T3_POOL_PROFILE' && e.value === profile))) {
-    throw new Error('The T3 provider ID devdash_account_pool already belongs to another provider.')
-  }
-  if (existing?.enabled === false) throw new Error('Enable DevDash Account Pool in T3 provider settings.')
-  const refreshed = await conn.call<{ providers: { instanceId: string; models?: { slug: string }[] }[] }>(
-    'server.refreshProviders', { instanceId, fresh: true, refreshModels: true }, 45_000,
-  )
-  if (!refreshed.providers.find(p => p.instanceId === instanceId)?.models?.some(m => m.slug.startsWith('devdash-pool/'))) {
-    throw new Error('T3 has registered the pool and is waiting for its models. Retry sync in Agent setup.')
+    const suspended = existing?.environment.some(e => e.name === 'DEVDASH_POOL_EMPTY')
+    if (existing?.enabled === false && !suspended) continue
+    const environment = (existing?.environment ?? [{ name: 'DEVDASH_T3_POOL_PROFILE', value: profile, sensitive: false }])
+      .filter(e => e.name !== 'DEVDASH_POOL_EMPTY' && e.name !== 'DEVDASH_POOL_OTHER_ONLY')
+    if (!wanted) environment.push({ name: 'DEVDASH_POOL_EMPTY', value: '1', sensitive: false })
+    if (driver === 'opencode') environment.push({ name: 'DEVDASH_POOL_OTHER_ONLY', value: '1', sensitive: false })
+    const instance = { ...(existing ?? { driver, displayName, config: { binaryPath } }), enabled: wanted, environment }
+    if (!existing || existing.enabled !== wanted || JSON.stringify(existing.environment) !== JSON.stringify(environment)) {
+      await conn.call('server.updateSettings', { patch: {}, providerInstanceMutation: { operation: existing ? 'upsert' : 'create', instanceId, instance } })
+    }
+    if (wanted) {
+      const refreshed = await conn.call<{ providers: { instanceId: string; models?: { slug: string }[] }[] }>(
+        'server.refreshProviders', { instanceId, fresh: true, refreshModels: true }, 45_000)
+      const models = refreshed.providers.find(p => p.instanceId === instanceId)?.models ?? []
+      if (!models.some(m => driver === 'antigravity' ? m.slug.includes('/') : m.slug.startsWith('devdash-pool/'))) {
+        throw new Error(displayName + ' is waiting for its pooled model catalog. Retry sync in Agent setup.')
+      }
+    }
   }
 }
 

@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import { setupScript as accountPoolSetup } from './account-pool.ts'
 import { startPoolCollector, poolTokenUsage } from './account-pool-usage.ts'
+import { poolSettings, changePoolSetting } from './account-pool-settings.ts'
 import { poolLimits } from './account-pool-limits.ts'
 import * as claude from './claude.ts'
 import * as harness from './harness.ts'
@@ -153,6 +154,15 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
     ...(typeof r.baseDir === 'string' && r.baseDir ? { baseDir: r.baseDir } : {}),
   }),
   'pool.usage.limits': async (r) => ({ accounts: await poolLimits(r.refresh === true) }),
+  'pool.settings': () => poolSettings(),
+  'pool.change': async r => {
+    const result = await changePoolSetting({ action: r.action, id: r.id, value: r.value })
+    if (r.action === 'remove') {
+      harness.refreshT3()
+      harness.backfillT3Pool()
+    }
+    return result
+  },
   'pool.usage.tokens': async (r) => ({ accounts: poolTokenUsage(
     r.period === 'day' || r.period === 'week' || r.period === 'quarter' ? r.period : 'month',
     typeof r.tz === 'string' ? r.tz : 'UTC',

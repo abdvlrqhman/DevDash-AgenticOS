@@ -26,6 +26,7 @@ import { useUpdateCheck } from '@/lib/update'
 import { cn } from '@/lib/utils'
 import { sessionsQuery, useLiveSessions } from '@/features/claude/data'
 import { useNotificationEvents } from '@/features/notifications/Notifications'
+import { DesktopIcon, type DesktopSection } from './desktop-icons'
 import { Logo } from './brand'
 import { useDragWidth, useStoredWidth } from './resize-handle'
 import { SearchDialog, showSearch } from './search'
@@ -197,7 +198,7 @@ function AppSidebar({ waiting, pane }: { waiting: number; pane: ReturnType<typeo
               {gi === 0 && (<>
                 <SidebarMenuItem>
                   <SidebarMenuButton tooltip="Search" onClick={showSearch} className="h-7 text-muted-foreground">
-                    <Search /><span>Search</span><kbd className="ml-auto rounded border px-1 font-mono text-[10px]">⌘K</kbd>
+                    <DesktopIcon name="search" /><span>Search</span><kbd className="ml-auto rounded border px-1 font-mono text-[10px]">⌘K</kbd>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
                 <AgentItem />
@@ -205,7 +206,7 @@ function AppSidebar({ waiting, pane }: { waiting: number; pane: ReturnType<typeo
               {g.items.map((n) => (
                 <SidebarMenuItem key={n.to}>
                   <SidebarMenuButton asChild isActive={active(n.to, !!n.exact)} tooltip={n.label} className="h-7">
-                    <Link to={n.to}><n.icon /><span>{n.label}</span></Link>
+                    <Link to={n.to}><DesktopIcon name={n.to === '/' ? 'home' : n.to.slice(1) as DesktopSection} /><span>{n.label}</span></Link>
                   </SidebarMenuButton>
                   {n.to === '/approvals' && <ApprovalsBadge />}
                   {n.to === '/subagents' && <SubagentsBadge />}

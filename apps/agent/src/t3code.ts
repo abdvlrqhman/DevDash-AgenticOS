@@ -335,6 +335,13 @@ function resolveAntigravityBinary(baseDir: string, config: Record<string, unknow
   return { bin, harnessPath }
 }
 
+export function pooledAntigravityBinary() {
+  const { baseDir } = readConfig()
+  const provider = baseDir && resolveAntigravityBinary(baseDir, {}, assertRegularMemberUid(process.getuid?.()))
+  if (!provider || !isAntigravityCliBinary(provider.bin)) throw new Error('Install the Antigravity CLI in T3 Code first.')
+  return provider.bin
+}
+
 /** Reuse only member-owned provider instances whose driver can guarantee hard tool-free execution:
  * - OpenCode: stateless /api/experimental/generate/text with deny-all policies & per-run auth
  * - Antigravity: ephemeral ACP server with clientCapabilities fs/terminal=false, mcpServers=[], enabledTools=[], isolated HOME/GEMINI_HOME

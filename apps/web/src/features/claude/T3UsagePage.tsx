@@ -5,6 +5,7 @@ import {
   AlertTriangle, ChevronDown, ChevronRight, Coins, DollarSign, ExternalLink, Gauge, Layers, Plug, Plus, RotateCw, Settings2, SlidersHorizontal, Trash2,
 } from 'lucide-react'
 import { toast } from '@/lib/toast'
+import { DesktopIcon } from '@/components/app/desktop-icons'
 import { StatusLight } from '@/components/app/brand'
 import { confirmAction } from '@/components/app/confirm'
 import { PageBody, PageHeader } from '@/components/app/page'
@@ -199,7 +200,7 @@ export function T3UsagePage() {
                 aria-label="Refresh limits"
                 title="Refresh limits"
               >
-                <RotateCw className={cn((refreshLimits.isPending || limitsQ.data?.refreshing) && 'animate-spin')} />
+                <DesktopIcon name="refresh" className={cn((refreshLimits.isPending || limitsQ.data?.refreshing) && 'animate-spin')} />
                 <span className="hidden sm:inline">Refresh limits</span>
               </Button>
             ) : (
@@ -213,7 +214,7 @@ export function T3UsagePage() {
                   aria-label="Model prices"
                   title="Model prices"
                 >
-                  <SlidersHorizontal />
+                  <DesktopIcon name="pricing" />
                   <span className="hidden sm:inline">Model prices</span>
                 </Button>
                 <Button
@@ -225,13 +226,13 @@ export function T3UsagePage() {
                   aria-label="Refresh usage"
                   title="Refresh usage"
                 >
-                  <RotateCw className={cn(refreshSummary.isPending && 'animate-spin')} />
+                  <DesktopIcon name="refresh" className={cn(refreshSummary.isPending && 'animate-spin')} />
                   <span className="hidden sm:inline">Refresh</span>
                 </Button>
               </>
             )}
             <Button variant="ghost" size="icon-sm" asChild aria-label="Agent setup" title="Agent setup">
-              <Link to="/sessions/setup"><Settings2 /></Link>
+              <Link to="/sessions/setup"><DesktopIcon name="setup" /></Link>
             </Button>
           </div>
         }
@@ -350,22 +351,30 @@ export function T3UsagePage() {
           <section aria-label="Pooled account limits" className="flex min-w-0 flex-col gap-3">
             <h2 className="font-semibold">Pooled account limits</h2>
             <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-              {poolLimitsQ.data?.accounts.map(a => (
-                <article key={a.id} className="flex min-w-0 flex-col gap-3 rounded-2xl bg-surface p-4">
-                  <header className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-start gap-2">
-                      <span className="mt-2 size-2.5 shrink-0 rounded-full" style={{ backgroundColor: providerColor(a.driver) }} />
-                      <div className="min-w-0">
-                        <h3 className="font-semibold">{providerLabel(a.driver)}</h3>
-                        <p className="break-words text-xs text-muted-foreground">{[a.plan, a.label].filter(Boolean).join(' · ')}</p>
+              {poolLimitsQ.data?.accounts.map(a => {
+                const native = a.driver === 'antigravity' ? limitsQ.data?.accounts.find(n => n.driver === a.driver && n.email?.toLowerCase() === a.label.toLowerCase()) : undefined
+                const windows = [...a.windows]
+                for (const w of native?.windows ?? []) {
+                  if (!windows.some(p => p.group === w.group && p.kind === w.kind)) windows.push(w)
+                }
+                if (a.driver === 'antigravity') windows.sort((x, y) => Number(!/gemini/i.test(x.group ?? '')) - Number(!/gemini/i.test(y.group ?? '')))
+                return (
+                  <article key={a.id} className="flex min-w-0 flex-col gap-3 rounded-2xl bg-surface p-4">
+                    <header className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-start gap-2">
+                        <span className="mt-2 size-2.5 shrink-0 rounded-full" style={{ backgroundColor: providerColor(a.driver) }} />
+                        <div className="min-w-0">
+                          <h3 className="font-semibold">{providerLabel(a.driver)}</h3>
+                          <p className="break-words text-xs text-muted-foreground">{[native?.plan ?? a.plan, a.label].filter(Boolean).join(' · ')}</p>
+                        </div>
                       </div>
-                    </div>
-                    {a.checked && <span className="text-xs text-muted-foreground">Checked {formatLiveAge(new Date(a.checked).toISOString(), nowMs)}</span>}
-                  </header>
-                  <LimitWindowGroups windows={a.windows} color={providerColor(a.driver)} nowMs={nowMs} />
-                  {a.message && <p className="text-xs text-muted-foreground">{a.message}</p>}
-                </article>
-              ))}
+                      {a.checked && <span className="text-xs text-muted-foreground">Checked {formatLiveAge(new Date(a.checked).toISOString(), nowMs)}</span>}
+                    </header>
+                    <LimitWindowGroups antigravity={a.driver === 'antigravity'} windows={windows} color={providerColor(a.driver)} nowMs={nowMs} />
+                    {a.message && <p className="text-xs text-muted-foreground">{a.message}</p>}
+                  </article>
+                )
+              })}
             </div>
           </section>
         )}
@@ -666,7 +675,7 @@ function LimitsSection({
   )
 }
 
-function LimitWindowGroups({ windows, color, nowMs }: { windows: T3LimitWindow[]; color: string; nowMs: number }) {
+function LimitWindowGroups({ windows, color, nowMs, antigravity = false }: { antigravity?: boolean; windows: T3LimitWindow[]; color: string; nowMs: number }) {
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
       {groupLimitWindows(windows).map((grp, gi) => (
@@ -687,8 +696,11 @@ function LimitWindowGroups({ windows, color, nowMs }: { windows: T3LimitWindow[]
             </div>
           )}
           {grp.windows.map((w) => (
-            <LimitWindowRow key={w.id} window={w} color={color} nowMs={nowMs} />
+            <LimitWindowRow key={w.id} window={antigravity && w.windowDurationMins === 300 ? { ...w, label: '5-hour session' } : w} color={color} nowMs={nowMs} />
           ))}
+          {antigravity && /gemini/i.test(grp.group ?? '') && !grp.windows.some(w => w.kind === 'weekly') && (
+            <p className="flex justify-between gap-2 text-xs"><span>Weekly</span><span className="text-muted-foreground">Unavailable from Google</span></p>
+          )}
         </div>
       ))}
     </div>
@@ -1675,7 +1687,7 @@ function ModelPricesDialog({
             disabled={refreshCatalog.isPending}
             onClick={() => refreshCatalog.mutate()}
           >
-            <RotateCw className={cn('size-3', refreshCatalog.isPending && 'animate-spin')} />
+            <DesktopIcon name="refresh" className={cn('size-3', refreshCatalog.isPending && 'animate-spin')} />
             Refresh rates
           </Button>
         </div>

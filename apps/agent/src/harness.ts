@@ -15,6 +15,8 @@ import {
 import { guestMay } from './guest.ts'
 import type { PermissionResult } from './sdk.ts'
 import { hasSession, tmux } from './tmux.ts'
+import { prepareAntigravityRoutes } from './account-pool-settings.ts'
+import { linkedAccounts } from './account-pool-usage.ts'
 import { isPool, poolAccounts, poolProvider } from './account-pool.ts'
 import * as opencode from './opencode.ts'
 import * as t3code from './t3code.ts'
@@ -935,12 +937,13 @@ export async function prepareT3() {
   return t3code.prepareService()
 }
 export async function syncT3Pool() {
-  const profile = opencode.profileNames().find(name => isPool(name) && poolAccounts(name).length > 0)
+  const profile = opencode.profileNames().find(isPool)
   if (!profile) return { message: 'Add an account to your pool first.' }
   if (!t3code.installed()) return { message: 'Connect T3 Code in Agent setup to sync your account pool.' }
-  await registerT3Pool(profile)
+  await prepareAntigravityRoutes(profile)
+  await registerT3Pool(profile, linkedAccounts(opencode.profileDir(profile)).map(a => a.driver))
   refreshT3()
-  return { message: 'DevDash Account Pool is available in T3 Code.' }
+  return { message: 'Pooled providers synced to T3 Code.' }
 }
 export function backfillT3Pool() {
   void syncT3Pool().catch(() => console.warn('Account pool could not sync to T3. Retry in Agent setup.'))

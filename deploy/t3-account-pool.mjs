@@ -10,7 +10,7 @@ try {
   const bin = '/opt/devdash/opencode/current/bin/opencode'
   const argv = [bin, ...process.argv.slice(2)]
   if (argv.includes('--version')) process.execve(bin, argv, process.env)
-  const pool = await poolProvider(profile)
+  const pool = await poolProvider(profile, process.env.DEVDASH_POOL_OTHER_ONLY === '1' ? 'other' : undefined)
   if (!pool.ids.length) throw new Error('No accounts offer models yet.')
   const inherited = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}')
   const config = { ...inherited, ...pool.config, model: `devdash-pool/${pool.ids[0]}` }

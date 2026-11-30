@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft } from 'lucide-react'
+import { DesktopIcon } from './desktop-icons'
 import { Button } from '@/components/ui/button'
 import { AssistantHeaderButton } from '@/features/assistant/AssistantDock'
 import { cn } from '@/lib/utils'
@@ -33,7 +33,7 @@ export function PageHeader({ title, description, back, backOnSmall, actions, wid
     )}>
       {back && (
         <Button variant="ghost" size="icon-lg" asChild className={cn('-ml-2', backOnSmall && 'lg:hidden')}>
-          <Link to={back} aria-label="Back"><ArrowLeft /></Link>
+          <Link to={back} aria-label="Back"><DesktopIcon name="back" /></Link>
         </Button>
       )}
       <div className="min-w-0 flex-1 py-2">
