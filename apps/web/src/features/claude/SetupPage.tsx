@@ -42,6 +42,17 @@ export function SetupPage() {
       void qc.invalidateQueries({ queryKey: profilesQuery.queryKey })
     },
   })
+  const syncPool = useMutation({
+    mutationFn: () => unwrap(api.api.claude.t3.pool.sync.$post()),
+    onSuccess: async result => {
+      toast.success(result.message)
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: profilesQuery.queryKey }),
+        qc.invalidateQueries({ queryKey: ['claude', 'commands', 't3code'] }),
+        qc.invalidateQueries({ queryKey: ['claude', 'commands', 'opencode'] }),
+      ])
+    },
+  })
   const login = (p: string) => navigate({ to: '/terminal', search: { open: `login-${p}` } })
 
   return (
@@ -85,18 +96,18 @@ export function SetupPage() {
         {!q.isPending && profiles.length > 0 && <MemorySection profiles={profiles} />}
         {q.data && <OpenCodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'opencode')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `oc-${kind}-${p}` } })} />}
         {q.data?.agents.some(a => a.harness === 'opencode' && a.installed) && (
-          <Group title="Account pool" description="Add multiple accounts, then choose the pooled OpenCode profile in New session. Requests rotate among accounts that offer the selected model.">
+          <Group title="Account pool" description="Link your accounts here. Your connected T3 Code instance shows one provider, DevDash Account Pool. Each request uses an eligible account for the model you choose.">
             <div className="flex flex-wrap gap-2">
               {(['Codex', 'Antigravity', 'Claude'] as const).map(provider => (
                 <Button key={provider} size="sm" variant="outline" onClick={() => navigate({ to: '/terminal', search: { open: `pool-${provider.toLowerCase()}` } })}>
                   <Plus />Add {provider} account
                 </Button>
               ))}
-              <Button size="sm" variant="ghost" disabled={q.isFetching} onClick={() => {
-                void q.refetch()
-                void qc.invalidateQueries({ queryKey: ['claude', 'commands', 'opencode'] })
-              }}><RotateCw />Refresh</Button>
+              <Button size="sm" variant="ghost" disabled={syncPool.isPending} onClick={() => syncPool.mutate()}>
+                {syncPool.isPending ? <Spinner /> : <RotateCw />}Sync to T3 Code
+              </Button>
             </div>
+            <ErrorAlert error={syncPool.error} />
           </Group>
         )}
         {q.data && <T3CodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 't3code')} onTerminal={(tab) => navigate({ to: '/terminal', search: { open: tab } })} />}

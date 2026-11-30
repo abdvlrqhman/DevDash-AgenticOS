@@ -18,6 +18,7 @@ import { hasSession, tmux } from './tmux.ts'
 import { isPool, poolAccounts, poolProvider } from './account-pool.ts'
 import * as opencode from './opencode.ts'
 import * as t3code from './t3code.ts'
+import { registerT3Pool } from './t3-usage.ts'
 import { supervisorText } from './t3-supervisor.ts'
 import { agentCapabilities } from '../../../packages/agents/capabilities.ts'
 import { fileURLToPath } from 'node:url'
@@ -933,8 +934,20 @@ export function t3SetupCommand(kind: t3code.T3SetupKind) {
 export async function prepareT3() {
   return t3code.prepareService()
 }
+export async function syncT3Pool() {
+  const profile = opencode.profileNames().find(name => isPool(name) && poolAccounts(name).length > 0)
+  if (!profile) return { message: 'Add an account to your pool first.' }
+  if (!t3code.installed()) return { message: 'Connect T3 Code in Agent setup to sync your account pool.' }
+  await registerT3Pool(profile)
+  refreshT3()
+  return { message: 'DevDash Account Pool is available in T3 Code.' }
+}
+export function backfillT3Pool() {
+  void syncT3Pool().catch(() => console.warn('Account pool could not sync to T3. Retry in Agent setup.'))
+}
 export async function connectT3(opts?: { url?: string; baseDir?: string; t3Bin?: string }) {
   const res = await t3code.connectMember(opts)
+  backfillT3Pool()
   for (const key of modelCache.keys()) if (key.startsWith('t3code:')) modelCache.delete(key)
   return res
 }

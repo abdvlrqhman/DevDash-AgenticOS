@@ -1481,6 +1481,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         40_000,
       )
     },
+    syncT3Pool: (user: User) => agents.request<{ message: string }>(user.username, { op: 't3.pool.sync' }, 100_000),
     /** Revokes this member's DevDash T3 OAuth session and removes their ~/.config/devdash/t3code.json. */
     disconnectT3: (user: User) =>
       agents.request<{ removed: boolean; revoked: boolean }>(user.username, { op: 't3.disconnect' }, 25_000),

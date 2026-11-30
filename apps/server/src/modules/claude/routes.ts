@@ -175,6 +175,7 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     .get('/usage/:profile', async (c) => c.json({ usage: await claude.usage(c.get('user'), c.req.param('profile')) }))
     .post('/signin-callback', json(z.object({ url: z.string().min(1).max(4000) })), async (c) => c.json(await claude.finishSignIn(c.get('user'), c.req.valid('json').url)))
     .post('/t3/connect', async (c) => c.json(await claude.connectT3(c.get('user'))))
+    .post('/t3/pool/sync', async (c) => c.json(await claude.syncT3Pool(c.get('user'))))
     .post('/t3/disconnect', async (c) => c.json(await claude.disconnectT3(c.get('user'))))
     .get(
       '/t3/usage/limits',

@@ -72,7 +72,7 @@ When a followed session finishes, Hamasa uses the follow goal and the member’s
 
 ## Pooled provider accounts in DevDash
 
-Open **Agent setup → Account pool** and add a Codex, Antigravity or Claude account. Complete the provider sign-in in the DevDash terminal. Repeat for each account, then press **Refresh**. In **New session**, select **OpenCode**, the **account-pool** profile and a model. CLIProxyAPI balances requests across signed-in accounts eligible for that model. T3 Code sessions continue to use their configured T3 provider instance.
+Open **Agent setup → Account pool** and add a Codex, Antigravity or Claude account. Complete the provider sign-in in the DevDash terminal. Repeat for each account. DevDash automatically registers **DevDash Account Pool** in your connected, member-owned T3 instance. In T3 Code, choose that provider and a model. Concurrent threads share the pool, and CLIProxyAPI rotates requests among accounts eligible for the model. DevDash also supports the same accounts through the **OpenCode → account-pool** profile. If you connect T3 later, the accounts sync on connection. **Sync to T3 Code** retries registration and model discovery.
 
 First-time setup downloads the pinned CLIProxyAPI v8.1.8 Linux binary and verifies its SHA-256 digest. The proxy listens on member-local HTTPS and requires a client key. Each member’s accounts, proxy configuration, key and certificate live under their private `~/.opencode-profiles/account-pool/`. If the name is taken, setup chooses a numbered profile. Back up that directory privately to preserve sign-ins. The executable cache is separate, under `~/.cache/devdash/account-pool/`. Setup can be repeated after a DevDash upgrade.
 

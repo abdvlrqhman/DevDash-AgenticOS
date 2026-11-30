@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -37,6 +38,28 @@ test('repeated and concurrent account setup preserves the existing profile, clie
     assert.equal(readFileSync(join(pool, 'proxy.yaml'), 'utf8'), cfg)
     assert.equal(readFileSync(join(pool, 'client-key'), 'utf8'), parsed.access['api-keys'][0])
     assert.equal(readFileSync(join(pool, 'accounts', 'fixture.json'), 'utf8'), '{}')
+    // The interactive sign-in notifies this member's agent only after the CLI succeeds.
+    copyFileSync(new URL('./sync-t3-pool.mjs', import.meta.url), join(home, 'sync-t3-pool.mjs'))
+    const socketPath = join(home, 'agent.sock')
+    const received: unknown[] = []
+    const agent = createServer(socket => socket.once('data', data => {
+      received.push(JSON.parse(data.toString()))
+      socket.end(JSON.stringify({ ok: true, message: 'Pool synced.' }) + '\n')
+    }))
+    await new Promise<void>(resolve => agent.listen(socketPath, resolve))
+    try {
+      const signIn = () => {
+        const result = run('bash', [setup, 'codex'], {
+          env: { ...process.env, HOME: home, PATH: home + ':' + process.env.PATH, DEVDASH_AGENT_SOCKET: socketPath },
+        })
+        result.child.stdin?.end()
+        return result
+      }
+      assert.match((await signIn()).stdout, /Pool synced/)
+      writeFileSync(join(cache, 'cli-proxy-api'), '#!/bin/sh\nexit 1\n')
+      await assert.rejects(signIn)
+      assert.deepEqual(received, [{ op: 't3.pool.sync' }])
+    } finally { await new Promise<void>(resolve => agent.close(() => resolve())) }
     assert.throws(() => statSync(join(root, 'account-pool', '.devdash-pool-v1')), { code: 'ENOENT' })
   } finally { rmSync(home, { recursive: true, force: true }) }
 })

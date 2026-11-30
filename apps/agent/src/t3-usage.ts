@@ -7,6 +7,7 @@ import { lstat, open, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Socket } from 'node:net'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { readConfig } from './t3-client.ts'
 import { assertMemberEndpoint, assertRegularMemberUid, memberAuthFetch, memberWsUpgrade, validateMemberUrl } from './t3-local.ts'
@@ -946,6 +947,41 @@ async function withRpc<T>(fn: (conn: T3RpcConnection) => Promise<T>): Promise<T>
       return fn(conn)
     }
     throw err
+  }
+}
+
+/** Register one provider without replacing any T3 settings or exposing account credentials to T3. */
+export async function registerT3Pool(profile: string) {
+  const instanceId = 'devdash_account_pool'
+  const script = fileURLToPath(new URL('../../../deploy/t3-account-pool.mjs', import.meta.url))
+  const binaryPath = script.startsWith('/opt/devdash/releases/') ? '/opt/devdash/current/deploy/t3-account-pool.mjs' : script
+  const instance = {
+    driver: 'opencode', displayName: 'DevDash Account Pool', enabled: true, config: { binaryPath },
+    environment: [{ name: 'DEVDASH_T3_POOL_PROFILE', value: profile, sensitive: false }],
+  }
+  const conn = await getRpcConnection()
+  type Settings = { providerInstances: Record<string, typeof instance> }
+  const read = () => conn.call<Settings>('server.getSettings', {})
+  let existing = (await read()).providerInstances[instanceId]
+  if (!existing) {
+    try {
+      await conn.call('server.updateSettings', { patch: {}, providerInstanceMutation: { operation: 'create', instanceId, instance } })
+    } catch (err) {
+      // A concurrent sign-in might have created the same instance.
+      existing = (await read()).providerInstances[instanceId]
+      if (!existing) throw err
+    }
+  }
+  if (existing && (existing.driver !== instance.driver || existing.config?.binaryPath !== binaryPath ||
+    !existing.environment?.some(e => e.name === 'DEVDASH_T3_POOL_PROFILE' && e.value === profile))) {
+    throw new Error('The T3 provider ID devdash_account_pool already belongs to another provider.')
+  }
+  if (existing?.enabled === false) throw new Error('Enable DevDash Account Pool in T3 provider settings.')
+  const refreshed = await conn.call<{ providers: { instanceId: string; models?: { slug: string }[] }[] }>(
+    'server.refreshProviders', { instanceId, fresh: true, refreshModels: true }, 45_000,
+  )
+  if (!refreshed.providers.find(p => p.instanceId === instanceId)?.models?.some(m => m.slug.startsWith('devdash-pool/'))) {
+    throw new Error('T3 has registered the pool and is waiting for its models. Retry sync in Agent setup.')
   }
 }
 

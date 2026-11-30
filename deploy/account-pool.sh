@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 (( UID >= 1000 && UID < 65534 )) || { echo 'Open Account pool as a regular DevDash member.' >&2; exit 1; }
 action=${1:-}
+script_dir=$(cd "$(dirname "$0")" && pwd)
 root="$HOME/.opencode-profiles"
 cache="$HOME/.cache/devdash/account-pool"
 version=8.1.8
@@ -95,7 +96,8 @@ flock -u 9
 if [[ "$action" != start && "$action" != init ]]; then
   flag="-$action-login"
   [[ "$action" != codex ]] || flag=-codex-device-login
-  echo "Use OpenCode profile '$profile' in New session after signing in."
+  echo "After sign-in, this account joins DevDash Account Pool in your connected T3 Code instance."
   "${proxy[@]}" -config "$dir/proxy.yaml" -local-model -no-browser "$flag"
+  node "$script_dir/sync-t3-pool.mjs" || echo "Account saved. Retry Sync to T3 Code in Agent setup."
   read -r -p 'Press Enter to close this tab. ' _ || true
 fi
