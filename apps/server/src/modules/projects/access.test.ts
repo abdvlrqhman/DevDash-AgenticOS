@@ -73,3 +73,15 @@ test('only its creator decides; going private is refused while someone it would 
   await projects.setAccess(ann, 'icetv', { visibility: 'private', members: [2] }) // shared with Bob: fine
   await assert.rejects(projects.setAccess(ann, 'icetv', { visibility: 'private', members: [99] }), /No such member/)
 })
+
+test("a service is its project's people's, and one outside every project its owner's alone", () => {
+  const { db, projects, ann, bob, cat } = setup()
+  db.prepare("update projects set visibility = 'private' where id = 1").run()
+  db.prepare('insert into project_members (project_id, user_id) values (1, 2)').run()
+  assert.ok(projects.seesFolder(bob.id, '/srv/devdash/projects/icetv'), 'shared with Bob')
+  assert.ok(projects.seesFolder(bob.id, '/srv/devdash/worktrees/icetv/0e3ec08b/app'), 'its worktrees too')
+  assert.ok(!projects.seesFolder(cat.id, '/srv/devdash/projects/icetv'), 'not shared with Cat')
+  assert.ok(projects.seesFolder(cat.id, '/srv/devdash/projects/shop'), 'a team project: everyone')
+  assert.ok(!projects.seesFolder(bob.id, '/home/ann/projects/site'), "Ann's own folder: only she (the owner) gets in")
+  assert.ok(!projects.seesFolder(ann.id, '/srv/devdash/projects/gone'), 'no such project: the owner only')
+})

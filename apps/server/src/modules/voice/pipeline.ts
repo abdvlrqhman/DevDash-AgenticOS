@@ -329,7 +329,7 @@ export function voiceConversation(o: {
             let b: Uint8Array = odd === null ? c : Buffer.concat([Buffer.of(odd), c])
             odd = b.length % 2 ? b[b.length - 1]! : null
             if (odd !== null) b = b.subarray(0, b.length - 1)
-            if (b.length) { mark('firstAudio'); if (p.kind === 'answer') mark('firstAnswerAudio'); o.client.audio(g, b) }
+            if (b.length) { mark('firstAudio'); if (p.kind === 'answer') mark('firstAnswerAudio'); o.client.audio(g, b); audioOut = true }
             continue
           }
           if (p.done) break
@@ -388,6 +388,7 @@ export function voiceConversation(o: {
     if (ended) return
     if (!answering() && T.turnEnd !== undefined) { mark('speechEnd'); flushTimings() }
     lastActivity = Date.now()
+    if (!speaking()) audioOut = false
     set(!answering() ? 'listening' : state === 'working' || filler ? 'working' : 'thinking')
   }
   function stopSpeaking() {
@@ -396,10 +397,14 @@ export function voiceConversation(o: {
     for (const p of queue) { p.ac.abort(); p.wake?.() }
     queue.length = 0
     said.clear()
+    audioOut = false
     paused = false
     clearTimeout(resume)
     o.client.json({ type: 'flush', gen })
   }
+  // Whether any audio of what it's saying went out yet. Until then (it's waiting for the voice service), words from them,
+  // a TV or people nearby can't cancel the reply: nothing was playing to talk over.
+  let audioOut = false
   /** They talked over the reply: it stops, and the rest of this answer is only written. */
   function bargeIn() {
     if (!speaking()) return
@@ -418,7 +423,7 @@ export function voiceConversation(o: {
     const now = text([...heard, ...partial])
     if (!now.trim()) return
     lastActivity = Date.now()
-    if (speaking() && mode === 'hands-free') {
+    if (speaking() && audioOut && mode === 'hands-free') {
       // Its own voice coming back through the mic isn't them: only words it isn't saying count.
       const echo = new Set(words([...queue.map((p) => p.text), ...[...said.values()].map((p) => p.text), lastPlayed ?? ''].join(' ')))
       const mine = words(now).filter((w) => !echo.has(w))
@@ -492,7 +497,7 @@ export function voiceConversation(o: {
     flushTimings()
     T = { ...fresh(), at: Date.now(), endpointDelay: lastWordAt ? Date.now() - lastWordAt : null, stateBefore: state, voiceChars: 0, pieces: 0, pageChanges: 0 }
     recoveries = 0
-    bargeIn() // a whole sentence while it speaks is an interruption, even a one-word "stop"
+    if (audioOut || stopCommand(utterance)) bargeIn() // a whole sentence over audio that's playing is an interruption, and "stop" always is
     lang = mainLanguage(all, lang)
     void deliver(message)
   }

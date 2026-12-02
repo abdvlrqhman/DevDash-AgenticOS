@@ -193,6 +193,14 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
     get: (slug: string, userId?: number) => dto(find(slug, userId)),
     idOf: (slug: string) => find(slug).id,
     bySlug: (slug: string) => find(slug),
+    /**
+     * Whether a member may use what runs in a folder (a service's pages): its project's people, the whole team for a team
+     * project. A folder outside every project is its owner's alone, so this is false there; callers let the owner in.
+     */
+    seesFolder(userId: number, cwd: string) {
+      const p = this.forPath(cwd)
+      return !!p && access.sees(userId, p.id)
+    },
     /** The project a folder belongs to (a checkout or one of its worktrees), if any. */
     forPath(cwd: string) {
       const m = cwd.match(new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:projects|worktrees)/([a-z0-9][a-z0-9-]{0,39})(?:/|$)`))

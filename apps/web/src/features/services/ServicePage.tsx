@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 import { PinButton } from '../pins/pins'
 import { ErrorAlert } from '../auth/LoginPage'
 import { TerminalView, type Status } from '../terminal/TerminalView'
-import { servicesQuery, stateOf, useLiveServices, type Service } from './data'
+import { servicesQuery, stateOf, useLiveServices, whoOpens, type Service } from './data'
 import { ServiceOptions } from './ServicesPage'
 
 /** Keyed by the URL, so moving to another one starts from a clean slate. */
@@ -113,7 +113,7 @@ function ServicePageView() {
               <button className="max-w-full text-left break-all underline decoration-muted-foreground/40 underline-offset-4 transition-colors hover:decoration-foreground" onClick={() => openExternal(s.previewUrl!)}>
                 {s.previewUrl.replace(/^https:\/\//, '').replace(/\/$/, '')}
               </button>
-              <span className="block text-xs text-muted-foreground">{s.public ? 'Anyone with the link can open it' : 'Members only'}</span>
+              <span className="block text-xs text-muted-foreground">{whoOpens(s, s.canControl)}</span>
             </Fact>
           )}
           <Fact label="Command" wide><code className="font-mono text-[13px] break-all">{s.command}</code></Fact>

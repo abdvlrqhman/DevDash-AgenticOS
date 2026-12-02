@@ -38,10 +38,12 @@ const SELECT = `select s.*, u.username as owner_username, u.name as owner_name, 
  * The services center. The registry lives here; the processes run in each owner's agent (tmux, as the owner),
  * so they survive DevDash restarts. A monitor keeps every service whose desired state is "running" up.
  */
-export function servicesService({ db, agents, hub, notify, previewUrl, basePath, sees }: {
+export function servicesService({ db, agents, hub, notify, previewUrl, basePath, sees, projectOf }: {
   db: Db; agents: AgentsService; hub: Hub; notify: NotificationsService['notify']; previewUrl: (name: string) => string; basePath: (name: string) => string
-  /** Whether a member may see a folder's project (projects/access.ts): a private project's services are only its people's. */
+  /** Whether a member may use a service in that folder besides its owner (projects seesFolder): its project's people only. */
   sees?: (userId: number, cwd: string) => boolean
+  /** The name of the project a folder is in, if any: who can open the service, for its page. */
+  projectOf?: (cwd: string) => string | null
 }) {
   const mayList = (s: { owner_id: number; cwd: string }, u: Pick<User, 'id'>) => s.owner_id === u.id || !sees || sees(u.id, s.cwd)
   const q = {
@@ -81,7 +83,7 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
       name: s.name, cwd: s.cwd, command: s.command, port: s.port, desired: s.desired, createdAt: s.created_at,
       owner: { id: s.owner_id, username: s.owner_username, name: s.owner_name },
       session: s.session_id ? { id: s.session_id, title: s.session_title ?? 'Claude session' } : null,
-      autostart: s.autostart === 1, restart: s.restart === 1, public: s.public === 1, previewUrl: previewUrl(s.name),
+      autostart: s.autostart === 1, restart: s.restart === 1, public: s.public === 1, previewUrl: previewUrl(s.name), project: projectOf?.(s.cwd) ?? null,
       env: mine ? s.env : null, // may hold secrets: only for whoever can change the service
       state: s.desired === 'stopped' && r.state !== 'running' ? 'stopped' as State : r.state,
       listening: r.listening, exitCode: r.exitCode, error: r.error, canControl: canControl(u, s),
@@ -250,7 +252,7 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
     /** Every port in use on the server, and which service (if any) holds it. */
     /** Every port in use (none may be picked twice), named only when `u` may see the service (a private project's hides). */
     ports(u?: Pick<User, 'id'>) {
-      const byPort = new Map((q.all.all() as Row[]).map((s) => [s.port, !u || mayList(s, u) ? s.name : "(a private project's)"]))
+      const byPort = new Map((q.all.all() as Row[]).map((s) => [s.port, !u || mayList(s, u) ? s.name : '(not shared with you)']))
       return listeningPorts().map((p) => ({ ...p, service: byPort.get(p.port) ?? null }))
     },
 

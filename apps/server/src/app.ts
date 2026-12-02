@@ -139,9 +139,9 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
     if (t.status !== 'in_progress') tasks.update({ user }, slug, number, { status: 'in_progress', assignee: t.assignee?.id ?? user.id })
     return { sessionId: s.id }
   }
-  const previews = servicePages({ db, auth, origin: config.origin, port: config.servicesPort, sees: (userId, cwd) => access.sees(userId, projects.forPath(cwd)?.id) })
+  const previews = servicePages({ db, auth, origin: config.origin, port: config.servicesPort, sees: (userId, cwd) => projects.seesFolder(userId, cwd) })
   const services = servicesService({ db, agents, hub, notify: notifications.notify, previewUrl: previews.urlOf, basePath: previews.basePathOf,
-    sees: (userId, cwd) => access.sees(userId, projects.forPath(cwd)?.id) })
+    sees: (userId, cwd) => projects.seesFolder(userId, cwd), projectOf: (cwd) => projects.forPath(cwd)?.name ?? null })
   hub.authorize('services', () => true)
   // Members' agents clean up session worktrees (apps/agent/src/janitor.ts) only when nothing here still uses them.
   // Deleting a project: soft, with seven days to restore it; its folders move through the root helper.

@@ -45,7 +45,7 @@ export function letDevDashFrame(headers: Headers, devdash: string) {
  */
 export function servicePages({ db, auth, origin, port, sees }: {
   db: Db; auth: AuthService; origin: string; port: number
-  /** Whether a member may see the project a folder is in (projects/access.ts): a private project's services are its people's. */
+  /** Whether a member may use a service in that folder besides its owner (projects seesFolder): its project's people only. */
   sees?: (userId: number, cwd: string) => boolean
 }) {
   const base = `${origin.replace(/:\d+$/, '')}:${port}`

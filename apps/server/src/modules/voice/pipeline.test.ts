@@ -640,3 +640,19 @@ test('a reply to a typed message, a wake-up or a reminder is never spoken, even 
   }
   assert.equal(t.answers().length, 1)
 })
+
+test('words while it waits for the voice service (nothing playing yet) never cancel the reply; over playing audio they do', async () => {
+  const t = setup({ chunks: () => [new Uint8Array(4800)] })
+  t.say('status'); t.endpoint(); await flush()
+  // The sentence is queued, and the (fake) voice service hasn't answered yet: background talk arrives meanwhile.
+  t.delta('<voice>Everything is running fine today.</voice>')
+  t.partly('the TV says something here')
+  assert.ok(!t.types().includes('flush'), 'nothing playing yet: no barge-in')
+  await flush()
+  assert.deepEqual(t.answers(), ['Everything is running fine today.']) // the reply still went out
+  t.reply({ type: 'stream_event', event: { type: 'message_start' } })
+  t.delta('<voice>And the second sentence is playing now.</voice>')
+  await flush() // its audio was sent
+  t.partly('wait wait')
+  assert.ok(t.types().includes('flush'), 'over playing audio: barge-in')
+})

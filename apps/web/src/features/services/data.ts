@@ -27,3 +27,7 @@ export function stateOf(s: Service): { light: 'live' | 'waiting' | 'error' | 'id
       return { light: 'idle', label: 'Checking' }
   }
 }
+
+/** Who can open a service's address: anyone with its link, its project's people, or its owner alone. */
+export const whoOpens = (s: Pick<Service, 'public' | 'project'>, mine: boolean) =>
+  s.public ? 'Anyone with the link can open it' : s.project ? `Only the people ${s.project} is shared with` : mine ? 'Only you' : 'Only its owner'

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import { queryOptions, useQuery } from '@tanstack/react-query'
-import { Mic, MicOff, Square, X } from 'lucide-react'
+import { AlertCircle, Mic, MicOff, Square, X } from 'lucide-react'
 import { Orb, type OrbState } from '@/components/app/orb'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -97,7 +97,7 @@ export function VoiceBar({ client, snap, onSettings }: { client: VoiceClient; sn
     : snap.phase === 'paused' ? 'Voice pauses when the screen locks or you leave the page.'
     : snap.phase === 'ended' ? (snap.ended === 'cap' ? 'Raise the cap in voice settings to keep talking this month.' : 'It stopped after two quiet minutes.')
     : snap.phase === 'error' ? snap.error
-    : caption || (st !== 'listening' ? '' : snap.muted ? 'Hamasa can\'t hear you until you unmute.' : snap.mode === 'ptt' ? 'Hold the button while you talk.' : 'Go ahead, I\'m listening.')
+    : caption || (st !== 'listening' && st !== 'hearing' ? '' : snap.stopped ? 'You talked over it, so the rest of that reply is only in the chat.' : st !== 'listening' ? '' : snap.muted ? 'Hamasa can\'t hear you until you unmute.' : snap.mode === 'ptt' ? 'Hold the button while you talk.' : 'Go ahead, I\'m listening.')
   const orb: OrbState = snap.phase === 'starting' || (live && !st) ? 'connecting' : st ? ORB[st] : 'breathing'
 
   return (
@@ -107,7 +107,11 @@ export function VoiceBar({ client, snap, onSettings }: { client: VoiceClient; sn
         <div className="min-w-0 flex-1" aria-live="polite">
           <div className="text-sm font-medium">{status}</div>
           {hint && <p className={cn('line-clamp-3 text-sm text-pretty', snap.phase === 'error' ? 'text-destructive' : 'text-muted-foreground')} dir="auto">{hint}</p>}
-          {live && snap.error && <p className="mt-1 line-clamp-2 text-xs text-destructive">{snap.error}</p>}
+          {live && snap.error && (
+            <p role="alert" className="mt-1.5 flex items-start gap-1.5 rounded-lg bg-destructive/10 px-2 py-1.5 text-sm text-pretty text-destructive">
+              <AlertCircle className="mt-0.5 size-4 shrink-0" />{snap.error}
+            </p>
+          )}
         </div>
         {live && snap.holding && (
           <Button size="sm" onClick={client.sendNow} aria-label="Send it now">Send</Button>
