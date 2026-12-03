@@ -4,11 +4,12 @@ import { BadgeCheck, Copy, ExternalLink, Eye, Network, Smartphone, Zap } from 'l
 import { toast } from '@/lib/toast'
 import { StatusLight } from '@/components/app/brand'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api, unwrap } from '@/lib/api'
 import { openExternal } from '@/lib/shell'
 import { cn } from '@/lib/utils'
-import { agentName } from './harness'
+import { agentName, harnessOf } from './harness'
 import type { Session } from './data'
 import { useFollowed, useUnfollow } from '../assistant/Following'
 import { followLabel, followNeedsYou } from '../assistant/follow-label'
@@ -122,7 +123,7 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
   isOwner: boolean
   canSend: boolean
   working: boolean
-  onUpdate: (v: { fastMode?: boolean; remoteControl?: boolean }) => void
+  onUpdate: (v: { fastMode?: boolean; remoteControl?: boolean; fullContext?: boolean }) => void
   onCompact: () => void
 }) {
   const ctx = s.context
@@ -154,6 +155,12 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
               <div className={cn('h-full rounded-full bg-foreground', ctx.percent >= 90 ? 'bg-destructive' : ctx.percent >= 75 && 'bg-attention')} style={{ width: `${Math.min(100, ctx.percent)}%` }} />
             </div>
             <p className="mt-2 text-xs text-muted-foreground">{k(ctx.tokens)} of {k(ctx.max)} tokens, as of the last answer. When it fills up, {agentName(s.harness)} compacts the conversation by itself.</p>
+            {harnessOf(s) === 'claude' && (
+              <label className="mt-3 flex items-center justify-between gap-3 text-xs">
+                <span>Full 1M context<span className="block text-muted-foreground">Off: your own Claude Code setting (/autocompact), else about 400k on 1M models.</span></span>
+                <Switch checked={s.fullContext} disabled={!canSend} onCheckedChange={(v) => onUpdate({ fullContext: v })} />
+              </label>
+            )}
             {canSend && (
               <Button size="sm" variant="outline" className="mt-3 w-full" disabled={working} onClick={onCompact}>
                 Compact now

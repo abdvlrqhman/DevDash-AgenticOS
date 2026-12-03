@@ -31,6 +31,7 @@ export type SessionRow = {
   worktree: string | null
   fast_mode: number
   advisor_model: string | null
+  full_context: number
   remote_control: number
   context_json: string | null
   instructions: string | null
@@ -73,7 +74,7 @@ export const canSeeSql = (who: string) =>
     and (s.project_id is null or exists (select 1 from projects pp where pp.id = s.project_id and ${seesSql('pp', who)}))))`
 
 // Columns a PATCH may touch; anything else is ignored.
-const PATCHABLE = ['title', 'title_custom', 'shared', 'shared_can_send', 'archived', 'model', 'effort', 'permission_mode', 'mode', 'started', 'fast_mode', 'remote_control', 'context_json', 'instructions', 'tool_policy', 'listed', 'reach_tailnet', 'tailnet_mcp', 'tailnet_mcps', 'guest_caps', 'guest_caps_custom', 'origin_kind', 'origin_role', 'native_id', 'drive', 'advisor_model'] as const
+const PATCHABLE = ['title', 'title_custom', 'shared', 'shared_can_send', 'archived', 'model', 'effort', 'permission_mode', 'mode', 'started', 'fast_mode', 'remote_control', 'context_json', 'instructions', 'tool_policy', 'listed', 'reach_tailnet', 'tailnet_mcp', 'tailnet_mcps', 'guest_caps', 'guest_caps_custom', 'origin_kind', 'origin_role', 'native_id', 'drive', 'advisor_model', 'full_context'] as const
 export type Patch = Partial<Pick<SessionRow, (typeof PATCHABLE)[number]>>
 
 const toComment = (r: { id: number; body: string; created_at: number; user_id: number; name: string }): Comment => ({ id: r.id, body: r.body, createdAt: r.created_at, user: { id: r.user_id, name: r.name } })

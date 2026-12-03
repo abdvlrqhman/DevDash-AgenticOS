@@ -64,6 +64,7 @@ const PatchInput = z.object({
   permissionMode: Mode.optional(),
   fastMode: z.boolean().optional(),
   advisorModel: z.enum(ADVISORS).nullable().optional(),
+  fullContext: z.boolean().optional(),
   remoteControl: z.boolean().optional(),
   reachTailnet: z.boolean().optional(),
   tailnetMcp: z.string().max(300).nullable().optional(),

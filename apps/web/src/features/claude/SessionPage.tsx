@@ -535,7 +535,7 @@ const ADVISOR_HINT = "A stronger model Claude consults on hard steps (Claude Cod
 export type Updater = (v: {
   model?: string | null; effort?: Effort | null; permissionMode?: PermissionMode; shared?: boolean; sharedCanSend?: boolean; archived?: boolean
   fastMode?: boolean; remoteControl?: boolean; reachTailnet?: boolean; tailnetMcps?: { name: string; url: string }[] | null
-  advisorModel?: 'sonnet' | 'opus' | 'fable' | null
+  advisorModel?: 'sonnet' | 'opus' | 'fable' | null; fullContext?: boolean
 }) => void
 
 /** Model, effort and permissions, changed in place from the chip row. `compact`: always just the icon (a small window). */

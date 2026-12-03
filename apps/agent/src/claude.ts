@@ -49,6 +49,8 @@ export type Launch = {
   fast?: boolean
   /** The model Claude Code's advisor tool consults (opus, sonnet, fable); none: no advisor. */
   advisor?: string | null
+  /** Compact at the full 1M context instead of Claude Code's own window (about 400k on 1M models since 2.1.334). */
+  fullContext?: boolean
   /** Remote Control: the session also shows in claude.ai/code and the Claude app, under this title. */
   remote?: boolean
   title?: string
@@ -197,10 +199,14 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
  * Settings a session turns on for itself (Claude Code's flag layer): fast mode, the advisor, and which of My skills and
  * plugins it gets in its folder (skill-scope.ts). Null when it sets none.
  */
-export const flagSettings = (l: Pick<Launch, 'fast' | 'advisor'>, s?: SessionSkills | null) => {
+// Claude Code caps it at the model's own window (a 200k model stays at 200k).
+const FULL_CONTEXT = 1_000_000
+
+export const flagSettings = (l: Pick<Launch, 'fast' | 'advisor' | 'fullContext'>, s?: SessionSkills | null) => {
   const out = {
     ...(l.fast ? { fastMode: true } : {}),
     ...(l.advisor ? { advisorModel: l.advisor } : {}),
+    ...(l.fullContext ? { autoCompactWindow: FULL_CONTEXT } : {}),
     ...(s?.hide.length ? { skillOverrides: Object.fromEntries(s.hide.map((n) => [n, 'off'])) } : {}),
     ...(s && Object.keys(s.plugins).length ? { enabledPlugins: s.plugins } : {}),
   }
@@ -533,7 +539,7 @@ export async function interrupt(id: string) {
  * Model, permission mode, effort and fast mode all apply live to a running Chat session (and to the next start otherwise),
  * and so does what the owner shared with teammates (the guest gate reads it on every tool call).
  */
-export async function setOption(id: string, key: 'model' | 'permissionMode' | 'effort' | 'fast' | 'advisor' | 'guestCaps', value: string | boolean | string[] | null) {
+export async function setOption(id: string, key: 'model' | 'permissionMode' | 'effort' | 'fast' | 'advisor' | 'fullContext' | 'guestCaps', value: string | boolean | string[] | null) {
   const c = chats.get(id)
   if (!c) return
   if (key === 'guestCaps') {
@@ -545,6 +551,11 @@ export async function setOption(id: string, key: 'model' | 'permissionMode' | 'e
   else if (key === 'fast') await c.q.applyFlagSettings({ fastMode: value === true })
   // null clears it (back to the person's own Claude Code settings). On or off applies at once; another model after /clear or /compact.
   else if (key === 'advisor') await c.q.applyFlagSettings({ advisorModel: typeof value === 'string' && value ? value : null })
+  // Off: back to the person's own Claude Code setting (their /autocompact), or its default.
+  else if (key === 'fullContext') {
+    await c.q.applyFlagSettings({ autoCompactWindow: value === true ? FULL_CONTEXT : null })
+    reportContext(c) // the meter shows the new size now, not after the next answer
+  }
   else await c.q.applyFlagSettings({ effortLevel: value })
   c.launch = { ...c.launch, [key]: value }
 }
