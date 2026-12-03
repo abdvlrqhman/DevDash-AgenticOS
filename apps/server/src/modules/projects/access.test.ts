@@ -84,4 +84,13 @@ test("a service is its project's people's, and one outside every project its own
   assert.ok(projects.seesFolder(cat.id, '/srv/devdash/projects/shop'), 'a team project: everyone')
   assert.ok(!projects.seesFolder(bob.id, '/home/ann/projects/site'), "Ann's own folder: only she (the owner) gets in")
   assert.ok(!projects.seesFolder(ann.id, '/srv/devdash/projects/gone'), 'no such project: the owner only')
+
+  // Outside every project, the session that started it says who: people by name, or the whole team.
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd) values ('k1', 1, 'Khotta', '/home/ann/projects/gentle-otter')").run()
+  db.prepare("insert into claude_session_viewers (session_id, user_id) values ('k1', 2)").run()
+  assert.ok(projects.seesFolder(bob.id, '/home/ann/projects/gentle-otter', 'k1'), 'its session is shared with Bob')
+  assert.ok(!projects.seesFolder(cat.id, '/home/ann/projects/gentle-otter', 'k1'), 'not with Cat')
+  db.prepare("update claude_sessions set shared = 1 where id = 'k1'").run()
+  assert.ok(projects.seesFolder(cat.id, '/home/ann/projects/gentle-otter', 'k1'), 'shared with the team: everyone')
+  assert.ok(!projects.seesFolder(cat.id, '/home/ann/projects/gentle-otter', 'gone'), 'a session that is gone: the owner only')
 })

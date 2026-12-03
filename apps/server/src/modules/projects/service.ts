@@ -194,12 +194,14 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
     idOf: (slug: string) => find(slug).id,
     bySlug: (slug: string) => find(slug),
     /**
-     * Whether a member may use what runs in a folder (a service's pages): its project's people, the whole team for a team
-     * project. A folder outside every project is its owner's alone, so this is false there; callers let the owner in.
+     * Whether a member may use what runs in a folder (a service's pages), besides its owner (callers let them in): its
+     * project's people, the whole team for a team project. Outside every project it goes with the session that started
+     * it: whoever that session is shared with (the team, or people by name); with no session, nobody else.
      */
-    seesFolder(userId: number, cwd: string) {
+    seesFolder(userId: number, cwd: string, sessionId?: string | null) {
       const p = this.forPath(cwd)
-      return !!p && access.sees(userId, p.id)
+      if (p) return access.sees(userId, p.id)
+      return !!sessionId && !!db.prepare(`select 1 from claude_sessions s where s.id = ?1 and ${canSeeSql('?2')}`).get(sessionId, userId)
     },
     /** The project a folder belongs to (a checkout or one of its worktrees), if any. */
     forPath(cwd: string) {

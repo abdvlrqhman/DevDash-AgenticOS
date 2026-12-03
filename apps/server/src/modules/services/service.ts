@@ -40,12 +40,12 @@ const SELECT = `select s.*, u.username as owner_username, u.name as owner_name, 
  */
 export function servicesService({ db, agents, hub, notify, previewUrl, basePath, sees, projectOf }: {
   db: Db; agents: AgentsService; hub: Hub; notify: NotificationsService['notify']; previewUrl: (name: string) => string; basePath: (name: string) => string
-  /** Whether a member may use a service in that folder besides its owner (projects seesFolder): its project's people only. */
-  sees?: (userId: number, cwd: string) => boolean
+  /** Whether a member may use a service besides its owner (projects seesFolder): its project's people, else its session's. */
+  sees?: (userId: number, cwd: string, sessionId: string | null) => boolean
   /** The name of the project a folder is in, if any: who can open the service, for its page. */
   projectOf?: (cwd: string) => string | null
 }) {
-  const mayList = (s: { owner_id: number; cwd: string }, u: Pick<User, 'id'>) => s.owner_id === u.id || !sees || sees(u.id, s.cwd)
+  const mayList = (s: { owner_id: number; cwd: string; session_id: string | null }, u: Pick<User, 'id'>) => s.owner_id === u.id || !sees || sees(u.id, s.cwd, s.session_id)
   const q = {
     all: db.prepare(`${SELECT} order by s.name`),
     byName: db.prepare(`${SELECT} where s.name = ?`),

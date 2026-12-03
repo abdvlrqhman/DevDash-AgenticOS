@@ -45,11 +45,11 @@ export function letDevDashFrame(headers: Headers, devdash: string) {
  */
 export function servicePages({ db, auth, origin, port, sees }: {
   db: Db; auth: AuthService; origin: string; port: number
-  /** Whether a member may use a service in that folder besides its owner (projects seesFolder): its project's people only. */
-  sees?: (userId: number, cwd: string) => boolean
+  /** Whether a member may use a service besides its owner (projects seesFolder): its project's people, else its session's. */
+  sees?: (userId: number, cwd: string, sessionId: string | null) => boolean
 }) {
   const base = `${origin.replace(/:\d+$/, '')}:${port}`
-  const q = { service: db.prepare('select port, public, owner_id, cwd from services where name = ?') }
+  const q = { service: db.prepare('select port, public, owner_id, cwd, session_id from services where name = ?') }
 
   function resolve(path: string, referer: string | undefined, cookies: Record<string, string>) {
     const m = PATH_RE.exec(path)
@@ -60,10 +60,10 @@ export function servicePages({ db, auth, origin, port, sees }: {
     return name && /^[a-z][a-z0-9-]{0,30}$/.test(name) ? { name, rest: path, direct: false } : null
   }
   function allowed(name: string, cookies: Record<string, string>) {
-    const s = q.service.get(name) as { port: number; public: number; owner_id: number; cwd: string } | undefined
+    const s = q.service.get(name) as { port: number; public: number; owner_id: number; cwd: string; session_id: string | null } | undefined
     if (!s) return { s: null, ok: false }
     const user = auth.sessionUser(cookies[SESSION])?.user
-    return { s, ok: s.public === 1 || (!!user && (user.id === s.owner_id || !sees || sees(user.id, s.cwd))) }
+    return { s, ok: s.public === 1 || (!!user && (user.id === s.owner_id || !sees || sees(user.id, s.cwd, s.session_id))) }
   }
   const forwardCookies = (header: string | undefined) =>
     (header ?? '').split(/;\s*/).filter((c) => c && !c.startsWith(`${SESSION}=`) && !c.startsWith(`${LAST}=`)).join('; ')
