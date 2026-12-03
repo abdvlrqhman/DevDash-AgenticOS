@@ -96,6 +96,8 @@ type Task = { id: string; type: string; description: string }
 type Chat = {
   launch: Launch; q: Query; inbox: Inbox; pending: Map<string, Pending>; status: Status; lastActive: number; bg: number; tasks: Task[]
   remote: string | null; fresh: boolean; done?: Promise<void>; guest: Guest | null; crons: { recurring: boolean }[]
+  /** When the context meter was last read (reportContext). */
+  ctxAt?: number
 }
 
 let emit: (ev: Record<string, unknown>) => void = () => {}
@@ -417,7 +419,8 @@ async function pump(c: Chat) {
         void c.q.supportedCommands().then((v) => commandCache.set(c.launch.profile, v), () => {})
         void c.q.supportedModels().then((v) => modelCache.set(c.launch.profile, v), () => {})
       }
-      if (msg.type === 'result') reportContext(c)
+      // The meter moves during a long answer too (at most every 15 s), not only once it ends.
+      if (msg.type === 'result' || (msg.type === 'assistant' && !msg.parent_tool_use_id && Date.now() - (c.ctxAt ?? 0) > 15_000)) reportContext(c)
       // A brand-new session's running cost starts at zero; a resumed one carries its total over (the server subtracts).
       // A reply says which folder Claude is in, when it has moved (cd, a worktree): its relative file paths are relative to it.
       const cwd = msg.type === 'assistant' && !msg.parent_tool_use_id ? currentFolder(c.launch) : null
@@ -446,6 +449,7 @@ async function pump(c: Chat) {
 
 /** How full the context window is, as /context reports it; sent after every turn. */
 function reportContext(c: Chat) {
+  c.ctxAt = Date.now()
   void c.q.getContextUsage({ detail: 'summary' }).then(
     (u) => emit({ ev: 'claude.context', id: c.launch.id, percent: u.percentage, tokens: u.totalTokens, max: u.maxTokens }),
     () => {},
