@@ -16,3 +16,21 @@ export function textDir(s: string): 'rtl' | 'ltr' {
   if (rtl * 2 !== letters) return rtl * 2 > letters ? 'rtl' : 'ltr'
   return /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u.test(t) ? 'rtl' : 'ltr'
 }
+
+/**
+ * Each line's direction for text shown as typed: that of its paragraph (the lines up to a blank one), so a list typed
+ * as "1- … / 2- …" keeps its numbers on one side instead of jumping as its lines lean Arabic or English. Blank lines:
+ * undefined (they follow their container). Pure, tested.
+ */
+export function lineDirs(text: string): ('rtl' | 'ltr' | undefined)[] {
+  const lines = text.split('\n')
+  const out: ('rtl' | 'ltr' | undefined)[] = []
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i]!.trim()) { out.push(undefined); i++; continue }
+    let j = i
+    while (j < lines.length && lines[j]!.trim()) j++
+    const dir = textDir(lines.slice(i, j).join('\n'))
+    for (; i < j; i++) out.push(dir)
+  }
+  return out
+}
