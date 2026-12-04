@@ -14,6 +14,7 @@ import {
   parseAntigravityPlanInfo,
   parseAntigravityQuotaSummary,
   parseCloudCodeGeminiFallback,
+  readAntigravityQuota,
 } from './t3-antigravity-limits.ts'
 import { buildUsageWindowQuery, closeUsageClient, getUsageLimits, getUsageSummary, setUsageEmitter } from './t3-usage.ts'
 
@@ -283,6 +284,23 @@ test('getAntigravityUsageLimits refreshes expired tokens on 401, falls back to C
     },
   })
   assert.equal(fallback?.remainingPercent, 50)
+  assert.equal(fallback?.kind, 'other')
+  assert.equal(fallback?.windowDurationMins, null)
+})
+
+test('Gemini weekly and session buckets can come from different summaries', async () => {
+  const { windows } = await readAntigravityQuota(async url => {
+    if (url.endsWith('getUserQuotaSummary')) {
+      return { data: { groups: [{ displayName: 'Gemini models', buckets: [{ window: 'weekly', remainingFraction: 0.3 }] }] } }
+    }
+    if (url === 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary') {
+      return { data: { groups: [{ displayName: 'Gemini models', buckets: [
+        { window: '5h', remainingFraction: 0.8 }, { window: 'weekly', remainingFraction: 0.1 },
+      ] }] } }
+    }
+    throw new Error('Endpoint unavailable')
+  }, null, true)
+  assert.deepEqual(windows.map(w => [w.kind, w.remainingPercent]), [['session', 80], ['weekly', 30]])
 })
 
 test('readT3ThreadUsage isolates per-thread tokens & USD cost across mid-session model switches without 24h bleed', () => {

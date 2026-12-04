@@ -55,7 +55,7 @@ test('linked accounts keep isolated quota probes and durable, period-filtered pr
         if (account.driver === 'claude') return Response.json({ five_hour: { utilization: 0 }, seven_day: null })
         if (String(url).endsWith('fetchLicenses')) return Response.json({})
         if (String(url).endsWith('getUserQuotaSummary')) return new Response(null, { status: 403 })
-        assert.equal(new URL(String(url)).hostname, 'daily-cloudcode-pa.googleapis.com')
+        assert.ok(['daily-cloudcode-pa.googleapis.com', 'cloudcode-pa.googleapis.com'].includes(new URL(String(url)).hostname))
         if (String(url).endsWith('loadCodeAssist')) return Response.json({ paidTier: { name: 'Test plan' } })
         if (String(url).endsWith('fetchAvailableModels')) return Response.json({ models: {
           'gemini-a': { displayName: 'Gemini A', quotaInfo: { remainingFraction: 0.5 } },
@@ -70,7 +70,7 @@ test('linked accounts keep isolated quota probes and durable, period-filtered pr
       assert.equal(result.windows[0]?.remainingPercent, { a: 77, b: 25, g: 50, c: 100 }[name])
       if (account.driver === 'antigravity') {
         assert.deepEqual(result.windows.map(w => [w.group, w.label]), [
-          ['Gemini models', 'Session'], ['Claude & GPT models', 'Session'], ['Claude & GPT models', 'Weekly'],
+          ['Gemini models', 'Model quota'], ['Claude & GPT models', 'Session'], ['Claude & GPT models', 'Weekly'],
         ])
         assert.equal(result.windows[0]?.groupDetail, 'Gemini A, Gemini B')
         assert.equal(result.plan, 'Test plan')

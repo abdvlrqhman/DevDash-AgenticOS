@@ -369,15 +369,15 @@ export function parseCloudCodeGeminiFallback(raw: unknown): T3LimitWindow | null
   const remainingPercent = Math.round(minFraction * 10_000) / 100
   const usedPercent = Math.round((100 - remainingPercent) * 100) / 100
   return {
-    id: 'gemini-5h',
-    kind: 'session',
-    label: 'Session',
+    id: 'gemini-model-quota',
+    kind: 'other',
+    label: 'Model quota',
     group: 'Gemini models',
     groupDetail: names.slice(0, 5).join(', ') || null,
     usedPercent,
     remainingPercent,
     resetsAt: chosenReset,
-    windowDurationMins: 300,
+    windowDurationMins: null,
   }
 }
 
@@ -432,43 +432,50 @@ export async function readAntigravityQuota(
   projectId: string | null,
   needPlan: boolean,
 ) {
-  const [aicodeQuotaRes, licensesRes] = await Promise.all([
-    request(`${AICODE_ORIGIN}/v1alpha/remote:getUserQuotaSummary`, { method: 'GET' }),
-    needPlan
-      ? request(`${AICODE_ORIGIN}/v1alpha:fetchLicenses`, { method: 'GET' })
-      : Promise.resolve({ status: 200, data: null }),
+  // A failure in one quota or plan lookup must not discard another endpoint's windows.
+  const optionalData = async (url: string, init: Parameters<typeof request>[1]) => {
+    try { return (await request(url, init)).data } catch { return null }
+  }
+  const [aicodeQuota, licenses] = await Promise.all([
+    optionalData(`${AICODE_ORIGIN}/v1alpha/remote:getUserQuotaSummary`, { method: 'GET' }),
+    needPlan ? optionalData(`${AICODE_ORIGIN}/v1alpha:fetchLicenses`, { method: 'GET' }) : null,
   ])
 
-  let windows = parseAntigravityQuotaSummary(aicodeQuotaRes.data)
-  let lcaData: unknown = null
-
-  if (windows.length === 0) {
-    const projectPayload = projectId ? JSON.stringify({ project: projectId }) : '{}'
-    for (const origin of [DAILY_CLOUDCODE_ORIGIN, CLOUDCODE_ORIGIN]) {
-      const [ccSummary, ccModels, ccLca] = await Promise.all([
-        request(`${origin}/v1internal:retrieveUserQuotaSummary`, { method: 'POST', body: projectPayload }),
-        request(`${origin}/v1internal:fetchAvailableModels`, { method: 'POST', body: projectPayload }),
-        needPlan
-          ? request(`${origin}/v1internal:loadCodeAssist`, {
-              method: 'POST',
-              body: JSON.stringify({
-                metadata: { ideType: 'ANTIGRAVITY', platform: 'PLATFORM_UNSPECIFIED', pluginType: 'GEMINI' },
-              }),
-            })
-          : Promise.resolve({ status: 200, data: null }),
-      ])
-      if (ccLca.data) lcaData = ccLca.data
-      const ccWindows = parseAntigravityQuotaSummary(ccSummary.data)
-      const hasGeminiGroup = ccWindows.some((w) => /gemini/i.test(w.group ?? w.label))
-      const geminiFallback = hasGeminiGroup ? null : parseCloudCodeGeminiFallback(ccModels.data)
-      windows = [
-        ...(geminiFallback ? [geminiFallback] : []),
-        ...ccWindows,
-      ]
-      if (windows.length > 0) break
+  const windows = parseAntigravityQuotaSummary(aicodeQuota)
+  let planInfo = parseAntigravityPlanInfo(licenses)
+  const isGemini = (w: T3LimitWindow) => /gemini/i.test(w.group ?? w.label)
+  const hasGeminiWindow = (kind: T3LimitWindow['kind']) => windows.some(w => isGemini(w) && w.kind === kind)
+  let catalog: T3LimitWindow | null = null
+  const projectPayload = projectId ? JSON.stringify({ project: projectId }) : '{}'
+  for (const origin of [DAILY_CLOUDCODE_ORIGIN, CLOUDCODE_ORIGIN]) {
+    if (hasGeminiWindow('session') && hasGeminiWindow('weekly')) break
+    const [summary, models, plan] = await Promise.all([
+      optionalData(`${origin}/v1internal:retrieveUserQuotaSummary`, { method: 'POST', body: projectPayload }),
+      !catalog && !windows.some(isGemini)
+        ? optionalData(`${origin}/v1internal:fetchAvailableModels`, { method: 'POST', body: projectPayload })
+        : null,
+      needPlan && !planInfo.plan
+        ? optionalData(`${origin}/v1internal:loadCodeAssist`, {
+            method: 'POST',
+            body: JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY', platform: 'PLATFORM_UNSPECIFIED', pluginType: 'GEMINI' } }),
+          })
+        : null,
+    ])
+    if (plan) planInfo = parseAntigravityPlanInfo(null, plan)
+    for (const window of parseAntigravityQuotaSummary(summary)) {
+      if (!windows.some(w => w.group === window.group && w.kind === window.kind && w.label === window.label)) {
+        windows.push(window)
+      }
     }
+    catalog ??= parseCloudCodeGeminiFallback(models)
   }
-  return { windows, planInfo: parseAntigravityPlanInfo(licensesRes.data, lcaData) }
+  // The model catalog reports the limiting quota without identifying its duration.
+  if (catalog && !windows.some(isGemini)) windows.push(catalog)
+  windows.sort((a, b) => Number(!isGemini(a)) - Number(!isGemini(b))
+    || (a.group ?? '').localeCompare(b.group ?? '')
+    || Number(b.kind === 'session') - Number(a.kind === 'session')
+    || Number(b.kind === 'weekly') - Number(a.kind === 'weekly'))
+  return { windows, planInfo }
 }
 
 export async function getAntigravityUsageLimits(opts: {

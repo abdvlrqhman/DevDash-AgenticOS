@@ -357,7 +357,11 @@ export function T3UsagePage() {
                 for (const w of native?.windows ?? []) {
                   if (!windows.some(p => p.group === w.group && p.kind === w.kind)) windows.push(w)
                 }
-                if (a.driver === 'antigravity') windows.sort((x, y) => Number(!/gemini/i.test(x.group ?? '')) - Number(!/gemini/i.test(y.group ?? '')))
+                if (a.driver === 'antigravity') windows.sort((x, y) =>
+                  Number(!/gemini/i.test(x.group ?? '')) - Number(!/gemini/i.test(y.group ?? ''))
+                  || (x.group ?? '').localeCompare(y.group ?? '')
+                  || Number(y.kind === 'session') - Number(x.kind === 'session')
+                  || Number(y.kind === 'weekly') - Number(x.kind === 'weekly'))
                 return (
                   <article key={a.id} className="flex min-w-0 flex-col gap-3 rounded-2xl bg-surface p-4">
                     <header className="flex min-w-0 flex-wrap items-start justify-between gap-2">
@@ -676,9 +680,13 @@ function LimitsSection({
 }
 
 function LimitWindowGroups({ windows, color, nowMs, antigravity = false }: { antigravity?: boolean; windows: T3LimitWindow[]; color: string; nowMs: number }) {
+  const groups = groupLimitWindows(windows)
+  if (antigravity && !groups.some(g => /gemini/i.test(g.group ?? ''))) {
+    groups.unshift({ key: 'gemini', group: 'Gemini models', groupDetail: null, windows: [] })
+  }
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
-      {groupLimitWindows(windows).map((grp, gi) => (
+      {groups.map((grp, gi) => (
         <div
           key={grp.key}
           className={cn('flex min-w-0 flex-col gap-3', gi > 0 && 'border-t border-border/60 pt-3.5')}
@@ -694,6 +702,9 @@ function LimitWindowGroups({ windows, color, nowMs, antigravity = false }: { ant
                 </span>
               )}
             </div>
+          )}
+          {antigravity && /gemini/i.test(grp.group ?? '') && !grp.windows.some(w => w.kind === 'session') && (
+            <p className="flex justify-between gap-2 text-xs"><span>5-hour session</span><span className="text-muted-foreground">Unavailable from Google</span></p>
           )}
           {grp.windows.map((w) => (
             <LimitWindowRow key={w.id} window={antigravity && w.windowDurationMins === 300 ? { ...w, label: '5-hour session' } : w} color={color} nowMs={nowMs} />
