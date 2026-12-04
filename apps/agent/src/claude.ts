@@ -319,6 +319,7 @@ async function startChat(l: Launch): Promise<Chat> {
         resolve({ behavior: 'deny', message: 'Cancelled' })
       })
     })
+  const model = await modelFor(l.profile, l.model)
   const q = sdk.query({
     prompt: inbox,
     options: {
@@ -327,7 +328,7 @@ async function startChat(l: Launch): Promise<Chat> {
       ...(tn?.mcpServers ? { mcpServers: tn.mcpServers } : {}),
       pathToClaudeCodeExecutable: CLAUDE_BIN,
       ...(l.started ? { resume: l.id } : { sessionId: l.id }),
-      ...(l.model ? { model: l.model } : {}),
+      ...(model ? { model } : {}),
       ...(l.effort ? { effort: l.effort } : {}),
       // The SDK keeps fast mode and the advisor off unless the session's flag settings ask for them.
       ...(flags ? { settings: flags } : {}),
@@ -550,7 +551,7 @@ export async function setOption(id: string, key: 'model' | 'permissionMode' | 'e
     c.launch = { ...c.launch, guestCaps: Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [] }
     return
   }
-  if (key === 'model') await c.q.setModel((value as string | null) ?? undefined)
+  if (key === 'model') await c.q.setModel(await modelFor(c.launch.profile, value as string | null))
   else if (key === 'permissionMode') await c.q.setPermissionMode(value as PermissionMode)
   else if (key === 'fast') await c.q.applyFlagSettings({ fastMode: value === true })
   // null clears it (back to the person's own Claude Code settings). On or off applies at once; another model after /clear or /compact.
@@ -606,7 +607,8 @@ async function openCliNow(l: Launch, cols: number, rows: number) {
   const args = [CLAUDE_BIN, ...(l.started ? ['--resume', l.id] : ['--session-id', l.id]), '--plugin-dir', PLUGIN_DIR, '--append-system-prompt', systemAppend(l)]
   if (l.toolPolicy?.tools?.length) args.push('--tools', l.toolPolicy.tools.join(','))
   args.push('--allowedTools', [...(l.toolPolicy?.allow ?? []), NOTIFY].join(','))
-  if (l.model) args.push('--model', l.model)
+  const model = await modelFor(l.profile, l.model)
+  if (model) args.push('--model', model)
   if (l.effort) args.push('--effort', l.effort)
   const flags = flagSettings(l, await sessionSkills(l.cwd).catch(() => null))
   if (flags) args.push('--settings', JSON.stringify(flags))
@@ -967,6 +969,21 @@ export async function stopTask(id: string, taskId: string) {
   await c.q.stopTask(taskId)
 }
 
+/** The model Claude Code's own list names as its default (its 'default' row), the one DevDash shows for "Default". */
+export const listedDefault = (models: unknown[]) =>
+  (models as { value?: string; resolvedModel?: string }[]).find((m) => m.value === 'default')?.resolvedModel
+
+/**
+ * The model to ask Claude Code for: the session's own, else the listed default by name. Launched with no model, Claude
+ * Code can run another one than its list says (Opus 4.6 for one account while the list said Opus 5.5, 2.1.336).
+ */
+async function modelFor(profile: string, model?: string | null) {
+  if (model) return model
+  const found = listedDefault((await commandsAndModels(profile).catch(() => ({ models: [] }))).models)
+  if (!found) console.error(`claude: no default model listed for profile ${profile}: Claude Code picks one`)
+  return found
+}
+
 /**
  * Slash commands and models for a profile. Known once a session has run; before that, a short-lived Claude Code
  * process is asked (no model call is made), so the New session dialog can offer the real model list.
@@ -1095,13 +1112,14 @@ export async function usage(profile: string) {
 export async function complete(profile: string, prompt: string, o: { model?: string; system?: string } = {}) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
   await requireLogin(profile)
+  const model = await modelFor(profile, o.model)
   const inbox = new Inbox()
   const q = (await loadSdk()).query({
     prompt: inbox,
     options: {
       cwd: homedir(), env: { ...process.env, ...profileEnv(profile) }, pathToClaudeCodeExecutable: CLAUDE_BIN,
       persistSession: false, settingSources: [], tools: [], maxTurns: 1,
-      ...(o.model ? { model: o.model } : {}), ...(o.system ? { systemPrompt: o.system } : {}),
+      ...(model ? { model } : {}), ...(o.system ? { systemPrompt: o.system } : {}),
     },
   })
   inbox.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] }, parent_tool_use_id: null })
