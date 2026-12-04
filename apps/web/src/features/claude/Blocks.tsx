@@ -4,6 +4,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { textDir } from '@/lib/dir'
 import { cn } from '@/lib/utils'
 import { CopyButton } from './CopyButton'
 import { Prose } from './Prose'
@@ -88,8 +89,10 @@ export const Blocks = memo(function Blocks({ blocks, senders, nested, live = tru
                 )}
                 {/* data-selectable: the app selects only what people copy (styles.css), and your own messages are that too. */}
                 {/* overflow-wrap: anywhere, not break-word: a long link must narrow the bubble too, or it pushes it off the left. */}
-                {/* dir auto + plaintext: each line reads in its own direction (Arabic right to left), as typed. */}
-                {text && <div data-selectable dir="auto" className={cn('max-w-full rounded-[22px] rounded-br-lg bg-primary px-4 py-2.5 text-start text-[15px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap text-primary-foreground [unicode-bidi:plaintext] md:text-sm md:leading-relaxed', b.state && 'opacity-60')}>{b.text}</div>}
+                {/* Each line reads in its own direction (textDir: the script most of its letters are in), as typed. */}
+                {text && <div data-selectable dir={textDir(b.text)} className={cn('max-w-full rounded-[22px] rounded-br-lg bg-primary px-4 py-2.5 text-start text-[15px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap text-primary-foreground md:text-sm md:leading-relaxed', b.state && 'opacity-60')}>
+                  {b.text.split('\n').map((line, i) => <div key={i} dir={/\p{L}/u.test(line) ? textDir(line) : undefined}>{line || <br />}</div>)}
+                </div>}
               </div>
             )
           }

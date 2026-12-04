@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { api, unwrap } from '@/lib/api'
 import { uploadId, uploadInPieces } from '@/lib/upload'
+import { textDir } from '@/lib/dir'
 import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
 import { bytes } from '../files/FilesPage'
@@ -322,7 +323,7 @@ export function Composer({ sessionId, profile, harness = 'claude', name, working
           ))}
         </div>
       )}
-      <Textarea ref={area} dir="auto" value={text} rows={1} onKeyDown={onKey} onPaste={onPaste} aria-label="Message Claude"
+      <Textarea ref={area} dir={textDir(text)} value={text} rows={1} onKeyDown={onKey} onPaste={onPaste} aria-label="Message Claude"
         onChange={(e) => { write(e.target.value); setCaret(e.target.selectionStart) }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
         placeholder={working ? `Add a message for ${name ?? HARNESS[harness].name}` : `Message ${name ?? HARNESS[harness].name}, @ to mention a file`}

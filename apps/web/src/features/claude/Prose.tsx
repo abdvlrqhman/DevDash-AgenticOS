@@ -42,28 +42,39 @@ function FileAnchor({ f, said, className, children }: { f: FileRef; said: string
   )
 }
 
-type Hast = { type?: string; value?: string; children?: Hast[] }
-const textOf = (n: Hast | undefined): string => (n?.type === 'text' ? n.value ?? '' : (n?.children ?? []).map(textOf).join(''))
+type Hast = { type?: string; tagName?: string; value?: string; children?: Hast[] }
+// Code reads left to right whatever surrounds it, so it has no say in a block's direction.
+const textOf = (n: Hast | undefined): string =>
+  n?.type === 'text' ? n.value ?? '' : n?.tagName === 'code' ? ' ' : (n?.children ?? []).map(textOf).join('')
 
 /**
- * Direction follows the text: an Arabic paragraph reads right to left, an English one left to right. Paragraphs and
- * headings decide for themselves (dir auto). Lists, quotes and tables decide from their whole text, and their items and
- * cells follow them, so bullets, the quote bar and the column order sit on the right side for Arabic.
+ * Direction follows the text (textDir: the script most of its letters are in, so an Arabic sentence that opens with an
+ * English word still reads right to left). Paragraphs and headings decide for themselves. Lists, quotes and tables
+ * decide from their whole text, so bullets, the quote bar and the column order sit on the right side for Arabic; an
+ * item in the other direction lays its own text out its way, its bullet staying with the list's.
  */
 const auto = <T extends 'p' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'>(Tag: T) =>
-  function Auto({ node: _, ...props }: ComponentProps<T> & { node?: unknown }) {
+  function Auto({ node, ...props }: ComponentProps<T> & { node?: unknown }) {
     const El = Tag as 'p'
-    return <El dir="auto" {...(props as ComponentProps<'p'>)} />
+    return <El dir={textDir(textOf(node as Hast))} {...(props as ComponentProps<'p'>)} />
   }
+const ListDir = createContext<'rtl' | 'ltr'>('ltr')
 const byText = <T extends 'ul' | 'ol' | 'blockquote' | 'table'>(Tag: T) =>
   function ByText({ node, ...props }: ComponentProps<T> & { node?: unknown }) {
     const El = Tag as 'ul'
-    return <El dir={textDir(textOf(node as Hast))} {...(props as ComponentProps<'ul'>)} />
+    const dir = textDir(textOf(node as Hast))
+    return <ListDir.Provider value={dir}><El dir={dir} {...(props as ComponentProps<'ul'>)} /></ListDir.Provider>
   }
+function Item({ node, children, ...props }: ComponentProps<'li'> & { node?: unknown }) {
+  const list = useContext(ListDir)
+  const dir = textDir(textOf(node as Hast))
+  // Its own word order, but beside its bullet: aligned to the list's side.
+  return <li {...props}>{dir === list ? children : <div dir={dir} className={list === 'rtl' ? 'text-right' : 'text-left'}>{children}</div>}</li>
+}
 
 const COMPONENTS: Components = {
   p: auto('p'), h1: auto('h1'), h2: auto('h2'), h3: auto('h3'), h4: auto('h4'), h5: auto('h5'), h6: auto('h6'),
-  ul: byText('ul'), ol: byText('ol'), blockquote: byText('blockquote'), table: byText('table'),
+  ul: byText('ul'), ol: byText('ol'), li: Item, blockquote: byText('blockquote'), table: byText('table'),
   a: function ProseLink({ href, children }) {
     const files = useFileLinks()
     const router = useRouter()
