@@ -11,6 +11,8 @@ test('subagentIdFor finds the subagent whose meta.toolUseId matches the Task too
   assert.equal(subagentIdFor(metas, 'toolu_A'), 'a111')
   assert.equal(subagentIdFor(metas, 'toolu_missing'), null) // not spawned yet, or not ours
   assert.equal(subagentIdFor([], 'toolu_A'), null)
+  assert.equal(subagentIdFor(metas, { agentId: 'b222' }), 'b222', 'a background task names its subagent directly')
+  assert.equal(subagentIdFor(metas, { agentId: 'zzz' }), null)
 })
 
 test('shapeSubagent keeps only user/assistant messages, parent_tool_use_id null, timestamps kept', () => {

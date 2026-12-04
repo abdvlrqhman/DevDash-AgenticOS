@@ -546,6 +546,15 @@ test('sessions use the full 1M context by default; turning it off applies live a
   assert.equal((sent.findLast((r) => r.op === 'claude.send')!.launch as { fullContext: boolean }).fullContext, false, 'the next start too')
 })
 
+test('a message for a subagent goes to the session\'s Claude to pass on, from whoever may send there', async () => {
+  const { claude, sent, ann, bob } = setup()
+  await assert.rejects(claude.messageSubagent(bob, 's1', 'a0a31632', 'check the tests too'), /Only the owner can send/)
+  await claude.messageSubagent(ann, 's1', 'a0a31632', 'check the tests too')
+  const text = (sent.findLast((r) => r.op === 'claude.send')!.content as { text: string }[]).map((c) => c.text).join('\n')
+  assert.match(text, /subagent a0a31632\. Send it to that subagent with SendMessage, word for word/)
+  assert.match(text, /check the tests too/)
+})
+
 test('voice mode in a session: wherever they may send, never where they only watch, never in someone else\'s Hamasa', () => {
   const { claude, db, ann, bob, cat } = setup()
   // s1: Ann's, shared to watch. s2: Ann's, shared with send. s3: Ann's personal agent (Hamasa).

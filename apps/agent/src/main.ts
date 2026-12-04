@@ -122,7 +122,8 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'claude.pending': (r) => ({ pending: running(str(r.id, 'id')).pendingFor(str(r.id, 'id')) }),
   'claude.history': (r) => (acp(r) ? harness : claude).history(launchOf(r), { before: typeof r.before === 'string' ? r.before : undefined, turns: Number(r.turns) || 0 }),
   // Another agent's subagents are in the transcript itself, nested under their Task step.
-  'claude.subagent': (r) => (acp(r) ? { found: false, agentType: null, description: null, messages: [] } : claude.subagent(launchOf(r), str(r.toolUseId, 'toolUseId'))),
+  'claude.subagent': (r) => (acp(r) ? { found: false, agentType: null, description: null, messages: [] }
+    : claude.subagent(launchOf(r), typeof r.agentId === 'string' ? { agentId: r.agentId } : { toolUseId: str(r.toolUseId, 'toolUseId') })),
   'claude.task.stop': async (r) => (await claude.stopTask(str(r.id, 'id'), str(r.taskId, 'taskId')), { ok: true }),
   'claude.commands': (r) => (harness.isAcp(r.harness) ? harness.commandsAndModels(r.harness, str(r.profile, 'profile')) : claude.commandsAndModels(str(r.profile, 'profile'))),
   'claude.title': (r) => (acp(r) ? harness : claude).title(launchOf(r)),

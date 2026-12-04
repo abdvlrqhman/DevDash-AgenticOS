@@ -18,7 +18,7 @@ import { buildTranscript, type Block, type Raw, type ToolBlock } from './transcr
  * whether that subagent is still running. Provided by the session page; absent elsewhere (notes, tasks), where a Task
  * step falls back to showing just what the parent call captured.
  */
-export type RunningTask = { id: string; type: string; description: string }
+export type RunningTask = { id: string; type: string; description: string; toolUseId?: string }
 export const SubagentCtx = createContext<{ sessionId: string; tasks: RunningTask[] } | null>(null)
 
 const ICONS: Record<ToolView['icon'], LucideIcon> = {
@@ -144,12 +144,13 @@ const AgentStep = memo(function AgentStep({ tool: t, live, ctx, renderChildren }
   const v = agentView(t)
   const description = typeof t.input.description === 'string' ? t.input.description : ''
   const subType = typeof t.input.subagent_type === 'string' ? t.input.subagent_type : ''
-  // Still running while a matching background task is live; and, right after spawning, while the turn runs and no
-  // result has come back. A finished subagent always has its Task tool_result, so running flips off then.
-  const taskLive = ctx.tasks.some((task) => task.description === description && (!subType || task.type === subType))
-  const running = !t.result && (taskLive || live)
+  // Running while its background task is live (a background agent's step gets its "launched" result at once, so the
+  // result alone says nothing), and, right after spawning, while the turn runs and no result has come back. Its task
+  // names this step when the subagent's meta file was there to read; otherwise description and type have to do.
+  const taskLive = ctx.tasks.some((task) => task.toolUseId ? task.toolUseId === t.id : task.description === description && (!subType || task.type === subType))
+  const running = taskLive || (!t.result && live)
   const [open, setOpen] = useState(running)
-  const q = useQuery({ ...subagentQuery(ctx.sessionId, t.id, running), enabled: open })
+  const q = useQuery({ ...subagentQuery(ctx.sessionId, { toolUseId: t.id }, running), enabled: open })
   const data = q.data
   // One more read as the subagent finishes, so the final steps and result land even after polling stops.
   const wasRunning = useRef(running)

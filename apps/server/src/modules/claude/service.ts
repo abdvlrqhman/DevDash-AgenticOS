@@ -87,7 +87,8 @@ export function parseTailnetMcps(s: { tailnet_mcps: string | null; tailnet_mcp: 
  * What the running process reports and nothing needs to remember across restarts: the Remote Control link and
  * whether fast mode is actually serving (it can be on but unavailable, e.g. without extra usage on the plan).
  */
-type Task = { id: string; type: string; description: string }
+/** `agent`: a subagent, whose transcript can be opened (its id is the subagent's); `toolUseId`: the Agent step that started it. */
+type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string }
 /** `efforts`: the effort levels of the model an agent other than Claude Code runs now (OpenCode's variants). */
 /** `crons`: how many wakeups and loops it has scheduled (ScheduleWakeup, CronCreate, /loop); they live in its process. */
 type Live = { remoteUrl?: string | null; remoteError?: string | null; fast?: { state: string; reason: string | null }; tasks?: Task[]; efforts?: string[]; crons?: number }
@@ -979,6 +980,19 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       return sendTo(user, s, text, images, files, uploads, typed)
     },
 
+    /**
+     * A message for one of the session's subagents. Claude Code takes no message for a subagent from DevDash itself
+     * (2.1.336 refuses send_task_message from an SDK host), so it goes to the session's Claude, which passes it on with its
+     * SendMessage tool. Same checks and queue as any message.
+     */
+    async messageSubagent(user: User, id: string, agentId: string, text: string) {
+      const s = find(user, id)
+      requireSend(user, s)
+      if (s.mode === 'cli') throw new AppError(409, 'cli_mode', 'This session is open in the CLI. Switch to Chat to send from here.')
+      const relay = `(DevDash) A message for your subagent ${agentId}. Send it to that subagent with SendMessage, word for word, then carry on with what you were doing.\n\n${text}`
+      return sendTo(user, s, relay, [], [], [], true)
+    },
+
     /** Whether the session's current turn answers only messages its owner typed themself (see typedTurn). */
     typedByOwner: (id: string) => typedTurn.get(id) === true,
     /** DevDash's notify tool (registered in app.ts as mcp.notify): the agent's own notification, from one of its sessions. */
@@ -1288,11 +1302,11 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
      * shaped for the transcript pipeline (thinking signatures stripped, as in `history`), plus its type and task
      * description. Same visibility as any other transcript read. `found` is false until the subagent's files appear.
      */
-    async subagent(user: User, id: string, toolUseId: string) {
+    async subagent(user: User, id: string, ref: { toolUseId?: string; agentId?: string }) {
       const s = find(user, id)
-      if (!s.started) return { found: false, agentType: null, description: null, messages: [] as unknown[] }
-      const r = await agents.request<{ found: boolean; agentType: string | null; description: string | null; messages: unknown[] }>(
-        s.owner_username, { op: 'claude.subagent', launch: launch(s), toolUseId }, 60_000,
+      if (!s.started) return { found: false, agentId: null, toolUseId: null, agentType: null, description: null, messages: [] as unknown[] }
+      const r = await agents.request<{ found: boolean; agentId?: string | null; toolUseId?: string | null; agentType: string | null; description: string | null; messages: unknown[] }>(
+        s.owner_username, { op: 'claude.subagent', launch: launch(s), ...(ref.agentId ? { agentId: ref.agentId } : { toolUseId: ref.toolUseId }) }, 60_000,
       )
       return { ...r, messages: r.messages.map(lighter) }
     },

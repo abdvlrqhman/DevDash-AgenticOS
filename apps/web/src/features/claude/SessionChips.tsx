@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { BadgeCheck, Copy, ExternalLink, Eye, Network, Smartphone, Zap } from 'lucide-react'
 import { toast } from '@/lib/toast'
@@ -11,6 +11,7 @@ import { openExternal } from '@/lib/shell'
 import { cn } from '@/lib/utils'
 import { agentName, harnessOf } from './harness'
 import type { Session } from './data'
+import { SubagentSheet, type OpenAgent } from './SubagentSheet'
 import { useFollowed, useUnfollow } from '../assistant/Following'
 import { followLabel, followNeedsYou } from '../assistant/follow-label'
 import { AGENT_NAME } from '../assistant/store'
@@ -74,7 +75,7 @@ function FollowChip({ id, status }: { id: string; status: string }) {
 const TASK_KIND: Record<string, string> = { local_bash: 'Shell', bash: 'Shell', monitor: 'Monitor', local_agent: 'Subagent', workflow: 'Workflow' }
 
 /** Shells, subagents and monitors Claude left running: how many, what each is doing, and Stop. */
-function BackgroundTasks({ id, tasks, canStop }: { id: string; tasks: Session['tasks']; canStop: boolean }) {
+function BackgroundTasks({ id, tasks, canStop, onOpen }: { id: string; tasks: Session['tasks']; canStop: boolean; onOpen: (t: OpenAgent) => void }) {
   const stop = useMutation({
     mutationFn: (taskId: string) => unwrap(api.api.claude.sessions[':id'].tasks[':taskId'].stop.$post({ param: { id, taskId } })),
     onSuccess: () => toast.success('Stopped. Claude gets a note that it was stopped.'),
@@ -85,7 +86,7 @@ function BackgroundTasks({ id, tasks, canStop }: { id: string; tasks: Session['t
       <Chip label={`${tasks.length} running in the background`} tone="live"><StatusLight state="live" />{tasks.length} running</Chip>
       <PopoverContent align="start" className="w-80 text-sm">
         <p className="font-medium">Running in the background</p>
-        <p className="mt-1 text-xs text-muted-foreground">Claude started these and picks up their results when they finish, even after it answered.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Claude started these and picks up their results when they finish, even after it answered. Open a subagent to follow its work.</p>
         <ul className="mt-3 flex flex-col divide-y">
           {tasks.map((t) => (
             <li key={t.id} className="flex items-start gap-2 py-2">
@@ -93,6 +94,7 @@ function BackgroundTasks({ id, tasks, canStop }: { id: string; tasks: Session['t
                 <div className="line-clamp-2">{t.description || 'A background task'}</div>
                 <div className="text-xs text-muted-foreground">{TASK_KIND[t.type] ?? t.type}</div>
               </div>
+              {t.agent && <Button size="sm" variant="outline" className="h-7 shrink-0" onClick={() => onOpen(t)}>Open</Button>}
               {canStop && (
                 <Button size="sm" variant="outline" className="h-7 shrink-0" disabled={stop.isPending && stop.variables === t.id} onClick={() => stop.mutate(t.id)}>Stop</Button>
               )}
@@ -127,6 +129,8 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
   onCompact: () => void
 }) {
   const ctx = s.context
+  // Kept here, not in the tasks popover: the subagent's panel stays open after it finishes (and its task is gone).
+  const [agent, setAgent] = useState<OpenAgent | null>(null)
   const fastServing = s.fast?.state === 'on'
   const fastNote = s.fast?.state === 'cooldown'
     ? 'Fast mode hit a rate limit and is cooling down. Claude answers at standard speed until it is back.'
@@ -143,7 +147,8 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
           </PopoverContent>
         </Popover>
       )}
-      {s.tasks.length > 0 && <BackgroundTasks id={s.id} tasks={s.tasks} canStop={canSend} />}
+      {s.tasks.length > 0 && <BackgroundTasks id={s.id} tasks={s.tasks} canStop={canSend} onOpen={setAgent} />}
+      <SubagentSheet sessionId={s.id} agent={agent} running={!!agent && s.tasks.some((t) => t.id === agent.id)} canSend={canSend} onClose={() => setAgent(null)} />
       {ctx && (
         <Popover>
           <Chip label={`Context ${ctx.percent}% used`} tone={ctx.percent >= 90 ? 'destructive' : ctx.percent >= 75 ? 'attention' : undefined}>

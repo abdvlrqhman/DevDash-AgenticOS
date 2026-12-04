@@ -29,9 +29,10 @@ export const sessionQuery = (id: string) => queryOptions({
  * One subagent's activity for a Task step, read by the parent Task's `tool_use` id. Fetched only when the step is
  * expanded (the caller sets `enabled`); while the subagent is still running the caller polls by setting `running`.
  */
-export const subagentQuery = (id: string, toolUseId: string, running: boolean) => queryOptions({
-  queryKey: ['claude', 'subagent', id, toolUseId],
-  queryFn: () => unwrap(api.api.claude.sessions[':id'].subagent.$get({ param: { id }, query: { toolUseId } })),
+/** A subagent's activity, by its Agent step's tool_use id or by its own id (a background task's id). */
+export const subagentQuery = (id: string, ref: { toolUseId: string } | { agentId: string }, running: boolean) => queryOptions({
+  queryKey: ['claude', 'subagent', id, 'agentId' in ref ? ref.agentId : ref.toolUseId],
+  queryFn: () => unwrap(api.api.claude.sessions[':id'].subagent.$get({ param: { id }, query: ref })),
   refetchInterval: running ? 2500 : false,
   staleTime: running ? 0 : 60_000,
 })

@@ -91,7 +91,7 @@ export type Guest = { id: number; name: string }
 /** `bg`: background shells, subagents and monitors still running; Claude picks their results up when they finish. */
 /** `remote`: the claude.ai link while Remote Control is on. */
 /** `tasks`: background shells, subagents and monitors still running (Claude picks up their results when they finish). */
-type Task = { id: string; type: string; description: string }
+type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string }
 /** `guest`: a teammate's message is being handled, so what would use the owner's access waits for them (guest.ts). */
 type Chat = {
   launch: Launch; q: Query; inbox: Inbox; pending: Map<string, Pending>; status: Status; lastActive: number; bg: number; tasks: Task[]
@@ -412,7 +412,11 @@ async function pump(c: Chat) {
       } else if (msg.type === 'system' && msg.subtype === 'background_tasks_changed') {
         c.tasks = (msg.tasks as { task_id: string; task_type: string; description: string; subagent_type?: string; ambient?: boolean }[])
           .filter((t) => !t.ambient)
-          .map((t) => ({ id: t.task_id, type: t.subagent_type ?? t.task_type, description: t.description }))
+          .map((t) => {
+            const agent = t.task_type === 'local_agent'
+            const toolUseId = agent ? subagentMeta(c.launch, t.task_id)?.toolUseId : undefined
+            return { id: t.task_id, type: t.subagent_type ?? t.task_type, description: t.description, ...(agent ? { agent } : {}), ...(toolUseId ? { toolUseId } : {}) }
+          })
         c.bg = c.tasks.length
         if (c.status === 'idle') endGuest(c)
         emit({ ev: 'claude.tasks', id, tasks: c.tasks })
@@ -910,12 +914,21 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
 /** A subagent's meta file (`<id>/subagents/agent-<agentId>.meta.json`): what links it to its parent Task tool call. */
 export type SubagentMeta = { agentType?: string; description?: string; toolUseId?: string; spawnDepth?: number }
 
+/** A subagent's meta file (Claude Code's, undocumented: every field optional), or null before it is written. */
+function subagentMeta(l: Launch, agentId: string): SubagentMeta | null {
+  const dir = /^[\w-]{1,64}$/.test(agentId) ? sessionDir(l) : null
+  if (!dir) return null
+  try { return JSON.parse(readFileSync(join(dir, l.id, 'subagents', `agent-${agentId}.meta.json`), 'utf8')) as SubagentMeta } catch { return null }
+}
+
 /**
  * The agentId of the subagent spawned by a given Task `tool_use`: the meta file whose `toolUseId` matches. Pure, so it
  * is unit-tested. Returns null when no subagent has that toolUseId (it hasn't been written yet, or isn't ours).
  */
-export function subagentIdFor(metas: { agentId: string; meta: SubagentMeta }[], toolUseId: string): string | null {
-  return metas.find((m) => m.meta.toolUseId === toolUseId)?.agentId ?? null
+export function subagentIdFor(metas: { agentId: string; meta: SubagentMeta }[], ref: string | { toolUseId?: string; agentId?: string }): string | null {
+  const r = typeof ref === 'string' ? { toolUseId: ref } : ref
+  // A background task's id is its subagent's agentId; the conversation's Agent step only knows its tool_use id.
+  return metas.find((m) => (r.agentId ? m.agentId === r.agentId : m.meta.toolUseId === r.toolUseId))?.agentId ?? null
 }
 
 // A subagent's transcript is bounded, but can be long; keep the most recent messages so the payload stays sane.
@@ -939,7 +952,7 @@ export function shapeSubagent(lines: TranscriptLine[]): (HistoryMessage & { time
  * plus its type and task description from the meta. Answers `{ found: false }` gracefully when the subagent's files
  * don't exist yet (there is a beat between spawning it and the files appearing).
  */
-export async function subagent(l: Launch, toolUseId: string) {
+export async function subagent(l: Launch, ref: { toolUseId?: string; agentId?: string }) {
   if (!ID_RE.test(l.id) || !PROFILE_RE.test(l.profile)) throw new Error('invalid session')
   const dir = sessionDir(l)
   const subDir = dir ? join(dir, l.id, 'subagents') : null
@@ -955,11 +968,11 @@ export async function subagent(l: Launch, toolUseId: string) {
       // a meta file mid-write
     }
   }
-  const agentId = subagentIdFor(metas, toolUseId)
+  const agentId = subagentIdFor(metas, ref)
   if (!agentId) return miss
   const meta = metas.find((x) => x.agentId === agentId)!.meta
   const messages = shapeSubagent(readLines(join(subDir, `agent-${agentId}.jsonl`)))
-  return { found: true as const, agentType: meta.agentType ?? null, description: meta.description ?? null, messages }
+  return { found: true as const, agentId, toolUseId: meta.toolUseId ?? null, agentType: meta.agentType ?? null, description: meta.description ?? null, messages }
 }
 
 /** Stops one background task (a shell, subagent or monitor) of a Chat session. */
