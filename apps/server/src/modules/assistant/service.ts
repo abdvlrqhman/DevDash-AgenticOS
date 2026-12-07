@@ -86,6 +86,9 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     everyone: db.prepare('select a.*, u.name, u.username from assistants a join users u on u.id = a.user_id where u.disabled_at is null'),
     settings: db.prepare('update assistants set model = ?, effort = ?, permission_mode = ?, fast = ?, reach_tailnet = ?, drive = ? where user_id = ?'),
     session: db.prepare('select id, archived, started, harness, profile, model, effort from claude_sessions where id = ?'),
+    history: db.prepare(`select id, title, last_activity_at as lastActivityAt from claude_sessions
+      where owner_id = ? and origin_kind = 'assistant' and origin_role is null and started = 1
+      order by last_activity_at desc, id desc`),
     ofSession: db.prepare(`select u.id, u.email, u.username, u.name, u.role from claude_sessions s join users u on u.id = s.owner_id
       where s.id = ? and u.username = ? and s.origin_kind = 'assistant' and u.disabled_at is null
         and (s.harness != 't3code' or (s.archived = 0 and exists (
@@ -340,6 +343,8 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
       changed(user.id)
       return state(user)
     }),
+
+    history: (user: User) => q.history.all(user.id) as { id: string; title: string; lastActivityAt: number }[],
 
     /** Clears the conversation: the current one is archived (not deleted) and an empty one takes its place. */
     fresh: memberEdit(async (user: User) => {

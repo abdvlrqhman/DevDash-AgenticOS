@@ -25,6 +25,7 @@ export function assistantRoutes(assistant: AssistantService, mw: ReturnType<type
   return new Hono<AuthEnv>()
     .use(mw.requireUser)
     .get('/', (c) => c.json(full(c.get('user'), assistant.state(c.get('user')))))
+    .get('/history', (c) => c.json({ conversations: assistant.history(c.get('user')) }))
     .put('/', json(Setup), async (c) => c.json(full(c.get('user'), await assistant.setup(c.get('user'), c.req.valid('json')))))
     .patch('/', json(Settings), async (c) => c.json(full(c.get('user'), await assistant.settings(c.get('user'), c.req.valid('json')))))
     .post('/new', async (c) => c.json(full(c.get('user'), await assistant.fresh(c.get('user')))))

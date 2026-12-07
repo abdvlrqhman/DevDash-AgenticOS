@@ -113,7 +113,7 @@ const http = createServer(async (req, res) => {
     if (prompt.endsWith('rejected-with-external')) { externalRun(t); res.writeHead(503).end('rejected before our turn'); return }
     assert.equal(args.mode, 'queue')
     const raced = prompt.endsWith('raced-external')
-    if (raced) externalRun(t)
+    const external = raced ? externalRun(t) : undefined
     const runId = randomUUID()
     t.runId = runId; t.status = 'running'; t.reads = 0
     t.behavior = prompt.endsWith('stream') ? 'stream' : prompt.endsWith('cancel') ? 'cancel' : prompt.endsWith('long-text') ? 'long' : prompt.endsWith('long-stall') ? 'longstall' : prompt.endsWith('waiting') ? 'waiting' : prompt.endsWith('fail-poll') ? 'pollfail' : prompt.endsWith('transient-wait') ? 'transient' : prompt.endsWith('ask-question') ? 'askquestion' : prompt.endsWith('fail-run-error') ? 'failrun' : 'quick'
@@ -128,7 +128,12 @@ const http = createServer(async (req, res) => {
     } else {
       t.pendingQuestions = undefined
     }
-    t.runs.unshift({ runId, status: 'running' })
+    t.runs.unshift({ runId, status: raced ? 'queued' : 'running' })
+    if (external) {
+      t.runId = external
+      t.status = 'waiting'
+      t.pendingQuestions = [{ requestId: 'native-question', questions: [] }]
+    }
     const pos = t.items.length
     t.items.push({ itemId: `user-${runId}`, messageId: `message:mcp:client:test:thread-send:${String(args.clientRequestId)}`, position: pos, runId, type: 'user_message', createdBy: 'agent', text: prompt, title: null, status: 'completed' })
     t.items.push({ itemId: `assistant-${runId}`, position: pos + 1, runId, type: 'assistant_message', createdBy: 'agent', text: '', title: null, status: 'running' })
@@ -148,6 +153,14 @@ const http = createServer(async (req, res) => {
     await hold(name, t.threadId)
     assert.ok(args.afterPosition === undefined || Number(args.afterPosition) >= 0, 'real T3 cursors are nonnegative; omit the initial cursor')
     const current = t.runs[0]
+    if (current?.status === 'queued' && ++t.reads >= 2) {
+      const external = t.runs[1]!
+      external.status = 'completed'
+      t.items.find((i) => i.itemId === `assistant-${external.runId}`)!.status = 'completed'
+      t.runId = current.runId
+      t.pendingQuestions = undefined
+      current.status = t.status = 'running'
+    }
     if (t.behavior === 'pollfail' && current?.status === 'running') { res.writeHead(503).end('private poll error'); return }
     if (current?.status === 'running' || (t.behavior === 'waiting' && current?.status === 'waiting')) {
       t.reads++
@@ -176,7 +189,7 @@ const http = createServer(async (req, res) => {
     const page = available.slice(0, Number(args.limit ?? 100))
     const items = page.map((i) => ({ ...i, updatedAt: `revision:${i.text.length}:${i.status}`, text: i.text.slice(offset, offset + 50000), textTruncated: i.text.length > offset + 50000, nextTextOffset: i.text.length > offset + 50000 ? offset + 50000 : null }))
     const unansweredCount = (t.pendingQuestions ?? []).filter((q) => !q.answers).length
-    data = { thread: { ...t, items: undefined, runs: undefined, pendingQuestions: undefined, activeRunId: t.runs.find((r) => !['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'].includes(r.status))?.runId ?? null, latestRunId: t.runs[0]?.runId ?? null, pendingRequestCount: t.behavior === 'waiting' && t.status === 'waiting' ? 1 : unansweredCount, link: 'https://t3.example/thread' }, items, recentRuns: t.runs, hasMore: available.length > page.length, nextPosition: items.at(-1)?.position ?? null }
+    data = { thread: { ...t, items: undefined, runs: undefined, pendingQuestions: undefined, activeRunId: t.runs.find((r) => !['queued', 'completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'].includes(r.status))?.runId ?? null, latestRunId: t.runs[0]?.runId ?? null, pendingRequestCount: t.behavior === 'waiting' && t.status === 'waiting' ? 1 : unansweredCount, link: 'https://t3.example/thread' }, items, recentRuns: t.runs, hasMore: available.length > page.length, nextPosition: items.at(-1)?.position ?? null }
   } else if (name === 't3_pending_request') {
     assert.ok(t)
     await hold(name, t.threadId)
@@ -1026,17 +1039,18 @@ test('T3 rejected sends do not interrupt an unrelated run that starts in its own
   assert.equal(threads.get(native)!.runs[0]?.status, 'running')
 })
 
-test('T3 cancels only its queued turn if another app starts a run during the send', async () => {
+test('T3 follows a queued turn after an external run wins the send race', async () => {
   const l = launch(), from = calls.length
   const result = await turn(l, 'raced-external')
-  assert.equal(result.is_error, true)
-  assert.match(String(result.result), /queued DevDash turn was cancelled/)
+  assert.equal(result.is_error, false)
+  assert.equal(result.result, 'Done')
   const native = events.find((e) => e.id === l.id && e.ev === 'claude.native')!.nativeId as string
   const t = threads.get(native)!
-  assert.equal(t.runs[0]!.status, 'interrupted')
-  assert.equal(t.runs[1]!.status, 'running', 'the racing native-app run is untouched')
-  assert.deepEqual(calls.slice(from).filter((c) => c.name === 't3_thread_interrupt').map((c) => c.args.runId), [t.runs[0]!.runId])
+  assert.deepEqual(t.runs.map((run) => run.status), ['completed', 'completed'])
   await H.stop(l.id)
+  const turnCalls = calls.slice(from)
+  assert.equal(turnCalls.filter((c) => c.name === 't3_thread_send').length, 1)
+  assert.ok(!turnCalls.some((c) => c.name === 't3_thread_interrupt' || c.name === 't3_pending_request'))
 })
 
 test('T3 stops only its own run at a finite turn deadline and backs off while activity is unchanged', async () => {

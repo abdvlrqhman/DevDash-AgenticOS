@@ -425,9 +425,9 @@ const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
       const message = blocks.length ? `${blocks.join('\n\n')}\n\n${text}` : text
       const baselineRuns = new Set(before.recentRuns.map((r) => r.runId))
       unresolvedSend = true
-      let result: { runId: string; delivery?: string }
+      let result: { runId: string }
       try {
-        result = await client.call<{ runId: string; delivery?: string }>('t3_thread_send', { threadId: thread!.threadId, message, mode: 'queue', clientRequestId: `devdash-${requestId}` })
+        result = await client.call<{ runId: string }>('t3_thread_send', { threadId: thread!.threadId, message, mode: 'queue', clientRequestId: `devdash-${requestId}` })
         unresolvedSend = false
       } catch (err) {
         // A rejection or lost reply does not authorize stopping somebody else's turn. Reconcile only our exact
@@ -463,11 +463,6 @@ const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
       let lastRunError = ''
       let lastUsagePollAt = 0
       try {
-        if (result.delivery === 'queued') {
-          await stopOwned(runId)
-          settled = true
-          throw new Error('Another turn started in T3 Code while sending. The queued DevDash turn was cancelled; wait for that conversation to finish before retrying.')
-        }
         if (stopped || closing) await stopOwned(runId)
         while (!closing) {
           let data: Awaited<ReturnType<typeof allItems>>
@@ -515,8 +510,9 @@ const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
             settled = true
             throw new Error('T3 Code reached the turn time limit and the DevDash-started run was stopped.')
           }
+          const ownsActiveRun = run?.status !== 'queued' && activeRun(data) === runId
           let bridgedQuestion = false
-          if ((thread.pendingRequestCount ?? 0) > 0 && !stopped && !closing) {
+          if (ownsActiveRun && (thread.pendingRequestCount ?? 0) > 0 && !stopped && !closing) {
             const listed = await listPendingQuestions()
             const pendingIds = (listed ?? []).filter((id) => !answeredRequests.has(id))
             if (pendingIds.length > 0) {
@@ -566,7 +562,7 @@ const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
               continue
             }
           }
-          const pending = !bridgedQuestion && thread.status === 'waiting' && (thread.pendingRequestCount ?? 0) > 0
+          const pending = ownsActiveRun && !bridgedQuestion && thread.status === 'waiting' && (thread.pendingRequestCount ?? 0) > 0
           if (pending !== waiting) {
             waiting = pending
             update({ sessionUpdate: 'session_info_update', _meta: { 'devdash/t3-status': { status: pending ? 'waiting' : 'working' } } })

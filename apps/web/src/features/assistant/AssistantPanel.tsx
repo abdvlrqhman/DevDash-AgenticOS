@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, Bot, CalendarClock, Ellipsis, Eraser, ExternalLink, Maximize2, Minimize2, Minus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { ArrowLeft, Bot, CalendarClock, Ellipsis, Eraser, ExternalLink, History, Maximize2, Minimize2, Minus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { confirmAction } from '@/components/app/confirm'
 import { NativeSelect } from '@/components/app/native-select'
 import { Button } from '@/components/ui/button'
@@ -25,7 +25,7 @@ import { ActiveSubagentsStrip } from '../subagents/data'
 
 type State = Awaited<ReturnType<typeof assistantQuery.queryFn & {}>>
 type Schedule = State['schedules'][number]
-type View = 'chat' | 'schedules' | 'settings'
+type View = 'chat' | 'history' | 'schedules' | 'settings'
 type AgentInfo = { harness: string; installed: boolean; profiles: { name: string; providers?: string[] }[] }
 
 /** The heading of the page the person is on (not the panel's own), for the agent's sense of "this". */
@@ -40,6 +40,7 @@ export function AssistantPanel() {
   if (!q.data) return <><Bar title={AGENT_NAME} /><div className="flex flex-col gap-3 p-3">{[0, 1].map((i) => <Skeleton key={i} className="h-14" />)}</div></>
   const st = q.data
   if (!st.agent || view === 'settings') return <Setup st={st} onDone={back} onBack={st.agent ? back : undefined} />
+  if (view === 'history') return <ConversationHistory onBack={back} />
   if (view === 'schedules') return <Schedules list={st.schedules} onBack={back} />
   return <Chat st={st} onView={setView} />
 }
@@ -105,6 +106,7 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
         <CalendarClock />
         {active > 0 && <span className="absolute top-1 right-1 min-w-3.5 rounded-full bg-muted px-0.5 text-[9px] leading-3.5 font-semibold text-foreground tabular-nums">{active}</span>}
       </Button>
+      <Button variant="ghost" size="icon" aria-label="Conversation history" title="History" onClick={() => onView('history')}><History /></Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="More"><Ellipsis /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-52">
@@ -132,6 +134,31 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
         composer: talking ? <VoiceBar client={voice} snap={snap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : undefined,
       }} />
     </div>
+  )
+}
+
+function ConversationHistory({ onBack }: { onBack: () => void }) {
+  const { data, error, isPending } = useQuery({
+    queryKey: ['assistant', 'history'],
+    queryFn: () => unwrap(api.api.assistant.history.$get()),
+  })
+
+  return (
+    <>
+      <Bar title="History" onBack={onBack} />
+      <div className="min-h-0 flex-1 space-y-2 overflow-auto p-3">
+        {isPending && <Skeleton className="h-14" />}
+        {error && <ErrorAlert error={error} />}
+        {data?.conversations.length === 0 && <p className="text-sm text-muted-foreground">No conversations yet.</p>}
+        {data?.conversations.map((conversation) => (
+          <Link key={conversation.id} to="/sessions/$id" params={{ id: conversation.id }} onClick={() => setAssistantOpen(false)}
+            className="block rounded-lg border px-3 py-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+            <div className="truncate text-sm font-medium">{conversation.title}</div>
+            <div className="text-xs text-muted-foreground">{relativeTime(conversation.lastActivityAt)}</div>
+          </Link>
+        ))}
+      </div>
+    </>
   )
 }
 
