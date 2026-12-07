@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { FileArchive, FolderGit2, GitBranch, Plus, TriangleAlert } from 'lucide-react'
+import { FileArchive, FolderGit2, GitBranch, Lock, Plus, TriangleAlert, Users } from 'lucide-react'
 import { StatusLight } from '@/components/app/brand'
 import { Orb } from '@/components/app/orb'
 import { PageBody, PageHeader } from '@/components/app/page'
@@ -14,7 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { ApiError, api, unwrap } from '@/lib/api'
+import { ApiError, api, meQuery, unwrap } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
 import { relativeTime } from '../claude/data'
@@ -68,6 +68,13 @@ export function ProjectsPage() {
   const list = useQuery(projectsQuery)
   const [adding, setAdding] = useState(false)
   const projects = list.data?.projects ?? []
+  // Yours (you created them) first, then the rest of the team's; "Yours" shows only your own.
+  const me = useQuery(meQuery).data
+  const yours = projects.filter((p) => !!me && p.creator.username === me.username)
+  const shared = projects.filter((p) => !yours.includes(p))
+  const [show, setShow] = useState(() => { try { return localStorage.getItem('devdash.projects-show') ?? 'all' } catch { return 'all' } })
+  const onlyYours = show === 'yours' && yours.length > 0
+  const grouped = yours.length > 0 && shared.length > 0
   const working = projects.filter((p) => p.live.working > 0).length
   const waiting = projects.filter((p) => p.live.waiting > 0).length
   const where = working === projects.length
@@ -101,15 +108,34 @@ export function ProjectsPage() {
               !working && !waiting && 'text-muted-foreground')}>
               {headline}
             </h2>
-            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {projects.map((p) => <ProjectCard key={p.slug} p={p} />)}
-            </ul>
+            {grouped && (
+              <ToggleGroup type="single" variant="outline" size="sm" className="self-start" aria-label="Which projects" value={onlyYours ? 'yours' : 'all'}
+                onValueChange={(v) => { if (v) { setShow(v); try { localStorage.setItem('devdash.projects-show', v) } catch { /* not remembered */ } } }}>
+                <ToggleGroupItem value="all">All</ToggleGroupItem>
+                <ToggleGroupItem value="yours">Yours</ToggleGroupItem>
+              </ToggleGroup>
+            )}
+            {grouped ? <>
+              <ProjectGroup title="Yours" projects={yours} />
+              {!onlyYours && <ProjectGroup title="Shared" projects={shared} />}
+            </> : <ProjectGroup projects={projects} />}
           </>
         )}
         <RecentlyDeleted />
       </PageBody>
       <NewProject open={adding} onClose={() => setAdding(false)} />
     </>
+  )
+}
+
+function ProjectGroup({ title, projects }: { title?: string; projects: Project[] }) {
+  return (
+    <section className="flex flex-col gap-2">
+      {title && <h3 className="text-sm font-medium text-muted-foreground">{title} <span className="tabular-nums">{projects.length}</span></h3>}
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {projects.map((p) => <ProjectCard key={p.slug} p={p} />)}
+      </ul>
+    </section>
   )
 }
 
@@ -120,7 +146,10 @@ function ProjectCard({ p }: { p: Project }) {
       <Link to="/projects/$slug" params={{ slug: p.slug }}
         className="flex h-full flex-col gap-5 rounded-2xl sm:min-h-40 bg-surface p-4 transition-[background-color,scale] duration-300 ease-spring hover:bg-surface-2 active:scale-[0.98]">
         <span className="flex min-w-0 flex-col gap-1">
-          <span className="truncate text-lg leading-tight font-semibold tracking-[-0.02em]">{p.name}</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-lg leading-tight font-semibold tracking-[-0.02em]">{p.name}</span>
+            {p.visibility === 'private' && <Lock className="size-4 shrink-0 text-muted-foreground" aria-label="Private" />}
+          </span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <span className="truncate">{repoLabel(p.repoUrl)}</span>
             <GitBranch className="size-3.5 shrink-0" /><span className="shrink-0">{p.defaultBranch}</span>
@@ -212,6 +241,7 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [slug, setSlug] = useState('')
   const [slugTouched, setSlugTouched] = useState(false)
   const [instructions, setInstructions] = useState('')
+  const [visibility, setVisibility] = useState<'private' | 'team'>('private')
   const [progress, setProgress] = useState<number | null>(null) // 0–100 while a zip is uploading
   const [unpacking, setUnpacking] = useState(false)
   const [stats, setStats] = useState<UploadStats | null>(null)
@@ -221,7 +251,7 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
 
   const create = useMutation({
     mutationFn: async () => {
-      if (!zip) return unwrap(api.api.projects.$post({ json: { name: name || guess, slug: effectiveSlug, repoUrl: repoUrl.trim() || undefined, instructions: instructions.trim() || undefined } }))
+      if (!zip) return unwrap(api.api.projects.$post({ json: { name: name || guess, slug: effectiveSlug, repoUrl: repoUrl.trim() || undefined, instructions: instructions.trim() || undefined, visibility } }))
       if (!file) throw new ApiError('Choose a .zip file to upload.', 400, 'no_file')
       if (file.size > MAX_ZIP) throw new ApiError(`That .zip is ${gb(file.size)}; the limit is ${gb(MAX_ZIP)}.`, 400, 'too_big')
       const uploadId = hexId()
@@ -253,7 +283,7 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
         setProgress(null)
         setStats(null)
         setUnpacking(true)
-        const start = () => patiently(() => unwrap(api.api.projects['from-zip'].$post({ json: { name: name || guess, slug: effectiveSlug, uploadId, instructions: instructions.trim() || undefined } })))
+        const start = () => patiently(() => unwrap(api.api.projects['from-zip'].$post({ json: { name: name || guess, slug: effectiveSlug, uploadId, instructions: instructions.trim() || undefined, visibility } })))
         await start()
         started = true
         for (;;) {
@@ -286,7 +316,7 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
   const close = (v: boolean) => {
     if (v || create.isPending) return
     onClose()
-    setMode('repo'); setRepoUrl(''); setFile(null); setName(''); setSlug(''); setSlugTouched(false); setInstructions(''); create.reset()
+    setMode('repo'); setRepoUrl(''); setFile(null); setName(''); setSlug(''); setSlugTouched(false); setInstructions(''); setVisibility('private'); create.reset()
   }
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -296,7 +326,7 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
     ? (zip ? (unpacking ? 'Unpacking…' : progress === null ? 'Finishing…' : stats?.reconnecting ? 'Reconnecting…' : `Uploading ${Math.floor(progress)}%…`) : repoUrl ? 'Cloning…' : 'Creating…')
     : zip ? 'Create from zip' : 'Add project'
   return (
-    <ResponsiveDialog open={open} onOpenChange={close} title="Add a project" description="One shared checkout on the server that the whole team and their sessions work in.">
+    <ResponsiveDialog open={open} onOpenChange={close} title="Add a project" description="One checkout on the server for you and your sessions to work in, and the team too if you share it.">
       <form onSubmit={submit}>
         <FieldGroup>
           <ToggleGroup type="single" spacing={1} value={mode} className={cn(segmented, 'w-full')} onValueChange={(v) => v && setMode(v as 'repo' | 'zip')}>
@@ -328,6 +358,17 @@ function NewProject({ open, onClose }: { open: boolean; onClose: () => void }) {
             <FieldLabel htmlFor="np-slug">Short name</FieldLabel>
             <Input id="np-slug" className="h-10" value={effectiveSlug} onChange={(e) => { setSlugTouched(true); setSlug(slugify(e.target.value)) }} />
             <FieldDescription>The folder name and the prefix of its tasks, like <span className="text-foreground tabular-nums">{effectiveSlug || 'app'}#12</span>.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel id="np-visibility">Who sees it</FieldLabel>
+            <ToggleGroup type="single" spacing={1} value={visibility} className={cn(segmented, 'w-full')} aria-labelledby="np-visibility"
+              onValueChange={(v) => v && setVisibility(v as 'private' | 'team')}>
+              <ToggleGroupItem value="private" className={cn(segment, 'h-9')}><Lock />Only me</ToggleGroupItem>
+              <ToggleGroupItem value="team" className={cn(segment, 'h-9')}><Users />The team</ToggleGroupItem>
+            </ToggleGroup>
+            <FieldDescription>{visibility === 'private'
+              ? 'Nobody else sees it, its folder included, until you share it from its page with the people you pick.'
+              : 'Everyone on the team sees it and works in it. You can make it private later from its page.'}</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="np-instructions">Instructions <span className="font-normal text-muted-foreground">(optional)</span></FieldLabel>

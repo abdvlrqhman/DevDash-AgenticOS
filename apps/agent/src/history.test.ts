@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { flagSettings, mergeHistory, pageOf, settleOutbox, withAbsorbed, type HistoryMessage } from './claude.ts'
+import { flagSettings, listedDefault, mergeHistory, pageOf, settleOutbox, withAbsorbed, type HistoryMessage } from './claude.ts'
 
 const prompt = (uuid: string): HistoryMessage => ({ type: 'user', uuid, parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'do it' }] } })
 const reply = (uuid: string): HistoryMessage => ({ type: 'assistant', uuid, parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'ok' }] } })
@@ -82,8 +82,15 @@ test("a session's own flag settings: fast mode and the advisor only when it turn
   assert.deepEqual(flagSettings({ advisor: 'opus' }), { advisorModel: 'opus' })
   assert.deepEqual(flagSettings({ fast: true, advisor: 'fable' }), { fastMode: true, advisorModel: 'fable' })
   assert.deepEqual(flagSettings({ fast: true, advisor: null }), { fastMode: true })
+  assert.deepEqual(flagSettings({ fullContext: true }), { autoCompactWindow: 1_000_000 })
   // My skills and plugins meant for other folders (skill-scope.ts): off by folder name; plugins on or off by id.
   assert.equal(flagSettings({}, { hide: [], plugins: {} }), null)
   assert.deepEqual(flagSettings({}, { hide: ['pdf', 'deck'], plugins: { 'x@m': false, 'y@m': true } }),
     { skillOverrides: { pdf: 'off', deck: 'off' }, enabledPlugins: { 'x@m': false, 'y@m': true } })
+})
+
+test('a session with no model asks for the one Claude Code lists as its default, by name', () => {
+  const models = [{ value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' }, { value: 'opus', resolvedModel: 'claude-opus-5-5' }]
+  assert.equal(listedDefault(models), 'claude-opus-5-5')
+  assert.equal(listedDefault([{ value: 'opus', resolvedModel: 'claude-opus-5-5' }]), undefined)
 })

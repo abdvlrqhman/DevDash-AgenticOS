@@ -13,6 +13,7 @@ import { poolSettings, changePoolSetting } from './account-pool-settings.ts'
 import { poolLimits } from './account-pool-limits.ts'
 import * as claude from './claude.ts'
 import * as harness from './harness.ts'
+import * as opencode from './opencode.ts'
 import * as services from './services.ts'
 import * as tailscale from './tailscale.ts'
 import * as pcBridge from './pc-bridge.ts'
@@ -131,7 +132,9 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   },
   'claude.remote': (r) => (acp(r) ? { url: null } : claude.remote(launchOf(r), r.enabled === true)),
   'claude.complete': async (r) => {
-    const o = { model: typeof r.model === 'string' ? r.model : undefined, effort: typeof r.effort === 'string' ? r.effort : undefined, system: typeof r.system === 'string' ? r.system : undefined }
+    const own = r.own === true ? claude.ownInstructions(harness.isAcp(r.harness) ? 'default' : str(r.profile, 'profile')) : ''
+    const system = [typeof r.system === 'string' ? r.system : '', own && `# Their own instructions (their CLAUDE.md, which their sessions follow)\n\n${own}`].filter(Boolean).join('\n\n')
+    const o = { model: typeof r.model === 'string' ? r.model : undefined, effort: typeof r.effort === 'string' ? r.effort : undefined, system: system || undefined }
     return { text: harness.isAcp(r.harness) ? await harness.complete(r.harness, str(r.profile, 'profile'), str(r.prompt, 'prompt'), o) : await claude.complete(str(r.profile, 'profile'), str(r.prompt, 'prompt'), o) }
   },
   'claude.files': async (r) => ({ paths: await mentions.search(str(r.cwd, 'cwd'), typeof r.q === 'string' ? r.q : '') }),
@@ -143,7 +146,8 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'claude.pending': (r) => ({ pending: running(str(r.id, 'id')).pendingFor(str(r.id, 'id')) }),
   'claude.history': (r) => (acp(r) ? harness : claude).history(launchOf(r), { before: typeof r.before === 'string' ? r.before : undefined, turns: Number(r.turns) || 0 }),
   // Another agent's subagents are in the transcript itself, nested under their Task step.
-  'claude.subagent': (r) => (acp(r) ? { found: false, agentType: null, description: null, messages: [] } : claude.subagent(launchOf(r), str(r.toolUseId, 'toolUseId'))),
+  'claude.subagent': (r) => (acp(r) ? { found: false, agentType: null, description: null, messages: [] }
+    : claude.subagent(launchOf(r), typeof r.agentId === 'string' ? { agentId: r.agentId } : { toolUseId: str(r.toolUseId, 'toolUseId') })),
   'claude.task.stop': async (r) => (await claude.stopTask(str(r.id, 'id'), str(r.taskId, 'taskId')), { ok: true }),
   'claude.commands': (r) => (harness.isAcp(r.harness) ? harness.commandsAndModels(r.harness, str(r.profile, 'profile'), typeof r.model === 'string' ? r.model : undefined, r.supervisor === true) : claude.commandsAndModels(str(r.profile, 'profile'))),
   'claude.title': (r) => (acp(r) ? harness : claude).title(launchOf(r)),
@@ -311,6 +315,9 @@ claude.setEmitter(toServer)
 harness.setEmitter(toServer)
 
 async function handle(conn: Socket) {
+  // Once the server hangs up, readline drops its error listener: a later write error would then crash the agent and
+  // every Claude session and background command in it.
+  conn.on('error', () => conn.destroy())
   conn.setEncoding('utf8')
   const lines = createInterface({ input: conn, crlfDelay: Infinity })[Symbol.asyncIterator]()
   try {
@@ -373,6 +380,15 @@ setInterval(() => {
 void tmux('source-file', TMUX_CONF).catch(() => {})
 for (const k of ['DEVDASH_AGENT_SOCKET', 'DISABLE_AUTOUPDATER']) void tmux('set-environment', '-g', k, process.env[k]!).catch(() => {})
 
+// A peer that hangs up mid-write (the server, a child process) is logged, not fatal: a crash here takes down every Claude
+// session of this member, and the background commands (renders, watchers) running in them. Anything else still crashes.
+// shortcut: the source of the EPIPE crash loop of 2026-11-25 wasn't found (its trace has no DevDash frames), only contained;
+// this log gives a time to match against what was going on, not the source. Find it if these lines show up.
+process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
+  console.error('agent:', err)
+  if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') process.exit(1)
+})
+
 const server = createServer((conn) => void handle(conn))
 if (process.env.LISTEN_FDS === '1') server.listen({ fd: 3 }) // socket activation
 else server.listen(process.env.DEVDASH_AGENT_SOCKET)
@@ -391,3 +407,5 @@ void tailscale.resume().catch((err: Error) => console.error('tailscale:', err.me
 startPoolCollector()
 harness.backfillT3Pool()
 harness.warmT3()
+// The member's OpenCode terminal app gets a background server port of its own, not everyone's one (opencode.ts).
+void opencode.ensureServicePort().catch((err: Error) => console.error('opencode service port:', err.message))

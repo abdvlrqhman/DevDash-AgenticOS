@@ -10,7 +10,7 @@ import { inShell, openExternal } from '@/lib/shell'
 import { usePageTitle } from '@/lib/title'
 import { ErrorAlert } from '../auth/LoginPage'
 import { PinButton } from '../pins/pins'
-import { servicesQuery, stateOf, useLiveServices } from './data'
+import { servicesQuery, stateOf, useLiveServices, whoOpens } from './data'
 import { externalUrl } from './open-outside'
 
 /**
@@ -75,7 +75,7 @@ function ServiceView() {
   return (
     <div className="flex h-full flex-col">
       <PageHeader back={`/services/${s.name}`} title={s.name}
-        description={<span className="flex items-center gap-1.5"><StatusLight state={st.light} />{st.label}, {s.public ? 'anyone with the link can open it' : 'members only'}</span>}
+        description={<span className="flex items-center gap-1.5"><StatusLight state={st.light} />{st.label}. {whoOpens(s, s.canControl)}</span>}
         actions={<>
           <PinButton kind="service" id={s.name} />
           <Button size="icon-sm" variant="ghost" aria-label="Reload" title="Reload" onClick={() => setReload((n) => n + 1)}><RotateCw /></Button>

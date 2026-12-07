@@ -91,15 +91,18 @@ export function parseTailnetMcps(s: { tailnet_mcps: string | null; tailnet_mcp: 
  * What the running process reports and nothing needs to remember across restarts: the Remote Control link and
  * whether fast mode is actually serving (it can be on but unavailable, e.g. without extra usage on the plan).
  */
-type Task = { id: string; type: string; description: string }
+/** `agent`: a subagent, whose transcript can be opened (its id is the subagent's); `toolUseId`: the Agent step that started it. */
+type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string }
+/** `efforts`: the effort levels of the model an agent other than Claude Code runs now (OpenCode's variants). */
+/** `crons`: how many wakeups and loops it has scheduled (ScheduleWakeup, CronCreate, /loop); they live in its process. */
+type Live = { remoteUrl?: string | null; remoteError?: string | null; fast?: { state: string; reason: string | null }; tasks?: Task[]; efforts?: string[]; crons?: number }
 type SessionChanges = {
   title?: string; shared?: boolean; sharedCanSend?: boolean; archived?: boolean
-  model?: string | null; effort?: string | null; permissionMode?: string; fastMode?: boolean; remoteControl?: boolean; advisorModel?: string | null
+  model?: string | null; effort?: string | null; permissionMode?: string; fastMode?: boolean; fullContext?: boolean; remoteControl?: boolean; advisorModel?: string | null
   reachTailnet?: boolean; tailnetMcp?: string | null; tailnetMcps?: TailnetMcp[] | null
   /** Whether it gets the owner's Google Drive set up (server features only, like the personal agent's settings). */
   drive?: boolean
 }
-type Live = { remoteUrl?: string | null; remoteError?: string | null; fast?: { state: string; reason: string | null }; tasks?: Task[]; efforts?: string[] }
 /** The end of a Chat answer, as Claude Code reports it. */
 type ResultMsg = {
   uuid?: string; subtype?: string; is_error?: boolean; duration_ms?: number; total_cost_usd?: number; num_turns?: number
@@ -138,7 +141,7 @@ export function toDto(s: SessionRow) {
     owner: { id: s.owner_id, username: s.owner_username, name: s.owner_name },
     createdAt: s.created_at, lastActivityAt: s.last_activity_at,
     project: s.project_slug ? { slug: s.project_slug, name: s.project_name! } : null, worktree: s.worktree,
-    fastMode: !!s.fast_mode, fast: live.get(s.id)?.fast ?? null, advisorModel: s.advisor_model, context: context(s),
+    fastMode: !!s.fast_mode, fast: live.get(s.id)?.fast ?? null, advisorModel: s.advisor_model, fullContext: !!s.full_context, context: context(s),
     remoteControl: !!s.remote_control, remoteUrl: live.get(s.id)?.remoteUrl ?? null, remoteError: live.get(s.id)?.remoteError ?? null,
     reachTailnet: !!s.reach_tailnet, tailnetMcps: parseTailnetMcps(s),
     guestCaps: capsOf(s), guestCapsFromProject: s.project_id != null && !s.guest_caps_custom,
@@ -179,7 +182,7 @@ export const memoryHealth = (agents: AgentsService, username: string, timeoutMs 
 
 const baseLaunch = (s: SessionRow) => ({
   id: s.id, harness: s.harness, nativeId: s.native_id, cwd: s.cwd, profile: s.profile, model: s.model, effort: s.effort, permissionMode: s.permission_mode, started: !!s.started,
-  fast: !!s.fast_mode, advisor: s.advisor_model, remote: !!s.remote_control, title: s.title,
+  fast: !!s.fast_mode, advisor: s.advisor_model, fullContext: !!s.full_context, remote: !!s.remote_control, title: s.title,
   ...(s.origin_kind === 'assistant' || s.origin_kind === 'subagent' ? { originKind: s.origin_kind } : {}),
   instructions: s.instructions, toolPolicy: s.tool_policy ? (JSON.parse(s.tool_policy) as { tools?: string[]; allow?: string[] }) : null,
   // The agent fills in the actual proxy ports locally (it is the member); here we only say whether to route and where.
@@ -330,7 +333,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   const launch = (s: SessionRow) => ({ ...baseLaunch(s), shared: s.shared === 1, storage: s.drive === 0 ? null : storageFor?.(s.owner_id) ?? null, ownerName: s.owner_name, subagentModel: s.harness === 'claude' ? (subagentModelFor?.(s.owner_id) ?? null) : null })
   // The owner, everyone while it's shared with the team, or the members it's shared with by name.
   const privateHamasa = (s: SessionRow) => s.harness === 't3code' && s.origin_kind === 'assistant'
-  const canView = (u: Pick<User, 'id'>, s: SessionRow) => s.owner_id === u.id || (!privateHamasa(s) && (s.shared === 1 || repo.isViewer(s.id, u.id)))
+  // Shared, but never beyond its project's people: a private project's sessions stay inside it (projects/access.ts).
+  const seesProject = (userId: number, projectId: number | null | undefined) => projects.access?.sees(userId, projectId) ?? true
+  const canView = (u: Pick<User, 'id'>, s: SessionRow) => s.owner_id === u.id || (!privateHamasa(s) && (s.shared === 1 || repo.isViewer(s.id, u.id)) && seesProject(u.id, s.project_id))
   // A failing turn can report twice (its result, then the process exiting): one error alert per session per minute.
   const lastError = new Map<string, number>()
   // Per session: the id of the last message of the answer being written (the saved numbers go after it).
@@ -443,7 +448,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     if (link && !/^\/(?!\/)[^\s<>"]*$/.test(link)) throw new AppError(400, 'bad_args', 'link is a DevDash path, like /tasks/shop/12.')
     const ago = Date.now() - (notifiedAt.get(s.id) ?? 0)
     if (ago < 30_000) throw new AppError(429, 'too_soon', `This session sent one ${Math.round(ago / 1000)}s ago: put everything in one notification.`)
-    const team = members.all() as Person[]
+    // In a private project, only its people: "everyone" is them, and nobody else can be named (projects/access.ts).
+    const team = (members.all() as Person[]).filter((m) => seesProject(m.id, s.project_id))
     // By default, whoever sent the message being answered (the owner, or the teammate who asked); DevDash's record, not a guess.
     const asked = s.mode === 'cli' ? null : repo.lastSender(s.id) // only the owner (or full access) types in the terminal
     const to = recipients(a.to, team, team.find((m) => m.id === (asked?.id ?? s.owner_id)) ?? { id: s.owner_id, username: s.owner_username, name: s.owner_name })
@@ -487,7 +493,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
    */
   const accessOf = (u: User, s: SessionRow): 'owner' | 'full' | 'ask' | 'watch' | 'none' => {
     if (s.owner_id === u.id) return 'owner'
-    if (!canView(u, s) && !roleLabel(s)) return 'none'
+    if (!seesProject(u.id, s.project_id) || (!canView(u, s) && !roleLabel(s))) return 'none'
     const w = repo.writerAccess(s.id, u.id)
     if (w === 'full') return 'full'
     if (w === 'ask' || roleLabel(s) || (s.shared === 1 && s.shared_can_send === 1)) return 'ask'
@@ -584,6 +590,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         setLive(s.id, { efforts: s.harness === 't3code' ? efforts : efforts.slice(0, 20) })
         return publish(s.id)
       }
+      case 'claude.crons':
+        return setLive(s.id, { crons: Math.max(0, Number(ev.count) || 0) })
       case 'claude.tasks': {
         const had = live.get(s.id)?.tasks?.length ?? 0
         const tasks = Array.isArray(ev.tasks) ? (ev.tasks as Task[]).slice(0, 50) : []
@@ -693,10 +701,15 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
 
   /** After (re)connecting to an agent: trust what is actually running over what the database remembers. */
   // A session that was working when its process went away (server reboot, agent crash) carries on by itself:
-  // nobody has to keep a device open. At most once per half hour per session, so a crash can't loop.
+  // nobody has to keep a device open. So does one whose background commands (a render, a watcher) or scheduled wakeups
+  // and loops went with it: they would have woken it. At most once per half hour per session, so a crash can't loop.
   const RESUME_TEXT = 'Continue where you left off. (DevDash: the server restarted while you were working.)'
+  const resumeText = (o: { tasks: boolean; crons: boolean }) => `Continue where you left off. (DevDash: the server restarted, which ${[
+    o.tasks && 'stopped the background commands you were running',
+    o.crons && 'cancelled the wakeups and loops you had scheduled: schedule again the ones you still need',
+  ].filter(Boolean).join(', and ')}.)`
   const resumed = new Map<string, number>()
-  async function resumeInterrupted(s: SessionRow) {
+  async function resumeInterrupted(s: SessionRow, text = RESUME_TEXT) {
     resumed.set(s.id, Date.now())
     if (!agentCapabilities(s.harness).automaticResume) {
       // Its provider process can outlive DevDash. A synthetic Continue would queue a second turn.
@@ -713,7 +726,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       lastUuid.set(s.id, uuid)
       await agents.request(s.owner_username, {
         op: 'claude.send', launch: launch(s), uuid, guest,
-        content: guest ? [guestNote(guest, s), ...content(RESUME_TEXT, [])] : content(RESUME_TEXT, []),
+        content: guest ? [guestNote(guest, s), ...content(text, [])] : content(text, []),
       })
       repo.setStatus(s.id, 'working', null, 'chat')
     } catch (err) {
@@ -738,10 +751,14 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     const byId = new Map(running.map((l) => [l.id, l]))
     for (const s of repo.ownedActive(username)) {
       const l = byId.get(s.id)
-      setLive(s.id, { remoteUrl: l?.mode === 'chat' ? (l.remote ?? null) : null, tasks: l?.mode === 'chat' ? (l.tasks ?? []) : [] })
+      // Its process is gone though background commands were running or wakeups were scheduled: nothing is left to wake it.
+      // shortcut: remembered in memory only, so a reboot of the whole server (not just the agent) doesn't resume these.
+      const was = live.get(s.id)
+      const lost = { tasks: !l && !!was?.tasks?.length, crons: !l && !!was?.crons }
+      setLive(s.id, { remoteUrl: l?.mode === 'chat' ? (l.remote ?? null) : null, tasks: l?.mode === 'chat' ? (l.tasks ?? []) : [], crons: l ? was?.crons : 0 })
       if (!l && s.remote_control && s.mode === 'chat' && s.started && s.status !== 'working') void restoreRemote(s)
-      if (!l && s.status === 'working' && s.started && Date.now() - (resumed.get(s.id) ?? 0) > 30 * 60_000) {
-        void resumeInterrupted(s)
+      if (!l && (s.status === 'working' || lost.tasks || lost.crons) && s.started && Date.now() - (resumed.get(s.id) ?? 0) > 30 * 60_000) {
+        void resumeInterrupted(s, s.status === 'working' ? RESUME_TEXT : resumeText(lost))
         continue
       }
       const mode = l?.mode === 'cli' ? 'cli' : 'chat'
@@ -844,6 +861,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     publish(s.id)
     // Everyone watching sees the message right away (the sender's page already shows it; the uuid dedupes).
     hub.publish(`session:${s.id}`, { type: 'msg', msg: { type: 'user', uuid, message } }, (u) => canView(u, s))
+    for (const fn of messages) {
+      try { fn(s.id, { type: 'user', uuid, message }) } catch (err) { console.error('message listener:', err) }
+    }
     return uuid
   }
 
@@ -884,11 +904,14 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
 
     /** My default for a project: what teammates' requests may use of mine in my sessions there. */
     projectCaps(user: User, slug: string) {
-      return { caps: parseCaps(repo.projectCaps(user.id, projects.idOf(slug))) }
+      const projectId = projects.idOf(slug)
+      if (!seesProject(user.id, projectId)) throw new AppError(404, 'not_found', `There is no project ${slug}.`)
+      return { caps: parseCaps(repo.projectCaps(user.id, projectId)) }
     },
 
     setProjectCaps(user: User, slug: string, caps: GuestCap[]) {
       const projectId = projects.idOf(slug)
+      if (!seesProject(user.id, projectId)) throw new AppError(404, 'not_found', `There is no project ${slug}.`)
       const value = joinCaps(caps)
       repo.setProjectCaps(user.id, projectId, value)
       // My sessions there that follow it: their gates learn at once, their pages show it.
@@ -901,6 +924,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
 
     inProject(user: User, slug: string, archived: boolean) {
       const p = projects.bySlug(slug)
+      if (!seesProject(user.id, p.id)) throw new AppError(404, 'not_found', `There is no project ${slug}.`)
       const label = labels(p.id)
       const sessions = repo.inProject(p.id, user.id, archived).map((s) => {
         const dto = toDto(s)
@@ -992,13 +1016,16 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       if (input.harness === 't3code' && input.effort) await checkT3Effort(user.username, input.profile, input.model, input.effort)
       const home = `/home/${user.username}`
       // In a project: its shared checkout, or a fresh worktree on its own branch so parallel sessions don't collide.
-      const wt = input.project && input.worktree ? await projects.worktree(user, input.project) : null
-      const cwd = wt?.path ?? (input.project ? projects.path(projects.bySlug(input.project).slug)
+      const requestedProject = input.project ? projects.bySlug(input.project) : null
+      if (requestedProject && !seesProject(user.id, requestedProject.id)) throw new AppError(404, 'not_found', `There is no project ${input.project}.`)
+      const wt = requestedProject && input.worktree ? await projects.worktree(user, requestedProject.slug) : null
+      const cwd = wt?.path ?? (requestedProject ? projects.path(requestedProject.slug)
         : input.cwd.trim() === '' || input.cwd.trim() === '~' ? home : input.cwd.trim().replace(/^~(?=\/)/, home))
       if (!cwd.startsWith('/')) throw new AppError(400, 'bad_cwd', 'Use a full folder path, like ~/projects/app.')
+      const project = requestedProject ?? projects.forPath(cwd)
+      if (!seesProject(user.id, project?.id)) throw new AppError(404, 'not_found', 'There is no such project.')
       // Outside a project the session gets its own folder (the dialog suggests ~/sessions/<name>); make it if it's new.
       if (!input.project) await agents.request(user.username, { op: 'fs.mkdirp', path: cwd })
-      const project = input.project ? projects.bySlug(input.project) : projects.forPath(cwd)
       const firstLine = input.prompt.trim().split('\n')[0]!.slice(0, 80)
       const id = randomUUID()
       repo.insert({
@@ -1078,6 +1105,19 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       requireSend(user, s)
       if (s.mode === 'cli') throw new AppError(409, 'cli_mode', 'This session is open in the CLI. Switch to Chat to send from here.')
       return sendTo(user, s, text, images, files, uploads, typed)
+    },
+
+    /**
+     * A message for one of the session's subagents. Claude Code takes no message for a subagent from DevDash itself
+     * (2.1.336 refuses send_task_message from an SDK host), so it goes to the session's Claude, which passes it on with its
+     * SendMessage tool. Same checks and queue as any message.
+     */
+    async messageSubagent(user: User, id: string, agentId: string, text: string) {
+      const s = find(user, id)
+      requireSend(user, s)
+      if (s.mode === 'cli') throw new AppError(409, 'cli_mode', 'This session is open in the CLI. Switch to Chat to send from here.')
+      const relay = `(DevDash) A message for your subagent ${agentId}. Send it to that subagent with SendMessage, word for word, then carry on with what you were doing.\n\n${text}`
+      return sendTo(user, s, relay, [], [], [], true)
     },
 
     /** Whether the session's current turn answers only messages its owner typed themself (see typedTurn). */
@@ -1258,6 +1298,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         model: p.model, effort: p.effort, permission_mode: p.permissionMode,
         fast_mode: p.fastMode === undefined ? undefined : p.fastMode ? 1 : 0,
         advisor_model: p.advisorModel,
+        full_context: p.fullContext === undefined ? undefined : p.fullContext ? 1 : 0,
         reach_tailnet: p.reachTailnet === undefined ? undefined : p.reachTailnet ? 1 : 0,
         tailnet_mcps: tailnetMcps,
         drive: p.drive === undefined ? undefined : p.drive ? 1 : 0,
@@ -1269,7 +1310,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       if (p.shared === false) Object.assign(patch, { guest_caps: '', guest_caps_custom: 0 }) // only the owner now
       repo.patch(id, patch)
       if (p.shared !== undefined) repo.clearPeople(id) // the plain switch means the whole team, or only the owner
-      for (const [key, value] of [['model', p.model], ['effort', p.effort], ['permissionMode', p.permissionMode], ['fast', p.fastMode], ['advisor', p.advisorModel]] as const) {
+      for (const [key, value] of [['model', p.model], ['effort', p.effort], ['permissionMode', p.permissionMode], ['fast', p.fastMode], ['advisor', p.advisorModel], ['fullContext', p.fullContext]] as const) {
         if (capabilities.atomicSelection) continue
         if (value !== undefined && s.mode === 'chat') await agents.request(s.owner_username, { op: 'claude.set', id, key, value })
       }
@@ -1289,6 +1330,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       }
       if (p.shared && !s.shared) {
         for (const { id: uid } of db.prepare('select id from users where disabled_at is null and id != ?').all(s.owner_id) as { id: number }[]) {
+          if (!seesProject(uid, s.project_id)) continue // a private project's sessions are news only for its people
           void notify(uid, 'shared', { title: `${user.name} shared a Claude session`, body: s.title, url: `/sessions/${id}` }).catch(() => {})
         }
       }
@@ -1375,11 +1417,11 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
      * One answer from an agent, run as `username` on one of their profiles: no tools, no session left behind. Claude Code
      * unless `harness` names another (a role that runs on OpenCode, a member whose agent is OpenCode).
      */
-    complete: async (username: string, prompt: string, o: { profile?: string; model?: string; effort?: string | null; system?: string; harness?: Harness } = {}) => {
+    complete: async (username: string, prompt: string, o: { profile?: string; model?: string; effort?: string | null; system?: string; own?: boolean; harness?: Harness } = {}) => {
       if (o.harness === 't3code' && (!o.model || (o.profile && o.profile !== 'default'))) throw new AppError(400, 'bad_supervisor', 'Choose a T3 Code supervisor model on the default connection.')
       if (!agentCapabilities(o.harness).completions) throw new AppError(400, 'unsupported_completion', 'This agent cannot run tool-free background completions.')
       return (await agents.request<{ text: string }>(username, {
-        op: 'claude.complete', profile: o.profile ?? 'default', prompt, model: o.model, system: o.system, ...(o.effort ? { effort: o.effort } : {}), ...(o.harness && o.harness !== 'claude' ? { harness: o.harness } : {}),
+        op: 'claude.complete', profile: o.profile ?? 'default', prompt, model: o.model, system: o.system, ...(o.own && { own: true }), ...(o.effort ? { effort: o.effort } : {}), ...(o.harness && o.harness !== 'claude' ? { harness: o.harness } : {}),
       }, 180_000)).text
     },
 
@@ -1418,11 +1460,11 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
      * shaped for the transcript pipeline (thinking signatures stripped, as in `history`), plus its type and task
      * description. Same visibility as any other transcript read. `found` is false until the subagent's files appear.
      */
-    async subagent(user: User, id: string, toolUseId: string) {
+    async subagent(user: User, id: string, ref: { toolUseId?: string; agentId?: string }) {
       const s = find(user, id)
-      if (!s.started) return { found: false, agentType: null, description: null, messages: [] as unknown[] }
-      const r = await agents.request<{ found: boolean; agentType: string | null; description: string | null; messages: unknown[] }>(
-        s.owner_username, { op: 'claude.subagent', launch: launch(s), toolUseId }, 60_000,
+      if (!s.started) return { found: false, agentId: null, toolUseId: null, agentType: null, description: null, messages: [] as unknown[] }
+      const r = await agents.request<{ found: boolean; agentId?: string | null; toolUseId?: string | null; agentType: string | null; description: string | null; messages: unknown[] }>(
+        s.owner_username, { op: 'claude.subagent', launch: launch(s), ...(ref.agentId ? { agentId: ref.agentId } : { toolUseId: ref.toolUseId }) }, 60_000,
       )
       return { ...r, messages: r.messages.map(lighter) }
     },

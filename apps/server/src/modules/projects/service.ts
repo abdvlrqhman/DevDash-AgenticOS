@@ -1,13 +1,15 @@
 import { randomBytes } from 'node:crypto'
-import type { Db } from '../../core/db.ts'
+import { transaction, type Db } from '../../core/db.ts'
 import type { Hub } from '../../core/hub.ts'
 import { AppError } from '../../core/http.ts'
 import type { ActivityService } from '../activity/service.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import { canSeeSql } from '../claude/repo.ts'
+import { projectAccess, type ProjectAccess } from './access.ts'
 import type { TasksService } from '../tasks/service.ts'
 
+type Visibility = 'team' | 'private'
 export const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
 const FETCH_EVERY_MS = 5 * 60_000
 
@@ -15,7 +17,7 @@ type Row = {
   id: number; slug: string; name: string; repo_url: string | null; default_branch: string; created_by: number; created_at: number
   fetched_at: number | null; fetch_error: string | null; archived: number; creator_username: string; creator_name: string
   creator_disabled_at: number | null; deleted_at: number | null; deleted_by: number | null; deleted_archived: number
-  session_sharing: SessionSharing; instructions: string
+  session_sharing: SessionSharing; instructions: string; visibility: 'team' | 'private'
   open_tasks: number; sessions: number; working: number; waiting: number; active_people: string; last_session_at: number | null
 }
 
@@ -42,8 +44,12 @@ export const slugify = (s: string) => s.toLowerCase().replace(/\.git$/, '').repl
  * through their agent: cloning as the creator, fetching every few minutes as the creator, worktrees as the session owner.
  * After every fetch the branches are scanned for "fixes #N" (tasks service).
  */
-export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, root, onFetched }: {
+export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, root, onFetched, access = projectAccess(db), lockFolders }: {
   db: Db; hub: Hub; agents: AgentsService; activity: ActivityService; tasks: TasksService
+  /** Who may see which project (access.ts). */
+  access?: ProjectAccess
+  /** Applies a project's visibility to its folders (the root helper): private ones only open to its people. */
+  lockFolders?: (p: { id: number; slug: string; owner: string; users: string[] | null }) => Promise<void>
   gitSafeDir: (path: string) => Promise<void>; root: string
   /** After each repo fetch (and its scan): lets "Ready to review" notice branches merged outside DevDash. Injected by the app. */
   onFetched?: (p: { id: number; slug: string; default_branch: string; creator_username: string }) => Promise<void> | void
@@ -57,7 +63,7 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
     purge: db.prepare('delete from projects where id = ? and deleted_at is not null'),
     bySlug: db.prepare(`${SELECT} where p.slug = ?`),
     byId: db.prepare(`${SELECT} where p.id = ?`),
-    insert: db.prepare('insert into projects (slug, name, repo_url, default_branch, created_by, instructions) values (?, ?, ?, ?, ?, ?) returning id'),
+    insert: db.prepare('insert into projects (slug, name, repo_url, default_branch, created_by, instructions, visibility) values (?, ?, ?, ?, ?, ?, ?) returning id'),
     patch: db.prepare('update projects set name = ?, archived = ?, session_sharing = ?, instructions = ? where id = ?'),
     setRepo: db.prepare('update projects set repo_url = ? where id = ?'),
     fetched: db.prepare('update projects set fetched_at = unixepoch(), fetch_error = ?, default_branch = coalesce(?, default_branch) where id = ?'),
@@ -74,6 +80,7 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
     live: { working: p.working, waiting: p.waiting, people: JSON.parse(p.active_people || '[]') as string[] }, lastSessionAt: p.last_session_at,
     creator: { id: p.created_by, username: p.creator_username, name: p.creator_name, disabled: p.creator_disabled_at !== null },
     sessionSharing: p.session_sharing, instructions: p.instructions,
+    visibility: p.visibility, members: p.visibility === 'private' ? access.members(p.id) : [], viewers: p.visibility === 'private' ? access.viewers(p.id) : [],
   })
   // Who is asking, for the session count (0: nobody's own, shared sessions only).
   const me = (userId = 0) => ({ me: userId })
@@ -90,9 +97,10 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
     return { name, slug }
   }
   const byId = (id: number, userId?: number) => q.byId.get(me(userId), id) as Row | undefined
+  /** A project, for `userId` when given: one that isn't shared with them reads as missing, exactly like a missing one. */
   function find(slug: string, userId?: number) {
     const p = q.bySlug.get(me(userId), slug) as Row | undefined
-    if (!p || p.deleted_at !== null) throw new AppError(404, 'not_found', `There is no project ${slug}.`)
+    if (!p || p.deleted_at !== null || (userId !== undefined && !access.sees(userId, p.id))) throw new AppError(404, 'not_found', `There is no project ${slug}.`)
     return p
   }
   /** A short name stays taken while its project is in Recently deleted. */
@@ -158,6 +166,14 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
     changed()
   }
 
+  /** A new project starts private (its creator alone) unless they choose the team: its folders are locked to match. */
+  async function lockNew(id: number, slug: string, user: User, visibility: Visibility = 'private') {
+    if (visibility !== 'private' || !lockFolders) return
+    // The project is already hidden in DevDash; a folder left open is fixed by saving its access again from its header.
+    await lockFolders({ id, slug, owner: user.username, users: [] })
+      .catch((err: Error) => console.error(`lock ${slug}:`, err.message))
+  }
+
   let fetching = false
   async function fetchAll() {
     if (fetching) return
@@ -172,10 +188,21 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
 
   return {
     path,
-    list: (archived = false, userId?: number) => (q.all.all(me(userId), archived ? 1 : 0) as Row[]).map(dto),
+    list: (archived = false, userId?: number) => (q.all.all(me(userId), archived ? 1 : 0) as Row[]).filter((p) => userId === undefined || access.sees(userId, p.id)).map(dto),
+    access,
     get: (slug: string, userId?: number) => dto(find(slug, userId)),
     idOf: (slug: string) => find(slug).id,
     bySlug: (slug: string) => find(slug),
+    /**
+     * Whether a member may use what runs in a folder (a service's pages), besides its owner (callers let them in): its
+     * project's people, the whole team for a team project. Outside every project it goes with the session that started
+     * it: whoever that session is shared with (the team, or people by name); with no session, nobody else.
+     */
+    seesFolder(userId: number, cwd: string, sessionId?: string | null) {
+      const p = this.forPath(cwd)
+      if (p) return access.sees(userId, p.id)
+      return !!sessionId && !!db.prepare(`select 1 from claude_sessions s where s.id = ?1 and ${canSeeSql('?2')}`).get(sessionId, userId)
+    },
     /** The project a folder belongs to (a checkout or one of its worktrees), if any. */
     forPath(cwd: string) {
       const m = cwd.match(new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:projects|worktrees)/([a-z0-9][a-z0-9-]{0,39})(?:/|$)`))
@@ -183,7 +210,7 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
       return p && p.deleted_at === null ? p : null
     },
 
-    async create(user: User, input: { name: string; slug?: string; repoUrl?: string; instructions?: string }) {
+    async create(user: User, input: { name: string; slug?: string; repoUrl?: string; instructions?: string; visibility?: Visibility }) {
       const repoUrl = input.repoUrl?.trim() || null
       const name = input.name.trim() || (repoUrl ? repoUrl.split('/').pop()!.replace(/\.git$/, '') : '')
       if (!name) throw new AppError(400, 'bad_name', 'Give the project a name.')
@@ -193,7 +220,8 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
       const r = await agents.request<{ defaultBranch: string }>(user.username,
         repoUrl ? { op: 'git.clone', path: path(slug), url: repoUrl } : { op: 'git.init', path: path(slug) }, 16 * 60_000)
       await gitSafeDir(path(slug))
-      const { id } = q.insert.get(slug, name, repoUrl, r.defaultBranch || 'main', user.id, input.instructions?.trim() ?? '') as { id: number }
+      const { id } = q.insert.get(slug, name, repoUrl, r.defaultBranch || 'main', user.id, input.instructions?.trim() ?? '', input.visibility ?? 'private') as { id: number }
+      await lockNew(id, slug, user, input.visibility)
       await scan(byId(id)!).catch(() => {})
       q.fetched.run(null, null, id)
       activity.record({ projectId: id, userId: user.id, kind: 'project.created', summary: `added project ${name}`, url: `/projects/${slug}` })
@@ -211,12 +239,13 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
       return agents.request(user.username, { op: 'project.zipAbort', id: uploadId }, 10_000).catch(() => ({ ok: true }))
     },
 
-    async createFromZip(user: User, input: { name: string; slug?: string; uploadId: string; instructions?: string }) {
+    async createFromZip(user: User, input: { name: string; slug?: string; uploadId: string; instructions?: string; visibility?: Visibility }) {
       const { name, slug } = zipTarget(input)
       // Extract first (as the uploader): only insert the row once the folder is a real repo. A 20 GB archive takes a while.
       const r = await agents.request<{ defaultBranch: string }>(user.username, { op: 'project.fromZip', id: input.uploadId, dest: path(slug) }, 3 * 3_600_000)
       await gitSafeDir(path(slug))
-      const { id } = q.insert.get(slug, name, null, r.defaultBranch || 'main', user.id, input.instructions?.trim() ?? '') as { id: number }
+      const { id } = q.insert.get(slug, name, null, r.defaultBranch || 'main', user.id, input.instructions?.trim() ?? '', input.visibility ?? 'private') as { id: number }
+      await lockNew(id, slug, user, input.visibility)
       await scan(byId(id)!).catch(() => {})
       q.fetched.run(null, null, id)
       activity.record({ projectId: id, userId: user.id, kind: 'project.created', summary: `added project ${name}`, url: `/projects/${slug}` })
@@ -228,7 +257,7 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
      * Starts creating a project from an uploaded .zip in the background. Unpacking and committing a big archive takes
      * minutes, longer than a request may last behind Cloudflare (100 s), so the page asks `importStatus` how it's going.
      */
-    startFromZip(user: User, input: { name: string; slug?: string; uploadId: string; instructions?: string }) {
+    startFromZip(user: User, input: { name: string; slug?: string; uploadId: string; instructions?: string; visibility?: Visibility }) {
       for (const [k, v] of imports) if (v.state !== 'importing' && Date.now() - v.at > 3_600_000) imports.delete(k)
       // Asked again (the page lost the answer): say how it's going. After a server restart this map is empty, and starting
       // again is safe: the agent joins the import still running, or reports the finished one (apps/agent/src/project.ts).
@@ -254,8 +283,44 @@ export function projectsService({ db, hub, agents, activity, tasks, gitSafeDir, 
     },
 
     /** Any member renames it or sets how new sessions start out; archiving is for whoever added it, or an admin. */
+    /**
+     * Who can see it: the whole team, or (private) only its creator and the members named. Only its creator decides. Going
+     * private is refused while someone it wouldn't be shared with still works in it (their sessions and services keep
+     * the access they started with), or while its team runs as such a person. Its folders follow (lockFolders).
+     */
+    async setAccess(user: User, slug: string, input: { visibility: 'team' | 'private'; members?: number[] }) {
+      const p = find(slug, user.id)
+      if (user.id !== p.created_by) throw new AppError(403, 'forbidden', 'Only the person who added the project decides who can see it.')
+      const users = db.prepare('select id, username, name from users where disabled_at is null').all() as { id: number; username: string; name: string }[]
+      const members = input.visibility === 'private' ? [...new Set(input.members ?? [])].filter((id) => id !== p.created_by) : []
+      if (members.some((id) => !users.some((u) => u.id === id))) throw new AppError(404, 'not_found', 'No such member.')
+      if (input.visibility === 'private') {
+        const allowed = new Set([p.created_by, ...members])
+        const busy = db.prepare(`select distinct u.name from claude_sessions s join users u on u.id = s.owner_id where s.project_id = ? and s.archived = 0
+          union select distinct u.name from services v join users u on u.id = v.owner_id where v.cwd = ? or v.cwd like ? or v.cwd like ?`)
+          .all(p.id, path(p.slug), `${path(p.slug)}/%`, `${root}/worktrees/${p.slug}/%`) as { name: string }[]
+        const blocked = busy.map((b) => users.find((u) => u.name === b.name)).filter((u): u is (typeof users)[number] => !!u && !allowed.has(u.id))
+        if (blocked.length) {
+          throw new AppError(409, 'in_use', `${blocked.map((u) => u.name).join(', ')} still ${blocked.length === 1 ? 'has' : 'have'} sessions or services in it. Share it with them, or ask them to archive those first.`)
+        }
+        const team = db.prepare('select runs_as from team_projects where project_id = ?').get(p.id) as { runs_as: number } | undefined
+        if (team && !allowed.has(team.runs_as)) throw new AppError(409, 'team', 'Its AI team runs as someone it wouldn\'t be shared with. Share it with them, or turn Team off and on again as yourself.')
+      }
+      const owner = users.find((u) => u.id === p.created_by)?.username
+      if (lockFolders && owner) {
+        await lockFolders({ id: p.id, slug: p.slug, owner, users: input.visibility === 'private' ? members.map((id) => users.find((u) => u.id === id)!.username) : null })
+      }
+      transaction(db, () => {
+        db.prepare('update projects set visibility = ? where id = ?').run(input.visibility, p.id)
+        db.prepare('delete from project_members where project_id = ?').run(p.id)
+        for (const id of members) db.prepare('insert into project_members (project_id, user_id) values (?, ?)').run(p.id, id)
+      })
+      changed()
+      return dto(find(slug, user.id))
+    },
+
     update(user: User, slug: string, patch: { name?: string; archived?: boolean; sessionSharing?: SessionSharing; instructions?: string }) {
-      const p = find(slug)
+      const p = find(slug, user.id)
       if (patch.archived !== undefined && user.role !== 'admin' && user.id !== p.created_by) {
         throw new AppError(403, 'forbidden', 'Only the person who added it or an admin can archive a project.')
       }

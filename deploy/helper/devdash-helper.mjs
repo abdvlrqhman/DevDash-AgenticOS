@@ -8,7 +8,7 @@
 // DEVDASH_HELPER_DRYRUN=1 prints the commands instead of running them (used by tests).
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, mkdirSync, openSync, chmodSync, existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { connect as netConnect } from 'node:net'
 
 const DRY = process.env.DEVDASH_HELPER_DRYRUN === '1'
@@ -441,6 +441,13 @@ function username(v) {
   }
   return v
 }
+/** A member account's name (a real login, uid 1000+), for giving it access to something. */
+function member(v) {
+  const name = username(v)
+  const entry = lookup(name)
+  if (!entry || !(entry.uid >= 1000 && entry.uid < 60000)) throw new Refused('not a member account')
+  return name
+}
 function text(v, max) {
   if (typeof v !== 'string' || v.length === 0 || v.length > max || /[\x00-\x1f\x7f:,]/.test(v)) throw new Refused('invalid text field')
   return v
@@ -455,10 +462,12 @@ function commit(v) {
   return v
 }
 
-function run(cmd, args, { allowFail = false } = {}) {
+function run(cmd, args, { allowFail = false, directoryFd } = {}) {
   if (DRY) { planned.push([cmd, ...args].join(' ')); return '' }
   try {
-    return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    const stdio = ['ignore', 'pipe', 'pipe']
+    if (directoryFd !== undefined) stdio.push(directoryFd)
+    return execFileSync(cmd, args, { encoding: 'utf8', stdio }).trim()
   } catch (err) {
     if (allowFail) return null
     throw new Error(`${cmd} failed: ${(err.stderr || err.message).toString().trim().slice(0, 300)}`)
@@ -795,6 +804,48 @@ const commands = {
     }
     run('rmdir', ['--', to])
     return { slug }
+  },
+
+  /**
+   * Who can open a project's folders: its checkout and its session worktrees (projects/access.ts). A team project's are
+   * the whole team's, as DevDash makes them (group devdash-users, setgid, no access list). A private project's top
+   * folders belong to its creator, and only they and the members it's shared with may go in (an access list); what's
+   * inside is reached only through them. users: null for a team project, else the members (besides the creator).
+   */
+  'project-access'(a) {
+    const { from } = trashPaths(a)
+    const owner = member(a.owner)
+    const users = a.users === null ? null : Array.isArray(a.users) && a.users.length <= 50 ? [...new Set(a.users.map(member))] : null
+    if (a.users !== null && !users) throw new Refused('give the members as a list (at most 50)')
+    for (const dir of [from.checkout, from.worktrees]) {
+      // The parent is shared. Keep the directory open across all ownership and ACL changes.
+      let fd
+      try {
+        if (!DRY) {
+          const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+          try { fd = openSync(dir, flags) } catch (err) {
+            if (err.code !== 'ENOENT') throw err
+            if (users === null || dir !== from.worktrees) continue
+            try { mkdirSync(dir, { mode: 0o700 }) } catch (mkdirErr) { if (mkdirErr.code !== 'EEXIST') throw mkdirErr }
+            fd = openSync(dir, flags)
+          }
+        }
+        const target = DRY ? dir : '/proc/self/fd/3'
+        const options = { directoryFd: fd }
+        if (users === null) {
+          run('setfacl', ['-b', target], options)
+          run('chgrp', [MEMBERS_GROUP, target], options)
+          run('chmod', ['2775', target], options)
+        } else {
+          run('chown', [owner, target], options)
+          run('chmod', ['2770', target], options)
+          run('setfacl', ['--set', ['u::rwx', 'g::---', 'o::---', ...users.map((u) => `u:${u}:rwx`), 'm::rwx'].join(','), target], options)
+        }
+      } finally {
+        if (fd !== undefined) closeSync(fd)
+      }
+    }
+    return {}
   },
 
   /** Removes a deleted project's folders for good. Only inside the trash. */

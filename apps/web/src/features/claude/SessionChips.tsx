@@ -1,15 +1,17 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { BadgeCheck, Copy, ExternalLink, Eye, Network, Smartphone, Zap } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { StatusLight } from '@/components/app/brand'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api, unwrap } from '@/lib/api'
 import { openExternal } from '@/lib/shell'
 import { cn } from '@/lib/utils'
-import { agentName } from './harness'
+import { agentName, harnessOf } from './harness'
 import type { Session } from './data'
+import { SubagentSheet, type OpenAgent } from './SubagentSheet'
 import { useFollowed, useUnfollow } from '../assistant/Following'
 import { followLabel, followNeedsYou } from '../assistant/follow-label'
 import { AGENT_NAME } from '../assistant/store'
@@ -73,7 +75,7 @@ function FollowChip({ id, status }: { id: string; status: string }) {
 const TASK_KIND: Record<string, string> = { local_bash: 'Shell', bash: 'Shell', monitor: 'Monitor', local_agent: 'Subagent', workflow: 'Workflow' }
 
 /** Shells, subagents and monitors Claude left running: how many, what each is doing, and Stop. */
-function BackgroundTasks({ id, tasks, canStop }: { id: string; tasks: Session['tasks']; canStop: boolean }) {
+function BackgroundTasks({ id, tasks, canStop, onOpen }: { id: string; tasks: Session['tasks']; canStop: boolean; onOpen: (t: OpenAgent) => void }) {
   const stop = useMutation({
     mutationFn: (taskId: string) => unwrap(api.api.claude.sessions[':id'].tasks[':taskId'].stop.$post({ param: { id, taskId } })),
     onSuccess: () => toast.success('Stopped. Claude gets a note that it was stopped.'),
@@ -84,7 +86,7 @@ function BackgroundTasks({ id, tasks, canStop }: { id: string; tasks: Session['t
       <Chip label={`${tasks.length} running in the background`} tone="live"><StatusLight state="live" />{tasks.length} running</Chip>
       <PopoverContent align="start" className="w-80 text-sm">
         <p className="font-medium">Running in the background</p>
-        <p className="mt-1 text-xs text-muted-foreground">Claude started these and picks up their results when they finish, even after it answered.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Claude started these and picks up their results when they finish, even after it answered. Open a subagent to follow its work.</p>
         <ul className="mt-3 flex flex-col divide-y">
           {tasks.map((t) => (
             <li key={t.id} className="flex items-start gap-2 py-2">
@@ -92,6 +94,7 @@ function BackgroundTasks({ id, tasks, canStop }: { id: string; tasks: Session['t
                 <div className="line-clamp-2">{t.description || 'A background task'}</div>
                 <div className="text-xs text-muted-foreground">{TASK_KIND[t.type] ?? t.type}</div>
               </div>
+              {t.agent && <Button size="sm" variant="outline" className="h-7 shrink-0" onClick={() => onOpen(t)}>Open</Button>}
               {canStop && (
                 <Button size="sm" variant="outline" className="h-7 shrink-0" disabled={stop.isPending && stop.variables === t.id} onClick={() => stop.mutate(t.id)}>Stop</Button>
               )}
@@ -122,10 +125,12 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
   isOwner: boolean
   canSend: boolean
   working: boolean
-  onUpdate: (v: { fastMode?: boolean; remoteControl?: boolean }) => void
+  onUpdate: (v: { fastMode?: boolean; remoteControl?: boolean; fullContext?: boolean }) => void
   onCompact: () => void
 }) {
   const ctx = s.context
+  // Kept here, not in the tasks popover: the subagent's panel stays open after it finishes (and its task is gone).
+  const [agent, setAgent] = useState<OpenAgent | null>(null)
   const fastServing = s.fast?.state === 'on'
   const fastNote = s.fast?.state === 'cooldown'
     ? 'Fast mode hit a rate limit and is cooling down. Claude answers at standard speed until it is back.'
@@ -142,7 +147,8 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
           </PopoverContent>
         </Popover>
       )}
-      {s.tasks.length > 0 && <BackgroundTasks id={s.id} tasks={s.tasks} canStop={canSend} />}
+      {s.tasks.length > 0 && <BackgroundTasks id={s.id} tasks={s.tasks} canStop={canSend} onOpen={setAgent} />}
+      <SubagentSheet sessionId={s.id} agent={agent} running={!!agent && s.tasks.some((t) => t.id === agent.id)} canSend={canSend} onClose={() => setAgent(null)} />
       {ctx && (
         <Popover>
           <Chip label={`Context ${ctx.percent}% used`} tone={ctx.percent >= 90 ? 'destructive' : ctx.percent >= 75 ? 'attention' : undefined}>
@@ -154,6 +160,12 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
               <div className={cn('h-full rounded-full bg-foreground', ctx.percent >= 90 ? 'bg-destructive' : ctx.percent >= 75 && 'bg-attention')} style={{ width: `${Math.min(100, ctx.percent)}%` }} />
             </div>
             <p className="mt-2 text-xs text-muted-foreground">{k(ctx.tokens)} of {k(ctx.max)} tokens, as of the last answer. When it fills up, {agentName(s.harness)} compacts the conversation by itself.</p>
+            {harnessOf(s) === 'claude' && (
+              <label className="mt-3 flex items-center justify-between gap-3 text-xs">
+                <span>Full 1M context<span className="block text-muted-foreground">Off: your own Claude Code setting (/autocompact), else about 400k on 1M models.</span></span>
+                <Switch checked={s.fullContext} disabled={!canSend} onCheckedChange={(v) => onUpdate({ fullContext: v })} />
+              </label>
+            )}
             {canSend && (
               <Button size="sm" variant="outline" className="mt-3 w-full" disabled={working} onClick={onCompact}>
                 Compact now

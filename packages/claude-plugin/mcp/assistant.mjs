@@ -11,7 +11,7 @@ const days = {
 export const ASSISTANT_TOOLS = [
   {
     name: 'sessions_list',
-    description: "Coding sessions you can see: the person's own and ones teammates shared, newest first, with status (working, waiting = blocked on a person, idle, error), agent, project and link.",
+    description: "Coding sessions you can see: the person's own and ones teammates shared, newest first, with status (working, waiting = blocked on a person, idle, error), agent, project and link. With project: everything in it, team roles' coding jobs, chats and shifts included (kind says which).",
     inputSchema: obj({ project: { type: 'string', description: 'Only this project.' }, mine: { type: 'boolean', description: "Only the person's own." }, archived: { type: 'boolean' } }),
   },
   {
@@ -30,7 +30,7 @@ export const ASSISTANT_TOOLS = [
       agent: { type: 'string', enum: ['claude', 'opencode', 't3code'] },
       profile: { type: 'string', description: 'Account (profile) name.' },
       model: { type: 'string' },
-      effort: { type: 'string', description: 'T3 Code thinking level offered by the selected model.' },
+      effort: { type: 'string', description: 'Thinking level supported by the selected model.' },
       permission_mode: { type: 'string', enum: ['default', 'acceptEdits', 'bypassPermissions', 'plan'] },
       follow: { type: 'string', description: 'Follow it from the start (see session_follow): the goal in one line. When they asked you for this work.' },
     }, ['prompt']),
@@ -69,6 +69,22 @@ export const ASSISTANT_TOOLS = [
     }, ['id', 'answers', 'tier', 'why']),
   },
   {
+    name: 'session_archive',
+    description: "Archive one of the person's sessions (DevDash's way to delete one: it stops, leaves the lists, and its worktree goes if nothing is uncommitted; committed work stays on its branch), or bring it back with archived false. Only their own sessions.",
+    inputSchema: obj({ id, archived: { type: 'boolean', description: 'false to bring it back. Default true.' } }, ['id']),
+  },
+  {
+    name: 'session_settings',
+    description: "Change a session's settings, as its menus do: model, effort, permission level, and the advisor (Claude Code's stronger reviewer model; \"off\" turns it off). Applied to a Chat session right away. Change the permission level only when the person asks you to, in a message they write you now: DevDash refuses it otherwise.",
+    inputSchema: obj({
+      id,
+      model: { type: ['string', 'null'], description: 'A model name (e.g. "opus", "sonnet"; OpenCode: provider/model), or null for the default.' },
+      effort: { type: ['string', 'null'], enum: ['low', 'medium', 'high', 'xhigh', 'max', null], description: 'Claude Code: how hard it thinks; null for the default.' },
+      permission_mode: { type: 'string', enum: ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'dontAsk', 'auto'] },
+      advisor: { type: 'string', enum: ['off', 'sonnet', 'opus', 'fable'], description: 'Claude Code sessions only.' },
+    }, ['id']),
+  },
+  {
     name: 'session_stop',
     description: "Stop a session's current turn (like the Stop button). It keeps its conversation.",
     inputSchema: obj({ id }, ['id']),
@@ -81,6 +97,7 @@ export const ASSISTANT_TOOLS = [
       slug: { type: 'string', description: 'Short name for the folder and links: lowercase letters, digits and dashes, up to 40. Default: made from the name.' },
       instructions: { type: 'string', description: 'What the project is and how to work on it: every session in the project gets these (like a Claude Project).' },
       repo_url: { type: 'string', description: 'An existing git repository to clone instead of starting empty.' },
+      visibility: { type: 'string', enum: ['private', 'team'], description: 'Who sees it. Default private: the person alone, its folder included. "team" only when they say the team should see it.' },
     }, ['name']),
   },
   { name: 'mcp_servers_list', description: "List the member's provider MCP settings, enabled state and current revision.", inputSchema: obj({}) },

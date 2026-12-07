@@ -1,7 +1,8 @@
-// Each member's personal agent: one conversation at a time on their chosen harness, running as the member in their
-// home folder, with DevDash tools across everything they can see (mcp.ts). Underneath it is an ordinary session
-// (unlisted, origin 'assistant'), so questions, permissions, models, history and notifications work as in any other.
-// Schedules send it a prompt at set times.
+// Each member's personal agent: a chat with it on each agent (Claude Code, OpenCode), side by side with their own
+// context, running as the member in their home folder, with DevDash tools across everything they can see (mcp.ts). The
+// one they last picked is the one they talk in: schedules hand over, follow-ups wake and voice talks there. Underneath
+// each is an ordinary session (unlisted, origin 'assistant'), so questions, permissions, models, history and
+// notifications work as in any other. Schedules send it a prompt at set times.
 import { transaction, type Db } from '../../core/db.ts'
 import type { Hub } from '../../core/hub.ts'
 import { AppError } from '../../core/http.ts'
@@ -11,13 +12,20 @@ import { HARNESSES, agentCapabilities, type ClaudeService, type Harness } from '
 import type { NotificationKind } from '../notifications/service.ts'
 import { AGENT_NAME, instructions, READ_ONLY } from './prompt.ts'
 
-type Row = {
+/** The member's Hamasa: the agent they talk in now, and what both chats share (what they reach, the time zone). */
+type Member = { user_id: number; harness: Harness; reach_tailnet: number; drive: number; tz: string }
+/** One agent's chat: its account, how it works, its conversation and whether it wrote since they looked; with the shared part. */
+type Chat = {
   user_id: number; harness: Harness; profile: string; model: string | null; effort: string | null; permission_mode: string
-  fast: number; reach_tailnet: number; drive: number; tz: string; session_id: string | null; unread: number
+  fast: number; session_id: string | null; unread: number; reach_tailnet: number; drive: number; tz: string
 }
-/** How the agent works and what it reaches; each change applies to the current conversation too. */
+const CHAT = 'select c.*, a.reach_tailnet, a.drive, a.tz from assistant_chats c join assistants a on a.user_id = c.user_id'
+/**
+ * How the agent works and what it reaches; each change applies to the current conversation too. Model, effort,
+ * permission level and fast mode belong to the chat they talk in (each agent has its own); tailnet and Drive to both.
+ */
 export type Settings = { model?: string | null; effort?: string | null; permissionMode?: string; fastMode?: boolean; reachTailnet?: boolean; drive?: boolean }
-type ConversationSettings = Pick<Row, 'harness' | 'profile' | 'tz' | 'model' | 'effort' | 'permission_mode' | 'fast' | 'drive' | 'reach_tailnet'>
+type ConversationSettings = Pick<Chat, 'harness' | 'profile' | 'tz' | 'model' | 'effort' | 'permission_mode' | 'fast' | 'drive' | 'reach_tailnet'>
 type ScheduleRow = {
   id: number; user_id: number; title: string; prompt: string; slots: string; run_at: number | null; tz: string; ran: string
   enabled: number; last_run_at: number | null; created_at: number
@@ -78,13 +86,19 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
   driveConnected?: (userId: number) => boolean
 }) {
   const q = {
-    get: db.prepare('select * from assistants where user_id = ?'),
-    put: db.prepare(`insert into assistants (user_id, harness, profile, tz) values (?1, ?2, ?3, ?4)
-      on conflict (user_id) do update set harness = ?2, profile = ?3, tz = ?4`),
-    setSession: db.prepare('update assistants set session_id = ? where user_id = ?'),
-    setUnread: db.prepare('update assistants set unread = ? where user_id = ?'),
-    everyone: db.prepare('select a.*, u.name, u.username from assistants a join users u on u.id = a.user_id where u.disabled_at is null'),
-    settings: db.prepare('update assistants set model = ?, effort = ?, permission_mode = ?, fast = ?, reach_tailnet = ?, drive = ? where user_id = ?'),
+    member: db.prepare('select user_id, harness, reach_tailnet, drive, tz from assistants where user_id = ?'),
+    putMember: db.prepare(`insert into assistants (user_id, harness, tz) values (?1, ?2, ?3)
+      on conflict (user_id) do update set harness = ?2, tz = ?3`),
+    access: db.prepare('update assistants set reach_tailnet = ?, drive = ? where user_id = ?'),
+    chat: db.prepare(`${CHAT} where c.user_id = ? and c.harness = ?`),
+    chats: db.prepare(`${CHAT} where c.user_id = ? order by c.harness`),
+    putChat: db.prepare(`insert into assistant_chats (user_id, harness, profile) values (?1, ?2, ?3)
+      on conflict (user_id, harness) do update set profile = ?3`),
+    setSession: db.prepare('update assistant_chats set session_id = ? where user_id = ? and harness = ?'),
+    setUnread: db.prepare('update assistant_chats set unread = ? where user_id = ? and harness = ?'),
+    chatOf: db.prepare('select user_id, harness from assistant_chats where session_id = ?'),
+    agentSettings: db.prepare('update assistant_chats set model = ?, effort = ?, permission_mode = ?, fast = ? where user_id = ? and harness = ?'),
+    everyone: db.prepare('select a.user_id, a.tz, u.name, u.username from assistants a join users u on u.id = a.user_id where u.disabled_at is null'),
     session: db.prepare('select id, archived, started, harness, profile, model, effort from claude_sessions where id = ?'),
     history: db.prepare(`select id, title, last_activity_at as lastActivityAt from claude_sessions
       where owner_id = ? and origin_kind = 'assistant' and origin_role is null and started = 1
@@ -92,7 +106,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     ofSession: db.prepare(`select u.id, u.email, u.username, u.name, u.role from claude_sessions s join users u on u.id = s.owner_id
       where s.id = ? and u.username = ? and s.origin_kind = 'assistant' and u.disabled_at is null
         and (s.harness != 't3code' or (s.archived = 0 and exists (
-          select 1 from assistants a where a.user_id = u.id and a.harness = s.harness and a.profile = s.profile
+          select 1 from assistant_chats a join assistants m on m.user_id = a.user_id and m.harness = a.harness where a.user_id = u.id and a.harness = s.harness and a.profile = s.profile
             and (a.session_id = s.id or exists (select 1 from assistant_schedules sch where sch.user_id = u.id and sch.session_id = s.id))
         )))`),
     user: db.prepare('select id, email, username, name, role from users where id = ? and disabled_at is null'),
@@ -107,13 +121,31 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     setScheduleSession: db.prepare('update assistant_schedules set session_id = ? where id = ?'),
     bySession: db.prepare('select id, title from assistant_schedules where session_id = ? and user_id = ?'),
     // The schedules' own conversations that are still open (not archived): settings changes reach them too.
-    scheduleSessions: db.prepare(`select s.id from assistant_schedules a join claude_sessions s on s.id = a.session_id
-      join assistants h on h.user_id = a.user_id and h.harness = s.harness and h.profile = s.profile
+    scheduleSessions: db.prepare(`select s.id, s.harness from assistant_schedules a join claude_sessions s on s.id = a.session_id
+      join assistant_chats h on h.user_id = a.user_id and h.harness = s.harness and h.profile = s.profile
       where a.user_id = ? and s.archived = 0`),
   }
   hub.authorize('assistant', () => true) // events are published only to the member they're for
 
-  const row = (userId: number) => q.get.get(userId) as Row | undefined
+  const member = (userId: number) => q.member.get(userId) as Member | undefined
+  const chatFor = (userId: number, harness: string) => q.chat.get(userId, harness) as Chat | undefined
+  const chats = (userId: number) => q.chats.all(userId) as Chat[]
+  /** The chat they talk in (picked in the panel), where schedules hand over, follow-ups wake and voice talks. */
+  const active = (userId: number) => {
+    const m = member(userId)
+    return m ? chatFor(userId, m.harness) : undefined
+  }
+  /** A chat's conversation, unless it was archived (from its own page) or deleted: then the panel offers a new one. */
+  const live = (c: Chat | undefined) => {
+    const s = c?.session_id ? (q.session.get(c.session_id) as { archived: number } | undefined) : undefined
+    return s && !s.archived ? c!.session_id : null
+  }
+  /** Their open chats, the one they talk in first. */
+  const openChats = (userId: number) => {
+    const m = member(userId)
+    const all = chats(userId)
+    return [...all.filter((c) => c.harness === m?.harness), ...all.filter((c) => c.harness !== m?.harness)].map(live).filter((x): x is string => !!x)
+  }
   const changed = (userId: number) => hub.publish('assistant', { type: 'changed' }, (u) => u.id === userId)
   const scheduleDto = (s: ScheduleRow, now = Date.now()) => {
     const slots = JSON.parse(s.slots) as Slot[]
@@ -127,19 +159,26 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     }
   }
   const schedules = (userId: number) => (q.schedules.all(userId) as ScheduleRow[]).map((s) => scheduleDto(s))
-  const tzOf = (userId: number) => row(userId)?.tz ?? 'UTC'
+  const tzOf = (userId: number) => member(userId)?.tz ?? 'UTC'
   function state(user: User) {
-    const a = row(user.id)
-    const s = a?.session_id ? (q.session.get(a.session_id) as { archived: number } | undefined) : undefined
+    const m = member(user.id)
+    const all = m ? chats(user.id) : []
+    const a = all.find((c) => c.harness === m!.harness)
+    // Each agent's chat, for the panel: its account, its conversation, and whether it wrote since they last looked.
+    const list = all.map((c) => {
+      const id = live(c)
+      return { harness: c.harness, profile: c.profile, sessionId: id, unread: !!c.unread && !!id }
+    })
     return {
-      agent: a ? {
-        harness: a.harness, profile: a.profile, tz: a.tz, model: a.model, effort: a.effort, permissionMode: a.permission_mode,
-        fastMode: !!a.fast, reachTailnet: !!a.reach_tailnet, drive: !!a.drive,
+      agent: m && a ? {
+        harness: a.harness, profile: a.profile, tz: m.tz, model: a.model, effort: a.effort, permissionMode: a.permission_mode,
+        fastMode: !!a.fast, reachTailnet: a.harness !== 't3code' && !!m.reach_tailnet, drive: a.harness !== 't3code' && !!m.drive,
       } : null,
       // What there is to reach: switching one on needs it connected first.
       connected: { tailnet: !!tailnetConnected?.(user.id), drive: !!driveConnected?.(user.id) },
-      sessionId: s && !s.archived ? a!.session_id : null, // archived from its own page: the panel offers a new one
-      unread: !!a?.unread && !!s && !s.archived, // it wrote in their chat since they last looked
+      sessionId: live(a), // the chat they talk in
+      chats: list,
+      unread: list.some((t) => t.unread), // in either chat: the launchers' dot
       schedules: schedules(user.id),
     }
   }
@@ -156,31 +195,33 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     })
     // A tailnet disconnected since doesn't stop the conversation from starting; it just doesn't reach it.
     if (agentCapabilities(a.harness).devdashConnections && (a.fast || !a.drive)) await claude.update(user, s.id, { fastMode: !!a.fast, drive: !!a.drive })
-    if (a.reach_tailnet) await claude.update(user, s.id, { reachTailnet: true }).catch(() => {})
+    if (agentCapabilities(a.harness).devdashConnections && a.reach_tailnet) await claude.update(user, s.id, { reachTailnet: true }).catch(() => {})
     return s.id
   }
-  /** A fresh conversation to talk in: the panel switches to it. */
-  async function start(user: User, a: Row) {
+  /** A fresh conversation in that agent's chat: the panel switches to it. */
+  async function start(user: User, a: Chat) {
     const id = await open(user, a)
-    q.setSession.run(id, user.id)
+    q.setSession.run(id, user.id, a.harness)
     changed(user.id)
     return id
   }
   const scheduleTitle = (title: string) => `Scheduled: ${title}`
   /**
-   * Where a schedule runs: its own conversation, never the one the member is talking in, so a run doesn't land in the
-   * middle of their chat. Each run follows the earlier ones there. A new one when it was archived or deleted, or the
-   * member picked another agent or account since.
+   * Where a schedule runs: its own conversation, never one the member is chatting in, so a run doesn't land in the
+   * middle of their chat. Each run follows the earlier ones there, whichever chat they switch to meanwhile. A new one (on
+   * the agent they talk in) when it was archived or deleted, or no chat of theirs runs on its agent and account anymore.
    */
   async function conversationFor(user: User, s: ScheduleRow) {
-    const a = row(user.id)
+    const a = active(user.id)
     if (!a) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
     const c = s.session_id ? (q.session.get(s.session_id) as { id: string; archived: number; started: number; harness: string; profile: string; model: string | null; effort: string | null } | undefined) : undefined
     // Never their chat (an earlier version could open a schedule's conversation as the chat).
-    const needsDefault = a.harness === 't3code' && !a.model && c?.started && c.model
-    if (c && !c.archived && !needsDefault && c.harness === a.harness && c.profile === a.profile && c.id !== a.session_id) {
+    const saved = c && chatFor(user.id, c.harness)
+    const sameAccount = saved && saved.profile === c?.profile
+    const canReuse = c?.harness !== 't3code' || (a.harness === 't3code' && (a.model || !c.started || !c.model))
+    if (c && !c.archived && sameAccount && canReuse && !openChats(user.id).includes(c.id)) {
       // A schedule that was busy during an earlier settings change picks up the saved pair before its next turn.
-      if (a.harness === 't3code' && (a.model !== c.model || a.effort !== c.effort)) await claude.update(user, c.id, { model: a.model, effort: a.effort })
+      if (c.harness === 't3code' && (a.model !== c.model || a.effort !== c.effort)) await claude.update(user, c.id, { model: a.model, effort: a.effort })
       return c.id
     }
     const id = await open(user, a, scheduleTitle(s.title))
@@ -190,10 +231,11 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
   // Chats a schedule handed something to: when the agent's answer there is done, that answer is the notification.
   const handedOff = new Set<string>()
   claude.onTurnEnd((t) => {
-    // Every answer in their chat lights the launchers' dot until they look (seen).
-    if (t.ok && !t.aborted && t.result?.trim() && row(t.session.owner_id)?.session_id === t.session.id) {
-      q.setUnread.run(1, t.session.owner_id)
-      changed(t.session.owner_id)
+    // Every answer in one of their chats lights its dot and the launchers' until they look (seen).
+    const c = t.ok && !t.aborted && t.result?.trim() ? (q.chatOf.get(t.session.id) as { user_id: number; harness: string } | undefined) : undefined
+    if (c && c.user_id === t.session.owner_id) {
+      q.setUnread.run(1, c.user_id, c.harness)
+      changed(c.user_id)
     }
     if (!handedOff.delete(t.session.id) || !t.ok || t.aborted || !t.result?.trim()) return
     const body = t.result.trim().replace(/\s+/g, ' ')
@@ -201,13 +243,18 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
       title: AGENT_NAME, body: body.length > 300 ? `${body.slice(0, 299)}…` : body, url: `/sessions/${t.session.id}`, tag: `assistant:${t.session.owner_id}:handoff`,
     }).catch(() => {})
   })
-  const scheduleSessions = (userId: number) => (q.scheduleSessions.all(userId) as { id: string }[]).map((r) => r.id)
-  /** The conversation to talk in: the current one unless it was archived or deleted meanwhile. */
+  const scheduleSessions = (userId: number) => q.scheduleSessions.all(userId) as { id: string; harness: string }[]
+  /** Every conversation of theirs that gets Hamasa's instructions: both chats and the schedules' own. */
+  const conversations = (userId: number) =>
+    [...chats(userId).map((c) => c.session_id), ...scheduleSessions(userId).map((s) => s.id)].filter((x): x is string => !!x && !!q.session.get(x))
+  const configureAll = (u: { id: number; name: string; username: string }, tz: string) => {
+    for (const id of conversations(u.id)) claude.configure(id, { instructions: instructions({ name: u.name, username: u.username, tz }), ...(agentCapabilities((q.session.get(id) as { harness: Harness }).harness).toolPolicies && { toolPolicy: { allow: READ_ONLY } }) })
+  }
+  /** The conversation to talk in: the current one of the chat they're in, unless it was archived or deleted meanwhile. */
   async function current(user: User) {
-    const a = row(user.id)
+    const a = active(user.id)
     if (!a) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
-    const s = a.session_id ? (q.session.get(a.session_id) as { id: string; archived: number } | undefined) : undefined
-    return s && !s.archived ? s.id : start(user, a)
+    return live(a) ?? start(user, a)
   }
 
   // Serialize switches, settings and scheduled sends so each turn uses the harness the member selected.
@@ -236,8 +283,9 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     const ran = date ? { ...(JSON.parse(s.ran) as Record<string, string>), ...Object.fromEntries((JSON.parse(s.slots) as Slot[]).map((x) => [slotKey(x), date])) } : JSON.parse(s.ran)
     q.ran.run(JSON.stringify(ran), once ? 0 : 1, s.id) // marked first: a slow or failed send never runs it twice
     try {
-      const chat = state(user).sessionId
-      const where = chat ? `\n\n(Their chat with you is session ${chat}: session_read it for what they said there today.)` : ''
+      const open = openChats(user.id)
+      const where = open.length > 1 ? `\n\n(Their chats with you are sessions ${open.join(' and ')}: session_read them for what they said there today.)`
+        : open.length ? `\n\n(Their chat with you is session ${open[0]}: session_read it for what they said there today.)` : ''
       await claude.send(user, await conversationFor(user, s), `⏰ Scheduled: ${s.title}\n\n${s.prompt}${where}`, [])
     } catch (err) {
       void notify(user.id, 'errors', { title: `Your schedule "${s.title}" couldn't run`, body: (err as Error).message, url: '/', tag: `schedule:${s.id}` })
@@ -262,59 +310,71 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
   setInterval(() => void tick().catch((err) => console.error('assistant schedules:', err)), 30_000).unref()
 
   // Conversations are reused, never remade: after an update, each one gets the current instructions and allowed tools.
-  for (const a of q.everyone.all() as (Row & { name: string; username: string })[]) {
-    for (const id of [a.session_id, ...scheduleSessions(a.user_id)].filter((x): x is string => !!x && !!q.session.get(x))) {
-      claude.configure(id, { instructions: instructions({ name: a.name, username: a.username, tz: a.tz }),
-        ...(agentCapabilities(a.harness).toolPolicies && { toolPolicy: { allow: READ_ONLY } }) })
+  for (const m of q.everyone.all() as { user_id: number; tz: string; name: string; username: string }[]) configureAll({ ...m, id: m.user_id }, m.tz)
+
+  /**
+   * Picks the agent (and its account) to talk in, and makes it the chat they're in. Its first chat, or another account
+   * for it, starts a new conversation (the old one is archived, not deleted). The other agent's chat stays as it is.
+   */
+  async function setup(user: User, input: { harness: string; profile: string; fullAccess?: boolean; tz?: string }) {
+    const harness = HARNESSES.find((h) => h === input.harness)
+    if (!harness || !agentCapabilities(harness).assistant) throw new AppError(400, 'bad_harness', 'Unknown agent.')
+    if (!PROFILE_RE.test(input.profile) || (!agentCapabilities(harness).profiles && input.profile !== 'default')) throw new AppError(400, 'bad_profile', 'Unknown profile.')
+    const old = chatFor(user.id, harness)
+    const previous = active(user.id)
+    if (harness === 't3code' && !input.fullAccess && !(previous?.harness === harness && old?.permission_mode === 'bypassPermissions')) {
+      throw new AppError(400, 'full_access_required', 'Select Full access to use T3 Code for Hamasa and its schedules.')
     }
+    const tz = input.tz && validTz(input.tz) ? input.tz : member(user.id)?.tz ?? 'UTC'
+    const defaults = claude.defaults(user)
+    const settings: ConversationSettings = {
+      harness, profile: input.profile, tz,
+      model: old ? old.model : harness === 't3code' && defaults.harness === harness ? defaults.model : null,
+      effort: old ? old.effort : harness === 't3code' && defaults.harness === harness ? defaults.effort : null,
+      permission_mode: harness === 't3code' ? 'bypassPermissions' : old?.permission_mode ?? 'default',
+      fast: old?.fast ?? 0, drive: harness === 't3code' ? 0 : member(user.id)?.drive ?? 1,
+      reach_tailnet: harness === 't3code' ? 0 : member(user.id)?.reach_tailnet ?? 0,
+    }
+    const reuse = old?.profile === input.profile && live(old)
+    const id = reuse || await open(user, settings)
+    transaction(db, () => {
+      q.putMember.run(user.id, harness, tz)
+      q.putChat.run(user.id, harness, input.profile)
+      q.agentSettings.run(settings.model, settings.effort, settings.permission_mode, settings.fast, user.id, harness)
+      q.setSession.run(id, user.id, harness)
+      if (!reuse) q.setUnread.run(0, user.id, harness)
+    })
+    if (!reuse && old?.session_id && q.session.get(old.session_id)) {
+      await claude.update(user, old.session_id, { archived: true }).catch(() => {})
+    }
+    configureAll(user, tz) // a new time zone reaches every conversation
+    changed(user.id)
+    return state(user)
   }
 
   return {
     tick,
     state,
+    setup: memberEdit(setup),
 
-    /** Picks (or changes) the member's agent. Another agent or account starts a new conversation; the old one stays. */
-    setup: memberEdit(async (user: User, input: { harness: string; profile: string; tz?: string; fullAccess?: boolean }) => {
-      const harness = HARNESSES.find((h) => h === input.harness)
-      if (!harness || !agentCapabilities(harness).assistant) throw new AppError(400, 'bad_harness', 'Unknown personal agent.')
-      if (!PROFILE_RE.test(input.profile) || (!agentCapabilities(harness).profiles && input.profile !== 'default')) throw new AppError(400, 'bad_profile', 'Unknown profile.')
-      const old = row(user.id)
-      const tz = input.tz && validTz(input.tz) ? input.tz : old?.tz ?? 'UTC'
-      if (harness === 't3code' && !input.fullAccess && !(old?.harness === harness && old.permission_mode === 'bypassPermissions')) {
-        throw new AppError(400, 'full_access_required', 'Select Full access to use T3 Code for Hamasa and its schedules.')
-      }
-      if (!old?.session_id || old.harness !== harness || old.profile !== input.profile) {
-        // Never carry elevated T3 permissions into another agent, or an incompatible model into T3.
-        const switchT3 = old?.harness !== harness && (harness === 't3code' || old?.harness === 't3code')
-        const previous = switchT3 ? undefined : old
-        const defaults = claude.defaults(user)
-        const selection = switchT3 && defaults.harness === harness ? defaults : previous
-        const a: ConversationSettings = {
-          harness, profile: input.profile, tz, model: selection?.model ?? null, effort: selection?.effort ?? null,
-          permission_mode: harness === 't3code' ? 'bypassPermissions' : previous?.permission_mode ?? 'default',
-          fast: previous?.fast ?? 0, reach_tailnet: previous?.reach_tailnet ?? 0, drive: harness === 't3code' ? 0 : previous?.drive ?? 1,
-        }
-        const id = await open(user, a)
-        transaction(db, () => {
-          q.put.run(user.id, harness, input.profile, tz)
-          q.settings.run(a.model, a.effort, a.permission_mode, a.fast, a.reach_tailnet, a.drive, user.id)
-          q.setSession.run(id, user.id)
-          q.setUnread.run(0, user.id)
-        })
-        if (old?.session_id && q.session.get(old.session_id)) await claude.update(user, old.session_id, { archived: true }).catch(() => {})
-      } else {
-        q.put.run(user.id, harness, input.profile, tz)
-        for (const id of [old.session_id, ...scheduleSessions(user.id)]) claude.configure(id, { instructions: instructions({ name: user.name, username: user.username, tz }) })
-      }
-      changed(user.id)
-      return state(user)
+    /** Switches to the other agent's chat (the panel's … menu). Its first one starts on its default account. */
+    switchTo: memberEdit(async (user: User, harness: string) => {
+      if (!member(user.id)) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
+      if (!(HARNESSES as readonly string[]).includes(harness)) throw new AppError(400, 'bad_harness', 'Unknown agent.')
+      return setup(user, { harness, profile: chatFor(user.id, harness)?.profile ?? 'default' })
     }),
 
-    /** Model, effort, permission level and what it reaches: kept for new conversations, and applied to the current one. */
+    history: (user: User) => q.history.all(user.id) as { id: string; title: string; lastActivityAt: number }[],
+
+    /**
+     * Model, effort, permission level and what it reaches: kept for new conversations, and applied to the current one.
+     * The first four are the agent's (the other chat keeps its own); what it reaches is the same in both chats.
+     */
     settings: memberEdit(async (user: User, p: Settings) => {
-      const a = row(user.id)
-      if (!a) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
-      const id = state(user).sessionId
+      const m = member(user.id)
+      const a = active(user.id)
+      if (!m || !a) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
+      const id = live(a)
       if (a.harness === 't3code') {
         if (p.reachTailnet || p.drive || p.fastMode || (p.permissionMode !== undefined && p.permissionMode !== 'bypassPermissions')) {
           throw new AppError(400, 'unsupported_setting', 'T3 Code uses Full access and the connections configured in your T3 instance.')
@@ -332,26 +392,34 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
       if (a.harness !== 't3code' && p.effort && !/^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(p.effort)) throw new AppError(400, 'bad_effort', 'Unknown effort level.')
       if (p.reachTailnet && !tailnetConnected?.(user.id)) throw new AppError(409, 'no_tailnet', 'Connect your tailnet on the Network page first.')
       if (p.drive && !driveConnected?.(user.id)) throw new AppError(409, 'no_drive', 'Connect your Google Drive on the Storage page first.')
+      const shared = Object.fromEntries(Object.entries({ reachTailnet: p.reachTailnet, drive: p.drive }).filter(([, v]) => v !== undefined))
       // The session checks each value (a known effort, a permission mode); the settings keep what it accepted.
       if (id) await claude.update(user, id, p)
-      // The schedules' conversations work the same way; one that refuses a value doesn't stop the change.
-      for (const sid of scheduleSessions(user.id)) if (sid !== id) await claude.update(user, sid, p).catch(() => {})
+      // The other chat, and the schedules' conversations, work the same way: the agent's settings on the same agent,
+      // what it reaches on both. One that refuses a value doesn't stop the change.
+      const others = [
+        ...chats(user.id).filter((c) => c.harness !== a.harness).map((c) => ({ id: live(c), harness: c.harness })),
+        ...scheduleSessions(user.id),
+      ]
+      for (const o of others) {
+        const v = o.harness === a.harness ? p : shared
+        if (o.harness === 't3code' && a.harness !== o.harness) continue
+        if (o.id && o.id !== id && Object.keys(v).length) await claude.update(user, o.id, v).catch(() => {})
+      }
       const pick = <T,>(v: T | undefined, old: T) => (v === undefined ? old : v)
       const bit = (v: boolean | undefined, old: number) => (v === undefined ? old : v ? 1 : 0)
-      q.settings.run(pick(p.model, a.model), pick(p.effort, a.effort), pick(p.permissionMode, a.permission_mode),
-        bit(p.fastMode, a.fast), bit(p.reachTailnet, a.reach_tailnet), bit(p.drive, a.drive), user.id)
+      q.agentSettings.run(pick(p.model, a.model), pick(p.effort, a.effort), pick(p.permissionMode, a.permission_mode), bit(p.fastMode, a.fast), user.id, a.harness)
+      q.access.run(bit(p.reachTailnet, m.reach_tailnet), bit(p.drive, m.drive), user.id)
       changed(user.id)
       return state(user)
     }),
 
-    history: (user: User) => q.history.all(user.id) as { id: string; title: string; lastActivityAt: number }[],
-
-    /** Clears the conversation: the current one is archived (not deleted) and an empty one takes its place. */
+    /** Clears the chat they're in: its conversation is archived (not deleted) and an empty one takes its place. */
     fresh: memberEdit(async (user: User) => {
-      const a = row(user.id)
+      const a = active(user.id)
       if (!a) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
       const s = a.session_id ? (q.session.get(a.session_id) as { id: string; archived: number; started: number } | undefined) : undefined
-      q.setUnread.run(0, user.id)
+      q.setUnread.run(0, user.id, a.harness)
       if (s && !s.archived && !s.started) return state(user) // already a fresh one
       await start(user, a)
       if (s && !s.archived) await claude.update(user, s.id, { archived: true }).catch(() => {})
@@ -359,12 +427,15 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     }),
 
     current: memberEdit(current),
-    /** They've seen their chat: the launchers' dot goes. */
-    seen(user: User) {
-      q.setUnread.run(0, user.id)
+    /** They've seen a chat (that conversation, or by default the one they're in): its dot goes. */
+    seen(user: User, sessionId?: string) {
+      const c = sessionId ? chats(user.id).find((x) => x.session_id === sessionId) : active(user.id)
+      if (c) q.setUnread.run(0, user.id, c.harness)
       changed(user.id)
       return state(user)
     },
+    /** Whether this session is one of the member's chats with the agent (not a schedule's conversation). */
+    isChat: (user: User, sessionId: string) => chats(user.id).some((c) => c.session_id === sessionId),
     /** The schedule whose own conversation this session is, if it is one. */
     scheduleOf: (user: User, sessionId: string) => (q.bySession.get(sessionId, user.id) as { id: number; title: string } | undefined) ?? null,
     /**

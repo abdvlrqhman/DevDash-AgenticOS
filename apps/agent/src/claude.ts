@@ -23,6 +23,12 @@ export const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // An idle Chat process (no turn, no question, no background task) is closed to free memory; the next message resumes it.
 export const IDLE_CLOSE_MS = 20 * 60_000 // ponytail: fixed; make per-member if RAM allows longer
+/**
+ * Wakeups it scheduled (ScheduleWakeup, CronCreate, /loop) live in its process: closing it as idle would cancel them.
+ * A one-shot one is at most an hour away; a recurring loop keeps it up to Claude Code's own 7-day expiry. Pure, tested.
+ */
+export const heldByWakeups = (crons: { recurring: boolean }[], idleMs: number) =>
+  crons.length > 0 && idleMs < (crons.some((c) => c.recurring) ? 7 * 86_400_000 : 2 * 3_600_000)
 const run = promisify(execFile)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -45,6 +51,8 @@ export type Launch = {
   advisor?: string | null
   /** Optional smaller/faster model for Claude Code's built-in subagents (CLAUDE_CODE_SUBAGENT_MODEL). */
   subagentModel?: string | null
+  /** Compact at the full 1M context instead of Claude Code's own window (about 400k on 1M models since 2.1.334). */
+  fullContext?: boolean
   /** Remote Control: the session also shows in claude.ai/code and the Claude app, under this title. */
   remote?: boolean
   title?: string
@@ -88,11 +96,13 @@ export type Guest = { id: number; name: string }
 /** `bg`: background shells, subagents and monitors still running; Claude picks their results up when they finish. */
 /** `remote`: the claude.ai link while Remote Control is on. */
 /** `tasks`: background shells, subagents and monitors still running (Claude picks up their results when they finish). */
-type Task = { id: string; type: string; description: string }
+type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string }
 /** `guest`: a teammate's message is being handled, so what would use the owner's access waits for them (guest.ts). */
 type Chat = {
   launch: Launch; q: Query; inbox: Inbox; pending: Map<string, Pending>; status: Status; lastActive: number; bg: number; tasks: Task[]
-  remote: string | null; fresh: boolean; done?: Promise<void>; guest: Guest | null
+  remote: string | null; fresh: boolean; done?: Promise<void>; guest: Guest | null; crons: { recurring: boolean }[]
+  /** When the context meter was last read (reportContext). */
+  ctxAt?: number
 }
 
 let emit: (ev: Record<string, unknown>) => void = () => {}
@@ -196,10 +206,14 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
  * Settings a session turns on for itself (Claude Code's flag layer): fast mode, the advisor, and which of My skills and
  * plugins it gets in its folder (skill-scope.ts). Null when it sets none.
  */
-export const flagSettings = (l: Pick<Launch, 'fast' | 'advisor'>, s?: SessionSkills | null) => {
+// Claude Code caps it at the model's own window (a 200k model stays at 200k).
+const FULL_CONTEXT = 1_000_000
+
+export const flagSettings = (l: Pick<Launch, 'fast' | 'advisor' | 'fullContext'>, s?: SessionSkills | null) => {
   const out = {
     ...(l.fast ? { fastMode: true } : {}),
     ...(l.advisor ? { advisorModel: l.advisor } : {}),
+    ...(l.fullContext ? { autoCompactWindow: FULL_CONTEXT } : {}),
     ...(s?.hide.length ? { skillOverrides: Object.fromEntries(s.hide.map((n) => [n, 'off'])) } : {}),
     ...(s && Object.keys(s.plugins).length ? { enabledPlugins: s.plugins } : {}),
   }
@@ -233,7 +247,7 @@ New apps, sites and experiments each get their own folder under ~/projects/<shor
 Long-running processes (web servers, dev servers, APIs, workers, containers) go in the DevDash services center, never in a foreground or background Bash command:
 - \`devdash service add <name> --cmd '<command>'\` registers and starts one in the current folder and prints its port. The command must listen on $PORT, bound to 127.0.0.1. Never pick a port yourself; other people's services use the rest.
 - Docker: \`docker run --rm -p 127.0.0.1:$PORT:<container-port> ...\`. Compose: publish "127.0.0.1:\${PORT}:<port>"; $COMPOSE_PROJECT_NAME keeps names apart.
-- Before starting anything, run \`devdash service ls\` (everyone's services) and \`devdash service ports\` (every port in use on the server); reuse what's already running instead of starting a duplicate. Not a database for a branch in a worktree, though: its migrations would hit everyone's. A DevDash worktree gets the main checkout's .env files, and its own copy of the dev database when the project opted in (\`devdash db\` says; run migrations on it freely; \`devdash db reset\` copies main's again). No opt-in yet and the project's dev Postgres runs on this server? Suggest adding DEVDASH_WORKTREE_DB=DATABASE_URL (the variable's name) to the main checkout's .env; never for a tunnel to another server.
+- Before starting anything, run \`devdash service ls\` (the services you can see: yours, and your projects' people's) and \`devdash service ports\` (every port in use on the server); reuse what's already running instead of starting a duplicate. Not a database for a branch in a worktree, though: its migrations would hit everyone's. A DevDash worktree gets the main checkout's .env files, and its own copy of the dev database when the project opted in (\`devdash db\` says; run migrations on it freely; \`devdash db reset\` copies main's again). No opt-in yet and the project's dev Postgres runs on this server? Suggest adding DEVDASH_WORKTREE_DB=DATABASE_URL (the variable's name) to the main checkout's .env; never for a tunnel to another server.
 - \`devdash service logs <name>\`, \`restart <name>\`, \`stop <name>\`, \`rm <name>\`. Options for add: \`--env KEY=value\`, \`--no-autostart\`, \`--no-restart\`. Services keep running after this session ends, start with the server and restart if they crash.
 - Each service opens in the browser at $DEVDASH_URL (members only, or anyone with the link if made public); \`devdash service add\` prints it. Apps that build absolute URLs should use the base path $DEVDASH_BASE_PATH (Vite: \`--base $DEVDASH_BASE_PATH\`).
 - Services you add are linked to this session. Only stop or change services that belong to this person.
@@ -343,6 +357,7 @@ async function startChat(l: Launch): Promise<Chat> {
         resolve({ behavior: 'deny', message: 'Cancelled' })
       })
     })
+  const model = await modelFor(l.profile, l.model)
   const q = sdk.query({
     prompt: inbox,
     options: {
@@ -364,7 +379,7 @@ async function startChat(l: Launch): Promise<Chat> {
       })(),
       pathToClaudeCodeExecutable: CLAUDE_BIN,
       ...(l.started ? { resume: l.id } : { sessionId: l.id }),
-      ...(l.model ? { model: l.model } : {}),
+      ...(model ? { model } : {}),
       ...(l.effort ? { effort: l.effort } : {}),
       // The SDK keeps fast mode and the advisor off unless the session's flag settings ask for them.
       ...(flags ? { settings: flags } : {}),
@@ -379,6 +394,16 @@ async function startChat(l: Launch): Promise<Chat> {
       canUseTool: async (toolName: string, input: Record<string, unknown>, o: AskOptions) =>
         INTERACTIVE.has(toolName) ? { behavior: 'allow', updatedInput: input } : ask(toolName, input, o.suggestions, o.signal, undefined, askInfo(o)),
       hooks: {
+        // Each turn's end says which wakeups and loops are still scheduled (Claude Code's session_crons).
+        Stop: [{
+          hooks: [async (h: { session_crons?: { recurring?: boolean }[] }) => {
+            if (chat) {
+              chat.crons = (h.session_crons ?? []).map((c) => ({ recurring: !!c.recurring }))
+              emit({ ev: 'claude.crons', id: l.id, count: chat.crons.length })
+            }
+            return {}
+          }],
+        }],
         PreToolUse: [{
           matcher: 'AskUserQuestion|ExitPlanMode',
           timeout: WEEK_S, // people answer from their phone, maybe much later
@@ -430,7 +455,7 @@ async function startChat(l: Launch): Promise<Chat> {
       stderr: (d: string) => console.error(`[${l.id.slice(0, 8)}] ${d.trimEnd()}`),
     },
   })
-  chat = { launch: { ...l, started: true }, q, inbox, pending, status: 'idle', lastActive: Date.now(), bg: 0, tasks: [], remote: null, fresh: !l.started, guest: null }
+  chat = { launch: { ...l, started: true }, q, inbox, pending, status: 'idle', lastActive: Date.now(), bg: 0, tasks: [], remote: null, fresh: !l.started, guest: null, crons: [] }
   chats.set(l.id, chat)
   chat.done = pump(chat)
   if (l.remote) void remoteControl(chat, true).catch((err: Error) => emit({ ev: 'claude.remote', id: l.id, url: null, error: err.message.slice(0, 300) }))
@@ -455,7 +480,11 @@ async function pump(c: Chat) {
       } else if (msg.type === 'system' && msg.subtype === 'background_tasks_changed') {
         c.tasks = (msg.tasks as { task_id: string; task_type: string; description: string; subagent_type?: string; ambient?: boolean }[])
           .filter((t) => !t.ambient)
-          .map((t) => ({ id: t.task_id, type: t.subagent_type ?? t.task_type, description: t.description }))
+          .map((t) => {
+            const agent = t.task_type === 'local_agent'
+            const toolUseId = agent ? subagentMeta(c.launch, t.task_id)?.toolUseId : undefined
+            return { id: t.task_id, type: t.subagent_type ?? t.task_type, description: t.description, ...(agent ? { agent } : {}), ...(toolUseId ? { toolUseId } : {}) }
+          })
         c.bg = c.tasks.length
         if (c.status === 'idle') endGuest(c)
         emit({ ev: 'claude.tasks', id, tasks: c.tasks })
@@ -463,7 +492,8 @@ async function pump(c: Chat) {
         void c.q.supportedCommands().then((v) => commandCache.set(c.launch.profile, v), () => {})
         void c.q.supportedModels().then((v) => modelCache.set(c.launch.profile, v), () => {})
       }
-      if (msg.type === 'result') reportContext(c)
+      // The meter moves during a long answer too (at most every 15 s), not only once it ends.
+      if (msg.type === 'result' || (msg.type === 'assistant' && !msg.parent_tool_use_id && Date.now() - (c.ctxAt ?? 0) > 15_000)) reportContext(c)
       // A brand-new session's running cost starts at zero; a resumed one carries its total over (the server subtracts).
       // A reply says which folder Claude is in, when it has moved (cd, a worktree): its relative file paths are relative to it.
       const cwd = msg.type === 'assistant' && !msg.parent_tool_use_id ? currentFolder(c.launch) : null
@@ -485,12 +515,14 @@ async function pump(c: Chat) {
     }
     c.pending.clear()
     if (c.tasks.length) emit({ ev: 'claude.tasks', id, tasks: [] })
+    if (c.crons.length) emit({ ev: 'claude.crons', id, count: 0 }) // closed on purpose: nothing to restore
     emit({ ev: 'claude.closed', id })
   }
 }
 
 /** How full the context window is, as /context reports it; sent after every turn. */
 function reportContext(c: Chat) {
+  c.ctxAt = Date.now()
   void c.q.getContextUsage({ detail: 'summary' }).then(
     (u) => emit({ ev: 'claude.context', id: c.launch.id, percent: u.percentage, tokens: u.totalTokens, max: u.maxTokens }),
     () => {},
@@ -584,18 +616,23 @@ export async function interrupt(id: string) {
  * Model, permission mode, effort and fast mode all apply live to a running Chat session (and to the next start otherwise),
  * and so does what the owner shared with teammates (the guest gate reads it on every tool call).
  */
-export async function setOption(id: string, key: 'model' | 'permissionMode' | 'effort' | 'fast' | 'advisor' | 'guestCaps', value: string | boolean | string[] | null) {
+export async function setOption(id: string, key: 'model' | 'permissionMode' | 'effort' | 'fast' | 'advisor' | 'fullContext' | 'guestCaps', value: string | boolean | string[] | null) {
   const c = chats.get(id)
   if (!c) return
   if (key === 'guestCaps') {
     c.launch = { ...c.launch, guestCaps: Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [] }
     return
   }
-  if (key === 'model') await c.q.setModel((value as string | null) ?? undefined)
+  if (key === 'model') await c.q.setModel(await modelFor(c.launch.profile, value as string | null))
   else if (key === 'permissionMode') await c.q.setPermissionMode(value as PermissionMode)
   else if (key === 'fast') await c.q.applyFlagSettings({ fastMode: value === true })
   // null clears it (back to the person's own Claude Code settings). On or off applies at once; another model after /clear or /compact.
   else if (key === 'advisor') await c.q.applyFlagSettings({ advisorModel: typeof value === 'string' && value ? value : null })
+  // Off: back to the person's own Claude Code setting (their /autocompact), or its default.
+  else if (key === 'fullContext') {
+    await c.q.applyFlagSettings({ autoCompactWindow: value === true ? FULL_CONTEXT : null })
+    reportContext(c) // the meter shows the new size now, not after the next answer
+  }
   else await c.q.applyFlagSettings({ effortLevel: value })
   c.launch = { ...c.launch, [key]: value }
 }
@@ -642,7 +679,8 @@ async function openCliNow(l: Launch, cols: number, rows: number) {
   const args = [CLAUDE_BIN, ...(l.started ? ['--resume', l.id] : ['--session-id', l.id]), '--plugin-dir', PLUGIN_DIR, '--append-system-prompt', systemAppend(l)]
   if (l.toolPolicy?.tools?.length) args.push('--tools', l.toolPolicy.tools.join(','))
   args.push('--allowedTools', [...(l.toolPolicy?.allow ?? []), NOTIFY].join(','))
-  if (l.model) args.push('--model', l.model)
+  const model = await modelFor(l.profile, l.model)
+  if (model) args.push('--model', model)
   if (l.effort) args.push('--effort', l.effort)
   const flags = flagSettings(l, await sessionSkills(l.cwd).catch(() => null))
   if (flags) args.push('--settings', JSON.stringify(flags))
@@ -944,12 +982,21 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
 /** A subagent's meta file (`<id>/subagents/agent-<agentId>.meta.json`): what links it to its parent Task tool call. */
 export type SubagentMeta = { agentType?: string; description?: string; toolUseId?: string; spawnDepth?: number }
 
+/** A subagent's meta file (Claude Code's, undocumented: every field optional), or null before it is written. */
+function subagentMeta(l: Launch, agentId: string): SubagentMeta | null {
+  const dir = /^[\w-]{1,64}$/.test(agentId) ? sessionDir(l) : null
+  if (!dir) return null
+  try { return JSON.parse(readFileSync(join(dir, l.id, 'subagents', `agent-${agentId}.meta.json`), 'utf8')) as SubagentMeta } catch { return null }
+}
+
 /**
  * The agentId of the subagent spawned by a given Task `tool_use`: the meta file whose `toolUseId` matches. Pure, so it
  * is unit-tested. Returns null when no subagent has that toolUseId (it hasn't been written yet, or isn't ours).
  */
-export function subagentIdFor(metas: { agentId: string; meta: SubagentMeta }[], toolUseId: string): string | null {
-  return metas.find((m) => m.meta.toolUseId === toolUseId)?.agentId ?? null
+export function subagentIdFor(metas: { agentId: string; meta: SubagentMeta }[], ref: string | { toolUseId?: string; agentId?: string }): string | null {
+  const r = typeof ref === 'string' ? { toolUseId: ref } : ref
+  // A background task's id is its subagent's agentId; the conversation's Agent step only knows its tool_use id.
+  return metas.find((m) => (r.agentId ? m.agentId === r.agentId : m.meta.toolUseId === r.toolUseId))?.agentId ?? null
 }
 
 // A subagent's transcript is bounded, but can be long; keep the most recent messages so the payload stays sane.
@@ -973,7 +1020,7 @@ export function shapeSubagent(lines: TranscriptLine[]): (HistoryMessage & { time
  * plus its type and task description from the meta. Answers `{ found: false }` gracefully when the subagent's files
  * don't exist yet (there is a beat between spawning it and the files appearing).
  */
-export async function subagent(l: Launch, toolUseId: string) {
+export async function subagent(l: Launch, ref: { toolUseId?: string; agentId?: string }) {
   if (!ID_RE.test(l.id) || !PROFILE_RE.test(l.profile)) throw new Error('invalid session')
   const dir = sessionDir(l)
   const subDir = dir ? join(dir, l.id, 'subagents') : null
@@ -989,11 +1036,11 @@ export async function subagent(l: Launch, toolUseId: string) {
       // a meta file mid-write
     }
   }
-  const agentId = subagentIdFor(metas, toolUseId)
+  const agentId = subagentIdFor(metas, ref)
   if (!agentId) return miss
   const meta = metas.find((x) => x.agentId === agentId)!.meta
   const messages = shapeSubagent(readLines(join(subDir, `agent-${agentId}.jsonl`)))
-  return { found: true as const, agentType: meta.agentType ?? null, description: meta.description ?? null, messages }
+  return { found: true as const, agentId, toolUseId: meta.toolUseId ?? null, agentType: meta.agentType ?? null, description: meta.description ?? null, messages }
 }
 
 /** Stops one background task (a shell, subagent or monitor) of a Chat session. */
@@ -1001,6 +1048,21 @@ export async function stopTask(id: string, taskId: string) {
   const c = chats.get(id)
   if (!c) throw new Error('This session is not running.')
   await c.q.stopTask(taskId)
+}
+
+/** The model Claude Code's own list names as its default (its 'default' row), the one DevDash shows for "Default". */
+export const listedDefault = (models: unknown[]) =>
+  (models as { value?: string; resolvedModel?: string }[]).find((m) => m.value === 'default')?.resolvedModel
+
+/**
+ * The model to ask Claude Code for: the session's own, else the listed default by name. Launched with no model, Claude
+ * Code can run another one than its list says (Opus 4.6 for one account while the list said Opus 5.5, 2.1.336).
+ */
+async function modelFor(profile: string, model?: string | null) {
+  if (model) return model
+  const found = listedDefault((await commandsAndModels(profile).catch(() => ({ models: [] }))).models)
+  if (!found) console.error(`claude: no default model listed for profile ${profile}: Claude Code picks one`)
+  return found
 }
 
 /**
@@ -1131,13 +1193,14 @@ export async function usage(profile: string) {
 export async function complete(profile: string, prompt: string, o: { model?: string; system?: string } = {}) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
   await requireLogin(profile)
+  const model = await modelFor(profile, o.model)
   const inbox = new Inbox()
   const q = (await loadSdk()).query({
     prompt: inbox,
     options: {
       cwd: homedir(), env: { ...process.env, ...profileEnv(profile) }, pathToClaudeCodeExecutable: CLAUDE_BIN,
       persistSession: false, settingSources: [], tools: [], maxTurns: 1,
-      ...(o.model ? { model: o.model } : {}), ...(o.system ? { systemPrompt: o.system } : {}),
+      ...(model ? { model } : {}), ...(o.system ? { systemPrompt: o.system } : {}),
     },
   })
   inbox.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] }, parent_tool_use_id: null })
@@ -1172,6 +1235,12 @@ export function hook(p: { session_id?: string; hook_event_name?: string }) {
   if (l && (status === 'idle' || status === 'stopped')) refreshTitle(l)
 }
 
+/** The member's own CLAUDE.md for a profile, as its sessions load it: the autopilot supervisor's completions load none. */
+export function ownInstructions(profile: string) {
+  if (!PROFILE_RE.test(profile)) return ''
+  try { return readFileSync(join(profileDir(profile), 'CLAUDE.md'), 'utf8').trim().slice(0, 20_000) } catch { return '' }
+}
+
 /** Login runs in a terminal tab, because Claude's own login flow is interactive. */
 export function loginCommand(profile: string) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
@@ -1184,6 +1253,7 @@ export const busy = () => [...chats.values()].some((c) => c.status === 'working'
 setInterval(() => {
   for (const c of chats.values()) {
     // With Remote Control on, the Claude app needs the process: it stays until the owner turns it off.
-    if (c.status === 'idle' && !c.pending.size && !c.bg && !c.remote && Date.now() - c.lastActive > IDLE_CLOSE_MS) void stopChat(c)
+    const idle = Date.now() - c.lastActive
+    if (c.status === 'idle' && !c.pending.size && !c.bg && !c.remote && idle > IDLE_CLOSE_MS && !heldByWakeups(c.crons, idle)) void stopChat(c)
   }
 }, 60_000).unref()

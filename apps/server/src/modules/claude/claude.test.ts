@@ -855,6 +855,26 @@ test('Claude Code and OpenCode retain automatic restart recovery', async () => {
   }
 })
 
+test('sessions use the full 1M context by default; turning it off applies live and on the next start', async () => {
+  const { claude, sent, ann } = setup()
+  assert.equal((await claude.get(ann, 's1')).session.fullContext, true)
+  await claude.send(ann, 's1', 'hi', [])
+  assert.equal((sent.findLast((r) => r.op === 'claude.send')!.launch as { fullContext: boolean }).fullContext, true)
+  await claude.update(ann, 's1', { fullContext: false })
+  assert.deepEqual(sent.at(-1), { op: 'claude.set', id: 's1', key: 'fullContext', value: false })
+  await claude.send(ann, 's1', 'again', [])
+  assert.equal((sent.findLast((r) => r.op === 'claude.send')!.launch as { fullContext: boolean }).fullContext, false, 'the next start too')
+})
+
+test('a message for a subagent goes to the session\'s Claude to pass on, from whoever may send there', async () => {
+  const { claude, sent, ann, bob } = setup()
+  await assert.rejects(claude.messageSubagent(bob, 's1', 'a0a31632', 'check the tests too'), /Only the owner can send/)
+  await claude.messageSubagent(ann, 's1', 'a0a31632', 'check the tests too')
+  const text = (sent.findLast((r) => r.op === 'claude.send')!.content as { text: string }[]).map((c) => c.text).join('\n')
+  assert.match(text, /subagent a0a31632\. Send it to that subagent with SendMessage, word for word/)
+  assert.match(text, /check the tests too/)
+})
+
 test('voice mode in a session: wherever they may send, never where they only watch, never in someone else\'s Hamasa', () => {
   const { claude, db, ann, bob, cat } = setup()
   // s1: Ann's, shared to watch. s2: Ann's, shared with send. s3: Ann's personal agent (Hamasa).
@@ -905,4 +925,32 @@ test("fast-failing turns keep their error text and attach to each prompt on relo
     ['res-1', 'Lost contact with the DevDash-started T3 Code run.'],
     ['res-2', 'T3 Code may still be running.'],
   ])
+})
+
+test('a crash that cut off background commands wakes the session once; an idle one without any stays asleep', async () => {
+  const { sent, emit, db } = setup()
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd, started) values ('s2', 1, 'Notes', '/home/ann', 1)").run()
+  emit({ ev: 'claude.tasks', id: 's1', tasks: [{ id: 'b1', type: 'local_bash', description: 'Render the video' }] })
+  emit({ ev: 'snapshot', sessions: [] }) // the agent came back without them: its processes died
+  await new Promise((r) => setImmediate(r))
+  const sends = sent.filter((r) => r.op === 'claude.send')
+  assert.deepEqual(sends.map((r) => (r.launch as { id: string }).id), ['s1'])
+  assert.match(JSON.stringify(sends[0]!.content), /stopped the background commands you were running/)
+  emit({ ev: 'claude.tasks', id: 's1', tasks: [{ id: 'b2', type: 'local_bash', description: 'Render again' }] })
+  emit({ ev: 'snapshot', sessions: [] })
+  await new Promise((r) => setImmediate(r))
+  assert.equal(sent.filter((r) => r.op === 'claude.send').length, 1, 'a crash loop wakes it once per half hour')
+})
+
+test("a restart that cancelled a session's scheduled wakeups wakes it to schedule them again; closing it on purpose doesn't", async () => {
+  const { sent, emit, db } = setup()
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd, started) values ('s2', 1, 'Loop', '/home/ann', 1)").run()
+  emit({ ev: 'claude.crons', id: 's1', count: 1 }) // ScheduleWakeup in 30 minutes
+  emit({ ev: 'claude.crons', id: 's2', count: 1 })
+  emit({ ev: 'claude.crons', id: 's2', count: 0 }) // s2's process was closed on purpose
+  emit({ ev: 'snapshot', sessions: [] })
+  await new Promise((r) => setImmediate(r))
+  const sends = sent.filter((r) => r.op === 'claude.send')
+  assert.deepEqual(sends.map((r) => (r.launch as { id: string }).id), ['s1'])
+  assert.match(JSON.stringify(sends[0]!.content), /cancelled the wakeups and loops you had scheduled/)
 })

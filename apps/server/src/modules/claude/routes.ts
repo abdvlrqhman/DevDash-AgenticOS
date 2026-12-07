@@ -66,6 +66,7 @@ const PatchInput = z.object({
   permissionMode: Mode.optional(),
   fastMode: z.boolean().optional(),
   advisorModel: z.enum(ADVISORS).nullable().optional(),
+  fullContext: z.boolean().optional(),
   remoteControl: z.boolean().optional(),
   reachTailnet: z.boolean().optional(),
   tailnetMcp: z.string().max(300).nullable().optional(),
@@ -121,8 +122,14 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     .get('/sessions/:id/messages', query(z.object({ before: z.string().max(64).optional() })), async (c) =>
       c.json(await claude.history(c.get('user'), c.req.param('id'), c.req.valid('query').before)))
     .get('/sessions/:id/usage', async (c) => c.json({ usage: await claude.sessionUsage(c.get('user'), c.req.param('id')) }))
-    .get('/sessions/:id/subagent', query(z.object({ toolUseId: z.string().min(1).max(100) })), async (c) =>
-      c.json(await claude.subagent(c.get('user'), c.req.param('id'), c.req.valid('query').toolUseId)))
+    // By the Agent step's tool_use id, or by a background task's id (which is its subagent's id).
+    .get('/sessions/:id/subagent', query(z.object({ toolUseId: z.string().min(1).max(100).optional(), agentId: z.string().regex(/^[\w-]{1,64}$/).optional() })
+      .refine((q) => !!(q.toolUseId || q.agentId), 'toolUseId or agentId is required')), async (c) =>
+      c.json(await claude.subagent(c.get('user'), c.req.param('id'), c.req.valid('query'))))
+    .post('/sessions/:id/subagent/message', json(z.object({ agentId: z.string().regex(/^[\w-]{1,64}$/), text: z.string().trim().min(1).max(20_000) })), async (c) => {
+      const { agentId, text } = c.req.valid('json')
+      return c.json({ uuid: await claude.messageSubagent(c.get('user'), c.req.param('id'), agentId, text) })
+    })
     .post('/sessions/:id/tasks/:taskId/stop', async (c) => {
       await claude.stopTask(c.get('user'), c.req.param('id'), c.req.param('taskId'))
       return c.json({ ok: true })
