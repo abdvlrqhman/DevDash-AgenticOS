@@ -274,7 +274,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   const update = useMutation({
     mutationFn: (json: Parameters<Updater>[0] & { title?: string }) =>
       unwrap(api.api.claude.sessions[':id'].$patch({ param: { id }, json })),
-    onSuccess: (r) => setSession(r.session),
+    onSuccess: (r) => { setSession(r.session); void qc.invalidateQueries({ queryKey: ['assistant', 'history'] }) },
     onError: (e) => toast.error(e.message),
   })
   const defaults = useQuery(profilesQuery).data?.defaults

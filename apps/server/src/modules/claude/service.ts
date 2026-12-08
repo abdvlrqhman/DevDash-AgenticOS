@@ -87,6 +87,15 @@ export function parseTailnetMcps(s: { tailnet_mcps: string | null; tailnet_mcp: 
   return s.tailnet_mcp?.trim() ? [{ name: 'ida', url: s.tailnet_mcp }] : []
 }
 
+/** First non-empty line of what a person wrote, without DevDash's page/voice tags or system reminders. */
+export function promptTitle(text: string): string {
+  const cleaned = text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    .replace(/<devdash-(?:page|voice)\b[^>]*\/>/g, '')
+    .trim()
+  return (cleaned.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '').slice(0, 80)
+}
+
 /**
  * What the running process reports and nothing needs to remember across restarts: the Remote Control link and
  * whether fast mode is actually serving (it can be on but unavailable, e.g. without extra usage on the plan).
@@ -685,17 +694,24 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
    * Sessions started before titles came from Claude Code (or whose last turn ended while the server was down) take
    * Claude Code's title once per server start. Titles the owner set in DevDash stay.
    */
-  const titled = new Set<string>()
+  const titled = new Map<string, number>()
   async function backfillTitles(username: string) {
-    if (titled.has(username)) return
-    titled.add(username)
+    const tries = titled.get(username) ?? 0
+    if (tries >= 2) return
+    titled.set(username, tries + 1)
     const rows = db.prepare(`select s.* from claude_sessions s join users u on u.id = s.owner_id
-      where u.username = ? and s.started = 1 and s.title_custom = 0 and s.archived = 0`).all(username) as unknown as SessionRow[]
+      where u.username = ? and s.started = 1 and s.title_custom = 0 and (s.archived = 0 or s.title = 'New session')`).all(username) as unknown as SessionRow[]
     for (const s of rows) {
       const r = await agents.request<{ title: string | null }>(username, { op: 'claude.title', launch: launch(s) }, 10_000).catch(() => null)
-      if (!r) return void titled.delete(username) // an agent still on older code, or busy: try again when it reconnects
+      if (!r) return void titled.set(username, tries) // an agent still on older code, or busy: try again when it reconnects
       const t = r.title?.trim().slice(0, 120)
-      if (t && t !== s.title) { repo.patch(s.id, { title: t }); publish(s.id) }
+      if (t && t !== 'New session' && t !== s.title) {
+        repo.patch(s.id, { title: t })
+        publish(s.id)
+        if (s.harness === 't3code' && s.native_id && s.title === 'New session') {
+          void agents.request(username, { op: 'claude.rename', launch: launch({ ...s, title: t }), title: t }, 10_000).catch(() => {})
+        }
+      }
     }
   }
 
@@ -850,13 +866,22 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         return []
       }
     }) : []
+    const autoTitle = !s.title_custom && s.title === 'New session' ? promptTitle(text) : ''
+    const wasStarted = !!s.started
+    if (autoTitle) {
+      repo.patch(s.id, { title: autoTitle })
+      s = { ...s, title: autoTitle }
+    }
     lastUuid.set(s.id, uuid)
     await agents.request(s.owner_username, {
       op: 'claude.send', launch: launch(s), uuid, guest,
       ...(s.harness === 't3code' && t3Autopilot ? { t3Autopilot: true } : {}),
       content: guest ? [guestNote(guest, s), ...message.content] : [...before, ...message.content],
     })
-    if (!s.started) repo.patch(s.id, { started: 1 })
+    if (autoTitle && wasStarted && s.harness === 't3code') {
+      void agents.request(s.owner_username, { op: 'claude.rename', launch: launch(s), title: autoTitle }).catch(() => {})
+    }
+    if (!wasStarted) repo.patch(s.id, { started: 1 })
     repo.touch(s.id)
     publish(s.id)
     // Everyone watching sees the message right away (the sender's page already shows it; the uuid dedupes).
@@ -1026,7 +1051,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       if (!seesProject(user.id, project?.id)) throw new AppError(404, 'not_found', 'There is no such project.')
       // Outside a project the session gets its own folder (the dialog suggests ~/sessions/<name>); make it if it's new.
       if (!input.project) await agents.request(user.username, { op: 'fs.mkdirp', path: cwd })
-      const firstLine = input.prompt.trim().split('\n')[0]!.slice(0, 80)
+      const firstLine = promptTitle(input.prompt)
       const id = randomUUID()
       repo.insert({
         id, owner_id: user.id, harness: input.harness ?? 'claude', profile: input.profile, title: firstLine || 'New session', cwd, mode: input.mode,

@@ -139,3 +139,21 @@ test("formAnswer handles multi-select option labels containing commas and custom
   assert.deepEqual(formAnswer(qs, { 'Steps?': 'Create repo, initialize git, Add CI, lint and tests' }, schema), { q0: ['create_repo', 'ci'] })
   assert.deepEqual(formAnswer(qs, { 'Steps?': 'Use existing monorepo' }, schema), { q0: [], q0_custom: 'Use existing monorepo' })
 })
+
+test('titleFromTranscript: extracts first real user prompt line without reminders or page/voice tags', async () => {
+  const { titleFromTranscript } = await import('./harness.ts')
+  assert.equal(titleFromTranscript([
+    { type: 'user', isSynthetic: true, message: { content: [{ type: 'text', text: 'Synthetic note' }] } },
+    { type: 'user', message: { content: [{ type: 'text', text: '<system-reminder>Internal schedule handoff</system-reminder>' }] } },
+    {
+      type: 'user',
+      message: {
+        content: [
+          { type: 'text', text: '<system-reminder>DevDash subagents available to you</system-reminder>' },
+          { type: 'text', text: '<devdash-page path="/server" title="Server"/>\n<devdash-voice lang="en"/>\n\nwhy my server is overloaded ?\nmore details' },
+        ],
+      },
+    },
+  ]), 'why my server is overloaded ?')
+})
+

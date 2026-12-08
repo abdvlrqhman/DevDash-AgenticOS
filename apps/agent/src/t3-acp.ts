@@ -42,7 +42,16 @@ let pendingSelection: Selection | undefined
 let effort = 'default'
 let mode = process.env.DEVDASH_T3_PERMISSION_MODE ?? 'default'
 let lastEmittedUsageKey = ''
+let lastTitle = ''
 const update = (u: Record<string, unknown>) => send({ method: 'session/update', params: { sessionId: thread?.threadId, update: u } })
+function syncThreadTitle(next: string | undefined, emitUpdate: boolean) {
+  const clean = (next ?? '').trim().slice(0, 120)
+  if (!clean || clean === lastTitle) return
+  lastTitle = clean
+  if (emitUpdate && clean !== 'New session' && clean !== 'DevDash session') {
+    update({ sessionUpdate: 'session_info_update', title: clean })
+  }
+}
 const desiredModes = () => ({ runtimeMode: 'full-access', interactionMode: 'default' })
 const activeRun = (data: Read) => data.thread.activeRunId ?? data.recentRuns.find((r) => !terminal.has(r.status))?.runId
 const busyThread = (data: Read) => !!activeRun(data) || ['preparing', 'queued', 'starting', 'running', 'waiting'].includes(data.thread.status)
@@ -341,6 +350,7 @@ const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
     })
     thread = { threadId: launched.threadId } as Read['thread']
     thread = (await readThread()).thread
+    syncThreadTitle(thread.title, false)
     const desired = desiredModes()
     if (thread.runtimeMode !== desired.runtimeMode || thread.interactionMode !== desired.interactionMode) throw new Error('The member T3 Code instance did not open the requested Bypass conversation. Reconnect that member instance.')
     if (initial) effort = wantedEffort ?? 'default'
@@ -351,6 +361,7 @@ const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
     thread = { threadId: String(p.sessionId) } as Read['thread']
     const data = await allItems()
     thread = data.thread
+    syncThreadTitle(thread.title, false)
     const desired = desiredModes()
     if (mode !== 'bypassPermissions' || thread.runtimeMode !== desired.runtimeMode || thread.interactionMode !== desired.interactionMode) {
       await checkWorkspace(String(p.cwd))
@@ -481,6 +492,7 @@ const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
           }
           await transcribe(items)
           thread = data.thread
+          syncThreadTitle(thread.title, true)
           if (Date.now() - lastUsagePollAt >= 1500) {
             lastUsagePollAt = Date.now()
             emitLiveThreadUsage(false)

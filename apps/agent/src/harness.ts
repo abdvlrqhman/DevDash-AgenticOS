@@ -20,6 +20,7 @@ import { linkedAccounts } from './account-pool-usage.ts'
 import { isPool, poolAccounts, poolProvider } from './account-pool.ts'
 import * as opencode from './opencode.ts'
 import * as t3code from './t3code.ts'
+import { T3Client } from './t3-client.ts'
 import { registerT3Pool } from './t3-usage.ts'
 import { supervisorText } from './t3-supervisor.ts'
 import { agentCapabilities } from '../../../packages/agents/capabilities.ts'
@@ -471,7 +472,11 @@ function update(c: Chat, p: Record<string, unknown>) {
       return
     }
     case 'session_info_update': {
-      if (typeof u.title === 'string' && u.title.trim() && !c.replay) emit({ ev: 'claude.title', id, title: u.title.trim().slice(0, 120) })
+      if (typeof u.title === 'string' && u.title.trim() && !c.replay) {
+        const next = u.title.trim().slice(0, 120)
+        titles.set(id, next)
+        emit({ ev: 'claude.title', id, title: next })
+      }
       const meta = (u._meta ?? {}) as Record<string, { error?: { message?: string }; status?: string } | null | undefined>
       const t3Status = meta['devdash/t3-status']?.status
       if (!c.replay && c.launch.harness === 't3code' && (t3Status === 'working' || t3Status === 'waiting')) setStatus(c, id, t3Status)
@@ -905,9 +910,46 @@ export function history(l: Launch, o: { before?: string; turns?: number } = {}) 
   return { messages: all.slice(start, end), more: start > 0 }
 }
 
+/** First user prompt line from DevDash's transcript (without reminders or page/voice tags), for sessions still untitled. */
+export function titleFromTranscript(messages: { type?: string; isSynthetic?: boolean; message?: { content?: unknown } }[]): string | null {
+  for (const m of messages) {
+    if (m.type !== 'user' || m.isSynthetic) continue
+    const content = m.message?.content
+    if (typeof content !== 'string' && !isPrompt(m)) continue
+    const raw = typeof content === 'string'
+      ? content
+      : (content as { type?: string; text?: string }[]).filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n')
+    const cleaned = raw
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+      .replace(/<devdash-(?:page|voice)\b[^>]*\/>/g, '')
+      .trim()
+    const line = cleaned.split(/\r?\n/).map((l) => l.trim()).find(Boolean)
+    if (line) return line.slice(0, 80)
+  }
+  return null
+}
+export const transcriptTitle = (id: string) => titleFromTranscript(readTranscript(id))
+
 const titles = new Map<string, string>()
-export const title = (l: Launch) => ({ title: titles.get(l.id) ?? null })
-export const rename = (l: Launch, t: string) => void titles.set(l.id, t.slice(0, 120))
+export const title = (l: Launch) => {
+  const current = titles.get(l.id)
+  if (current) return { title: current }
+  if (l.title && l.title !== 'New session') return { title: null }
+  return { title: transcriptTitle(l.id) }
+}
+export async function rename(l: Launch, t: string) {
+  const next = t.slice(0, 120)
+  titles.set(l.id, next)
+  const threadId = chats.get(l.id)?.sessionId || l.nativeId
+  if (l.harness === 't3code' && threadId && t3code.installed()) {
+    await new T3Client(undefined, { timeoutMs: 5_000 }).call('t3_thread_update', {
+      threadId,
+      action: 'rename',
+      title: next,
+      clientRequestId: `devdash-rename-${randomUUID()}`,
+    }).catch(() => {})
+  }
+}
 
 export const snapshot = () => [...chats.values()].map((c) => ({
   id: c.launch.id, mode: 'chat', status: c.status, remote: null, tasks: [],

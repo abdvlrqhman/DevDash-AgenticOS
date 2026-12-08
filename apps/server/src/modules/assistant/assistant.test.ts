@@ -516,3 +516,26 @@ test("model, effort, permission level and access: applied to the conversation no
   const next = session((await assistant.fresh(ann)).sessionId!)
   assert.deepEqual([next.model, next.effort, next.permission_mode, next.drive, next.reach_tailnet], ['opus', 'high', 'acceptEdits', 0, 1])
 })
+
+test('assistant conversations get named from the first real prompt (ignoring page/voice/reminder tags) and backfill archived New session history', async () => {
+  const { assistant, claude, db, sent, emit, ann } = setup()
+  const { sessionId: first } = await assistant.setup(ann, { harness: 't3code', profile: 'default', fullAccess: true })
+  // Pure system reminder (e.g. schedule handoff) keeps waiting for a real prompt.
+  await claude.send(ann, first!, '<system-reminder>Internal handoff note</system-reminder>', [])
+  assert.equal(assistant.history(ann)[0]!.title, 'New session')
+  // User's first real message names the conversation and strips page/voice tags.
+  await claude.send(ann, first!, '<devdash-page path="/server" title="Server"/>\n<devdash-voice lang="en"/>\n\nWhy is my server overloaded?\nExtra context', [])
+  assert.equal(assistant.history(ann)[0]!.title, 'Why is my server overloaded?')
+
+  // Older archived conversations still titled "New session" get backfilled when the agent connects.
+  await assistant.fresh(ann)
+  db.prepare("update claude_sessions set title = 'New session' where id = ?").run(first)
+  const origRequest = (claude as unknown as { _test?: never })
+  void origRequest
+  // Simulate agent answering claude.title during snapshot backfill:
+  const lastIdx = sent.length
+  emit({ ev: 'snapshot', sessions: [] })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.ok(sent.slice(lastIdx).some((r) => r.op === 'claude.title' && (r.launch as { id: string }).id === first))
+})
+

@@ -1117,7 +1117,11 @@ export async function title(l: Launch) {
   validate(l)
   const sdk = await loadSdk()
   const info = await withProfile(l.profile, () => sdk.getSessionInfo(l.id, { dir: l.cwd }))
-  return { title: info?.summary?.trim().split('\n')[0]?.slice(0, 120) || null }
+  const cleaned = (info?.summary ?? '')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    .replace(/<devdash-(?:page|voice)\b[^>]*\/>/g, '')
+    .trim()
+  return { title: cleaned.split(/\r?\n/).map((s) => s.trim()).find(Boolean)?.slice(0, 120) || null }
 }
 
 /** A title set in DevDash goes to Claude Code too (as if typed with /rename), so both show the same name. */

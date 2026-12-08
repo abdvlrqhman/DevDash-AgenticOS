@@ -1,12 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, ArrowLeftRight, Bot, CalendarClock, Ellipsis, Eraser, ExternalLink, History, Maximize2, Minimize2, Minus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Bot, CalendarClock, Ellipsis, Eraser, ExternalLink, History, Maximize2, Minimize2, Minus, Pencil, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { confirmAction } from '@/components/app/confirm'
 import { NativeSelect } from '@/components/app/native-select'
+import { ResponsiveDialog } from '@/components/app/responsive-dialog'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -78,6 +80,7 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
   useEffect(() => { showingSession(id); return () => showingSession(null) }, [id])
   const session = useQuery({ ...sessionQuery(id ?? ''), enabled: !!id }).data?.session
   const status = session?.status ?? null
+  const [renaming, setRenaming] = useState(false)
   const set = (r: State) => qc.setQueryData(assistantQuery.queryKey, r)
   const fresh = useMutation({ mutationFn: () => unwrap(api.api.assistant.new.$post()), onSuccess: set, onError: (e) => toast.error(e.message) })
   const settings = useSettings()
@@ -129,6 +132,7 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
               {other.said && <span className="text-xs text-muted-foreground">{other.said}</span>}
             </DropdownMenuItem>
           )}
+          {id && session?.started && <DropdownMenuItem onSelect={() => setRenaming(true)}><Pencil />Rename conversation…</DropdownMenuItem>}
           {id && <DropdownMenuItem onSelect={() => { closeOnPhones(); void navigate({ to: '/sessions/$id', params: { id } }) }}><ExternalLink />Open as a full page</DropdownMenuItem>}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => { closeOnPhones(); void navigate({ to: '/subagents' }) }}><Bot />Custom subagents…</DropdownMenuItem>
@@ -152,11 +156,13 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
         voiceTool: <VoiceButton v={voiceSettings} snap={snap} onStart={() => void voice.start()} onSetup={toVoiceSettings} />,
         composer: talking ? <VoiceBar client={voice} snap={snap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : undefined,
       }} />
+      {session && <RenameConversationDialog target={renaming ? { id, title: session.title } : null} onClose={() => setRenaming(false)} />}
     </div>
   )
 }
 
 function ConversationHistory({ onBack }: { onBack: () => void }) {
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null)
   const { data, error, isPending } = useQuery({
     queryKey: ['assistant', 'history'],
     queryFn: () => unwrap(api.api.assistant.history.$get()),
@@ -170,14 +176,53 @@ function ConversationHistory({ onBack }: { onBack: () => void }) {
         {error && <ErrorAlert error={error} />}
         {data?.conversations.length === 0 && <p className="text-sm text-muted-foreground">No conversations yet.</p>}
         {data?.conversations.map((conversation) => (
-          <Link key={conversation.id} to="/sessions/$id" params={{ id: conversation.id }} onClick={() => setAssistantOpen(false)}
-            className="block rounded-lg border px-3 py-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
-            <div className="truncate text-sm font-medium">{conversation.title}</div>
-            <div className="text-xs text-muted-foreground">{relativeTime(conversation.lastActivityAt)}</div>
-          </Link>
+          <div key={conversation.id} className="flex items-center gap-1 rounded-lg border pr-2 hover:bg-muted">
+            <Link to="/sessions/$id" params={{ id: conversation.id }} onClick={() => setAssistantOpen(false)}
+              className="min-w-0 flex-1 rounded-lg px-3 py-2 focus-visible:ring-2 focus-visible:ring-ring">
+              <div className="truncate text-sm font-medium">{conversation.title}</div>
+              <div className="text-xs text-muted-foreground">{relativeTime(conversation.lastActivityAt)}</div>
+            </Link>
+            <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label={`Rename ${conversation.title}`} title="Rename"
+              onClick={() => setRenaming({ id: conversation.id, title: conversation.title })}>
+              <Pencil />
+            </Button>
+          </div>
         ))}
       </div>
+      <RenameConversationDialog target={renaming} onClose={() => setRenaming(null)} />
     </>
+  )
+}
+
+function RenameConversationDialog({ target, onClose }: { target: { id: string; title: string } | null; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [title, setTitle] = useState(target?.title ?? '')
+  useEffect(() => { if (target) setTitle(target.title) }, [target])
+  const rename = useMutation({
+    mutationFn: ({ id, next }: { id: string; next: string }) => unwrap(api.api.claude.sessions[':id'].$patch({ param: { id }, json: { title: next } })),
+    onSuccess: (r, { id }) => {
+      qc.setQueryData(sessionQuery(id).queryKey, (old) => (old ? { ...old, session: r.session } : old))
+      qc.setQueryData<{ conversations: { id: string; title: string; lastActivityAt: number }[] }>(['assistant', 'history'], (old) =>
+        old ? { conversations: old.conversations.map((c) => (c.id === id ? { ...c, title: r.session.title } : c)) } : old)
+      void qc.invalidateQueries({ queryKey: ['assistant', 'history'] })
+      onClose()
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <ResponsiveDialog open={!!target} onOpenChange={(open) => { if (!open) onClose() }} title="Rename conversation">
+      <form onSubmit={(e) => { e.preventDefault(); if (target && title.trim()) rename.mutate({ id: target.id, next: title.trim() }) }}>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="assistant-conv-title">Title</FieldLabel>
+            <Input id="assistant-conv-title" className="h-10" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} autoFocus />
+            <FieldDescription>Shown in conversation history and when opened as a session.</FieldDescription>
+          </Field>
+          <Button type="submit" className="h-10" disabled={rename.isPending || !title.trim() || title.trim() === target?.title}>Save title</Button>
+        </FieldGroup>
+      </form>
+    </ResponsiveDialog>
   )
 }
 
