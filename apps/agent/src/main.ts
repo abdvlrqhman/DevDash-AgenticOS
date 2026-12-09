@@ -137,6 +137,10 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
     const o = { model: typeof r.model === 'string' ? r.model : undefined, effort: typeof r.effort === 'string' ? r.effort : undefined, system: system || undefined }
     return { text: harness.isAcp(r.harness) ? await harness.complete(r.harness, str(r.profile, 'profile'), str(r.prompt, 'prompt'), o) : await claude.complete(str(r.profile, 'profile'), str(r.prompt, 'prompt'), o) }
   },
+  'sharedModels.catalog': async (r) => ({ models: await harness.sharedModelChoices(typeof r.model === 'string' ? r.model : undefined) }),
+  'sharedModels.complete': async (r) => ({
+    text: await harness.completeSharedModel(str(r.model, 'model'), typeof r.effort === 'string' ? r.effort : null, str(r.prompt, 'prompt')),
+  }),
   'claude.files': async (r) => ({ paths: await mentions.search(str(r.cwd, 'cwd'), typeof r.q === 'string' ? r.q : '') }),
   'sqlite.query': (r) => sqlite.query(r.path, r.sql),
   // Both drivers: Claude's also closes the CLI's tmux session, whichever agent runs in it.

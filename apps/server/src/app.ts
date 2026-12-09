@@ -7,6 +7,8 @@ import { agentsService } from './modules/agents/service.ts'
 import { authMiddleware, authRoutes } from './modules/auth/routes.ts'
 import { authService } from './modules/auth/service.ts'
 import { claudeRoutes } from './modules/claude/routes.ts'
+import { sharedModelsRoutes } from './modules/shared-models/routes.ts'
+import { sharedModelsService } from './modules/shared-models/service.ts'
 import { claudeService, harnessOf } from './modules/claude/service.ts'
 import { activityService } from './modules/activity/service.ts'
 import { registerMcp } from './modules/mcp/rpc.ts'
@@ -254,6 +256,7 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
     }, avatars))
     .route('/api/terminals', terminalsRoutes(terms, auth, mw, provisioning, ip))
     .route('/api/claude', claudeRoutes(claude, mw))
+    .route('/api/shared-models', sharedModelsRoutes(sharedModelsService(db, agents), mw))
     .route('/api/assistant', assistantRoutes(assistant, mw, follow))
     .route('/api/subagents', subagentsRoutes(subagents, mw))
     .route('/api/voice', voiceRoutes(voice, mw))

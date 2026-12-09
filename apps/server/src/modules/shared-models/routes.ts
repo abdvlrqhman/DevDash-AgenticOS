@@ -1,0 +1,27 @@
+import { Hono } from 'hono'
+import { z } from 'zod'
+import { json, query } from '../../core/http.ts'
+import type { AuthEnv, authMiddleware } from '../auth/routes.ts'
+import type { SharedModelsService } from './service.ts'
+
+const ModelId = z.string().trim().max(160).regex(/^[^/\s]+\/.+$/, 'Choose a T3 Code provider/model ID.')
+
+export function sharedModelsRoutes(service: SharedModelsService, mw: ReturnType<typeof authMiddleware>) {
+  return new Hono<AuthEnv>()
+    .use(mw.requireUser)
+    .get('/', (c) => c.json(service.list(c.get('user'))))
+    .get('/catalog', mw.requireAdmin, query(z.object({ model: ModelId.optional() })), async (c) =>
+      c.json({ models: await service.catalog(c.get('user'), c.req.valid('query').model) }))
+    .post('/grants', mw.requireAdmin, json(z.object({
+      recipientId: z.number().int().positive(), model: ModelId, name: z.string().trim().max(80).optional(),
+      effort: z.string().trim().min(1).max(160).nullable(),
+    })), async (c) => c.json({ share: await service.share(c.get('user'), c.req.valid('json')) }))
+    .delete('/grants/:id', mw.requireAdmin, (c) => c.json(service.revoke(c.get('user'), c.req.param('id'))))
+    .post('/chats', json(z.object({ shareId: z.uuid() })), (c) =>
+      c.json(service.createChat(c.get('user'), c.req.valid('json').shareId)))
+    .get('/chats/:id', (c) => c.json(service.getChat(c.get('user'), c.req.param('id'))))
+    .post('/chats/:id/messages', json(z.object({ id: z.uuid(), text: z.string().trim().min(1).max(16_000) })), (c) => {
+      const { id, text } = c.req.valid('json')
+      return c.json(service.post(c.get('user'), c.req.param('id'), id, text))
+    })
+}

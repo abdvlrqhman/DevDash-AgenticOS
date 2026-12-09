@@ -127,6 +127,8 @@ const serviceView = createRoute({ getParentRoute: () => app, path: '/services/$n
 const claude = createRoute({ getParentRoute: () => app, path: '/sessions', component: ClaudeLayout })
 const claudeIndex = createRoute({ getParentRoute: () => claude, path: '/', component: ClaudeIndex })
 const claudeSetup = createRoute({ getParentRoute: () => claude, path: '/setup', component: lazy(() => import('./features/claude/SetupPage'), 'SetupPage') })
+const sharedModels = createRoute({ getParentRoute: () => claude, path: '/shared-models', component: lazy(() => import('./features/shared-models/SharedModelsPage'), 'SharedModelsPage') })
+const sharedModelChat = createRoute({ getParentRoute: () => claude, path: '/shared-models/$id', component: lazy(() => import('./features/shared-models/SharedModelChatPage'), 'SharedModelChatPage') })
 const claudeSession = createRoute({
   getParentRoute: () => claude,
   path: '/$id',
@@ -142,7 +144,7 @@ const legacyClaude = createRoute({
 })
 
 const router = createRouter({
-  routeTree: root.addChildren([login, invite, storageCallback, app.addChildren([home, claude.addChildren([claudeIndex, claudeSetup, claudeSession]), legacyClaude, terminal, files, vaultRoute, network, pc, storage, browserRoute, serverRoute, services, service, serviceView, projects, project, projectSkill, skills, mcps, mcpCreateAny, mcpCreate, mcpDetail, skillReview, providerSkill, skill, teamRole, teamThreads, teamThread, approvals, approvalsProject, buildRun, tasks, task, tools, tool, notes, note, members, account, more, autopilot, autopilotActivity, subagents, t3Usage])]),
+  routeTree: root.addChildren([login, invite, storageCallback, app.addChildren([home, claude.addChildren([claudeIndex, claudeSetup, sharedModels, sharedModelChat, claudeSession]), legacyClaude, terminal, files, vaultRoute, network, pc, storage, browserRoute, serverRoute, services, service, serviceView, projects, project, projectSkill, skills, mcps, mcpCreateAny, mcpCreate, mcpDetail, skillReview, providerSkill, skill, teamRole, teamThreads, teamThread, approvals, approvalsProject, buildRun, tasks, task, tools, tool, notes, note, members, account, more, autopilot, autopilotActivity, subagents, t3Usage])]),
   context: { queryClient },
   defaultPreload: 'intent',
 })

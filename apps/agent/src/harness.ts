@@ -1007,6 +1007,13 @@ export const t3UsageSummary = (opts?: { period?: 'day' | 'week' | 'month' | 'qua
 export const t3RefreshUsageRates = () => t3code.refreshUsageRates()
 export const t3SaveUsagePricing = (input: Parameters<typeof t3code.saveUsagePricing>[0]) => t3code.saveUsagePricing(input)
 export const t3ConsumeResetCredit = (input: Parameters<typeof t3code.consumeResetCredit>[0]) => t3code.consumeResetCredit(input)
+export const completeSharedModel = t3code.completeSharedModel
+export async function sharedModelChoices(value?: string) {
+  const rows = await t3code.modelChoices(undefined, 'shared')
+  if (!value || rows.some((row) => row.value === value)) return rows
+  const exact = (await t3code.modelChoices(t3code.selection(value).model, 'shared')).find((row) => row.value === value)
+  return exact ? [...rows, exact] : rows
+}
 /** Commands and models for a profile of an agent: its models from every provider the profile has connected. */
 export async function commandsAndModels(harness: string, profile: string, selected?: string, supervisor = false) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')

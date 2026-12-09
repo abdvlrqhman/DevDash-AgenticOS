@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { UserAvatar } from '@/components/app/user-avatar'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Archive, ChevronRight, Folder, Plus, Search, Settings2, Sparkles, FolderGit2 } from 'lucide-react'
+import { Archive, ChevronRight, Folder, Plus, Search, Settings2, Share2, Sparkles, FolderGit2 } from 'lucide-react'
 import { StatusLight } from '@/components/app/brand'
 import { agentName } from './harness'
 import { ResizeHandle, useStoredWidth } from '@/components/app/resize-handle'
@@ -88,6 +88,10 @@ function SessionsPane({ active }: { active?: string }) {
         </InputGroup>
       </div>
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        <Link to="/sessions/shared-models" className={cn(
+          'mb-2 flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium hover:bg-surface',
+          active === 'shared-models' && 'bg-surface-2',
+        )}><Share2 className="size-4 text-muted-foreground" />Shared models</Link>
         {list.isPending && [0, 1, 2, 3].map((i) => <Skeleton key={i} className="mx-1 mb-2 h-12" />)}
         {list.isSuccess && !groups.length && <p className="px-2 py-6 text-center text-sm text-muted-foreground">{q ? 'No session matches.' : 'No sessions yet.'}</p>}
         <div className="flex flex-col gap-2">

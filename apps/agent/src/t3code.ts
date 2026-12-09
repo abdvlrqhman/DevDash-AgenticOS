@@ -13,12 +13,14 @@ import {
   disposeSupervisorWorkers,
   isAntigravityCliBinary,
   supervisorModels,
+  supervisorText,
   validateAntigravitySettingsFile,
   type SupervisorModel,
   type SupervisorProvider,
   type SupervisorTarget,
 } from './t3-supervisor.ts'
 import { T3Client, configPath, readConfig, type T3CallOptions } from './t3-client.ts'
+import { sharedCodexProvider, sharedCodexText } from './shared-codex.ts'
 import { closeUsageClient, consumeResetCredit, getUsageLimits, getUsageSummary, nudgeUsageRefresh, readT3ThreadUsage, refreshUsageRates, revokeUsageSession, saveUsagePricing, setUsageEmitter } from './t3-usage.ts'
 export { consumeResetCredit, getUsageLimits, getUsageSummary, nudgeUsageRefresh, readT3ThreadUsage, refreshUsageRates, saveUsagePricing, setUsageEmitter }
 
@@ -345,7 +347,7 @@ export function pooledAntigravityBinary() {
 /** Reuse only member-owned provider instances whose driver can guarantee hard tool-free execution:
  * - OpenCode: stateless /api/experimental/generate/text with deny-all policies & per-run auth
  * - Antigravity: ephemeral ACP server with clientCapabilities fs/terminal=false, mcpServers=[], enabledTools=[], isolated HOME/GEMINI_HOME
- * Drivers like Codex keep built-in exec/collaboration tools enabled even with read-only sandboxes and stay chat-only. */
+ * Shared Codex text chats use a separate environment-free runner. */
 function supervisorProviders(providers: Capabilities['providers']): Map<string, SupervisorProvider> {
   const result = new Map<string, SupervisorProvider>()
   const { baseDir } = readConfig()
@@ -576,7 +578,41 @@ export async function supervisorTarget(value: string, effort?: string): Promise<
     ...(effort ? { variant: effort } : {}),
   }
 }
-export async function modelChoices(search?: string, supervisor = false) {
+function sharedCodex(instanceId: string) {
+  const { baseDir } = readConfig()
+  if (!baseDir) return
+  const file = join(baseDir, 'userdata', 'settings.json')
+  assertMemberOwnedRegularFile(file, assertRegularMemberUid(process.getuid?.()))
+  const settings = JSON.parse(readFileSync(file, 'utf8')) as {
+    providerInstances?: Record<string, { driver?: string; enabled?: boolean; environment?: unknown[]; config?: Record<string, unknown> }>
+  }
+  const instance = settings.providerInstances?.[instanceId]
+  if (instance?.driver !== 'codex' || instance.enabled === false || instance.environment?.length) return
+  const config = instance.config ?? {}
+  if (config.enabled === false || Object.keys(config).some((key) => !['enabled', 'setupMode', 'binaryPath', 'homePath', 'customModels'].includes(key))) return
+  const bin = typeof config.binaryPath === 'string' ? config.binaryPath : '/opt/devdash/codex/current/bin/codex'
+  const home = typeof config.homePath === 'string' && config.homePath ? config.homePath : join(homedir(), '.codex')
+  if (isAbsolute(home)) return sharedCodexProvider(bin, home)
+}
+
+export async function completeSharedModel(value: string, effort: string | null, prompt: string) {
+  const { instanceId, model } = selection(value)
+  const { capabilities } = await inspect(15_000, undefined, true)
+  const provider = capabilities.providers.find((p) => p.providerInstanceId === instanceId)
+  if (provider?.driverKind === 'codex') {
+    const codex = sharedCodex(instanceId)
+    if (!codex) throw new Error('The shared Codex provider is unavailable.')
+    const choice = provider.models.find((m) => m.id === model) ??
+      (await inspect(15_000, model, true)).capabilities.providers.find((p) => p.providerInstanceId === instanceId)?.models.find((m) => m.id === model)
+    if (!choice || (effort && !effortOption(choice)?.levels.includes(effort))) {
+      throw new Error('The shared Codex model or thinking level is unavailable.')
+    }
+    return sharedCodexText(codex, model, effort, prompt)
+  }
+  return supervisorText(await supervisorTarget(value, effort ?? undefined), prompt)
+}
+
+export async function modelChoices(search?: string, supervisor: boolean | 'shared' = false) {
   const { capabilities } = await inspect(15_000, search, true)
   const providers = supervisorProviders(capabilities.providers)
   const unique = new Map<string, SupervisorProvider>()
@@ -590,15 +626,18 @@ export async function modelChoices(search?: string, supervisor = false) {
   const rows = capabilities.providers.flatMap((p) => {
     const provider = providers.get(p.providerInstanceId)
     const native = provider ? catalogs.get(provider.key) : undefined
+    const codex = supervisor === 'shared' && p.driverKind === 'codex' && sharedCodex(p.providerInstanceId)
     const models = new Map(p.models.map((m) => [m.id, m]))
     if (supervisor) for (const n of native ?? []) {
       if (!models.has(n.id)) models.set(n.id, { id: n.id, label: n.displayName })
     }
-    return [...models.values()].map((m) => {
+    return [...models.values()].flatMap((m) => {
       const value = modelId(p.providerInstanceId, m.id)
       const match = native?.find((n) => n.id === m.id)
-      return { value, displayName: m.label || m.id, description: value, group: p.providerInstanceId,
-        ...(supervisor && { supportsSupervisor: !!match }), supportedEffortLevels: match?.variants ?? effortOption(m)?.levels ?? [] }
+      if (supervisor === 'shared' && !codex && !match) return []
+      const providerName = p.displayName || (codex ? 'Codex' : provider?.kind === 'antigravity' ? 'Antigravity' : 'OpenCode')
+      return [{ value, displayName: m.label || m.id, description: value, group: supervisor === 'shared' ? providerName : p.providerInstanceId,
+        ...(supervisor === true && { supportsSupervisor: !!match }), supportedEffortLevels: match?.variants ?? effortOption(m)?.levels ?? [] }]
     })
   })
   // T3 does not identify the model chosen for Default. The supervisor always requires an explicit model.

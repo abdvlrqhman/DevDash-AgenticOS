@@ -64,9 +64,9 @@ export function ModelChoices({ models, harness, value, onChange, hideDefault = f
  * new-session dialog and the defaults for new sessions both use it. `value` '' is Default. `onChange` follows every
  * keystroke; `onCommit`, for forms that save as you go, gets the choice once it's made (a pick, or leaving the ID).
  */
-export function ModelField({ id, harness, models, value, onChange, onCommit, custom, onCustom, note }: {
+export function ModelField({ id, harness, models, value, onChange, onCommit, custom, onCustom, note, hideDefault }: {
   id: string; harness: Harness; models: ModelInfo[]; value: string; onChange: (v: string) => void; onCommit?: (v: string) => void
-  custom: boolean; onCustom: (custom: boolean) => void; note: string
+  custom: boolean; onCustom: (custom: boolean) => void; note: string; hideDefault?: boolean
 }) {
   const picked = custom ? undefined : isDefaultModel(value) ? groupModels(models).def : models.find((m) => m.value === value)
   // A Claude alias ('opus') follows the family's newest model; a full ID or another agent's model stays put.
@@ -77,11 +77,11 @@ export function ModelField({ id, harness, models, value, onChange, onCommit, cus
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button id={id} type="button" variant="outline" className="h-10 w-full justify-between font-normal">
-            <span className="truncate">{custom ? 'Another model' : modelLabel(models, value, HARNESS[harness].label)}</span><ChevronDown className="text-muted-foreground" />
+            <span className="truncate">{custom ? 'Another model' : hideDefault && !value ? 'Choose a model' : modelLabel(models, value, HARNESS[harness].label)}</span><ChevronDown className="text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] w-(--radix-dropdown-menu-trigger-width) max-w-none overflow-y-auto">
-          <ModelChoices models={models} harness={harness} value={custom ? null : value || null} onChange={(v) => { onCustom(false); onChange(v ?? ''); onCommit?.(v ?? '') }} />
+          <ModelChoices models={models} harness={harness} hideDefault={hideDefault} value={custom ? null : value || null} onChange={(v) => { onCustom(false); onChange(v ?? ''); onCommit?.(v ?? '') }} />
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => { onCustom(true); onChange('') }}>Another model (enter its ID)</DropdownMenuItem>
         </DropdownMenuContent>
@@ -92,9 +92,9 @@ export function ModelField({ id, harness, models, value, onChange, onCommit, cus
           onKeyDown={onCommit && ((e) => { if (e.key === 'Enter') { e.preventDefault(); commit() } })}
           spellCheck={false} autoCapitalize="none" autoFocus />
       )}
-      <FieldDescription>
+      {(!hideDefault || custom) && <FieldDescription>
         {custom ? HARNESS[harness].modelHint : isDefaultModel(value) ? HARNESS[harness].defaultModel : picked?.description ? `${picked.description}${follows ? '. Always its newest version.' : ''}` : note}
-      </FieldDescription>
+      </FieldDescription>}
     </>
   )
 }

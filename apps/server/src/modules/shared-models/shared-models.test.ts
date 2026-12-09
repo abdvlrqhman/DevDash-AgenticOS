@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { test, type TestContext } from 'node:test'
+import { openDb } from '../../core/db.ts'
+import { AppError } from '../../core/http.ts'
+import type { User } from '../auth/repo.ts'
+import { authMiddleware } from '../auth/routes.ts'
+import type { AuthService } from '../auth/service.ts'
+import { sharedModelsService } from './service.ts'
+import { sharedModelsRoutes } from './routes.ts'
+
+const model = 'codex/custom-reasoner'
+
+function fixture(t: TestContext) {
+  const db = openDb(':memory:')
+  t.after(() => db.close())
+  const users: User[] = ['admin', 'member', 'admin'].map((role, index) => {
+    const user = { id: index + 10, username: `user${index}`, email: `user${index}@test.invalid`, name: `User ${index}`, role } as User
+    db.prepare("insert into users(id, username, email, name, role, password_hash, totp_secret) values (?, ?, ?, ?, ?, 'test', 'test')")
+      .run(user.id, user.username, user.email, user.name, user.role)
+    return user
+  })
+  const [admin, member, other] = users as [User, User, User]
+  const calls: { username: string; input: Record<string, unknown>; reply: ReturnType<typeof Promise.withResolvers<{ text: string }>> }[] = []
+  const service = sharedModelsService(db, {
+    async request<T>(username: string, message: object) {
+      const input = message as Record<string, unknown>
+      if (input.op === 'sharedModels.catalog') {
+        return { models: [{ value: model, displayName: 'Custom Reasoner', group: 'Codex', supportedEffortLevels: ['low', 'high'] }] } as T
+      }
+      const reply = Promise.withResolvers<{ text: string }>()
+      calls.push({ username, input, reply })
+      return await reply.promise as T
+    },
+  })
+  const mw = authMiddleware({ sessionUser: (token?: string) => {
+    const user = users.find((entry) => entry.username === token)
+    return user ? { user } : null
+  } } as AuthService)
+  const app = sharedModelsRoutes(service, mw)
+  app.onError((error, c) => c.text(error.message, error instanceof AppError ? error.status : 500))
+  const request = (path: string, user?: User, method = 'GET', body?: object) => app.request(path, {
+    method, headers: { 'content-type': 'application/json', cookie: user ? `__Host-devdash=${user.username}` : '' },
+    ...(body && { body: JSON.stringify(body) }),
+  })
+  return { admin, member, other, calls, service, request, db }
+}
+
+test('admins can share an exact model and effort with one member, who owns their conversations', async (t) => {
+  const { admin, member, other, request, service, calls } = fixture(t)
+  const selection = { recipientId: member.id, model, effort: 'low', name: 'Team Reasoner' }
+  assert.equal((await request('/')).status, 401)
+  assert.equal((await request('/catalog', member)).status, 403)
+  assert.equal((await request('/grants', member, 'POST', selection)).status, 403)
+  assert.equal((await request('/grants', admin, 'POST', { ...selection, model: 'codex/unknown' })).status, 400)
+  assert.equal((await request('/grants', admin, 'POST', { ...selection, effort: 'max' })).status, 400)
+  assert.equal((await request('/grants', admin, 'POST', { ...selection, recipientId: admin.id })).status, 400)
+  const created = await request('/grants', admin, 'POST', selection)
+  assert.equal(created.status, 200)
+  const { share } = await created.json() as { share: ReturnType<typeof service.list>['received'][number] }
+  assert.deepEqual(share, { id: share.id, name: selection.name, model, effort: 'low', provider: 'Codex', adminName: admin.name, available: true })
+  assert.equal((await request('/grants', admin, 'POST', selection)).status, 409)
+  assert.equal((await request(`/grants/${share.id}`, other, 'DELETE')).status, 404)
+  assert.deepEqual(service.list(member).received, [share])
+  assert.deepEqual(service.list(other).received, [])
+  assert.equal((await request('/chats', other, 'POST', { shareId: share.id })).status, 404)
+  const { id } = service.createChat(member, share.id)
+  assert.equal((await request(`/chats/${id}`, admin)).status, 404)
+
+  const message = { id: randomUUID(), text: 'Are you there?', model: 'codex/unshared', effort: 'high' }
+  const url = `/chats/${id}/messages`
+  assert.equal((await request(url, other, 'POST', message)).status, 404)
+  assert.equal((await request(url, member, 'POST', message)).status, 200)
+  assert.equal((await request(url, member, 'POST', message)).status, 200)
+  assert.equal((await request(url, member, 'POST', { ...message, id: randomUUID() })).status, 409)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.username, admin.username)
+  assert.deepEqual(calls[0]!.input, { op: 'sharedModels.complete', model, effort: 'low', prompt: message.text })
+  calls[0]!.reply.resolve({ text: 'Yes, I am.' })
+  await new Promise(setImmediate)
+  const saved = await (await request(`/chats/${id}`, member)).json() as ReturnType<typeof service.getChat>
+  assert.deepEqual(saved.turns, [{ id: message.id, prompt: message.text, reply: 'Yes, I am.', status: 'completed' }])
+
+  service.post(member, id, randomUUID(), 'What did I ask?')
+  assert.match(String(calls[1]!.input.prompt), /Are you there\?.*Yes, I am\..*What did I ask\?/)
+  assert.equal((await request(`/grants/${share.id}`, admin, 'DELETE')).status, 200)
+  calls[1]!.reply.resolve({ text: 'An answer that arrived after revocation' })
+  await new Promise(setImmediate)
+  assert.deepEqual(service.list(member).received, [])
+  assert.equal(service.getChat(member, id).chat.share.available, false)
+  assert.equal(service.getChat(member, id).turns.at(-1)?.reply, null)
+  assert.equal((await request(url, member, 'POST', { ...message, id: randomUUID() })).status, 404)
+})
+
+test('disablement invalidates grants and restart clears interrupted replies', async (t) => {
+  const { db, admin, member, service, calls } = fixture(t)
+  const share = await service.share(admin, { model, effort: null, recipientId: member.id })
+  const { id } = service.createChat(member, share.id)
+  service.post(member, id, randomUUID(), 'A reply interrupted by deployment')
+  const restarted = sharedModelsService(db, { request: async () => { throw new Error('unexpected provider call') } })
+  assert.equal(restarted.getChat(member, id).turns[0]?.status, 'failed')
+  db.prepare('update users set disabled_at = unixepoch() where id = ?').run(admin.id)
+  assert.equal(restarted.getChat(member, id).chat.share.available, false)
+  assert.deepEqual(restarted.list(member).received, [])
+  assert.throws(() => restarted.createChat(member, share.id), /unavailable/)
+  calls[0]!.reply.resolve({ text: 'A stale reply' })
+  await new Promise(setImmediate)
+  assert.equal(restarted.getChat(member, id).turns[0]?.reply, null)
+})

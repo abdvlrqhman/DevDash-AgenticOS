@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { UserAvatar } from '@/components/app/user-avatar'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Archive, ArrowLeft, ChevronRight, Gauge, Plus, Settings2 } from 'lucide-react'
+import { Archive, ArrowLeft, ChevronRight, Gauge, Plus, Settings2, Share2 } from 'lucide-react'
 import { FollowGlyph } from '../assistant/Following'
 import { StatusLight } from '@/components/app/brand'
 import { Orb } from '@/components/app/orb'
@@ -28,6 +28,7 @@ import { ModelField, ThinkingLevelField } from './ModelChoices'
 import { effortLevels, type ModelInfo } from './models'
 import { byFolder, commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, useOfferedModels, type PermissionMode, type Session } from './data'
 import { HARNESS, HARNESSES, harnessOf, type Harness } from './harness'
+import { sharedModelsQuery } from '../shared-models/data'
 
 export function SessionsPage() {
   const me = useQuery(meQuery).data!
@@ -50,6 +51,7 @@ export function SessionsPage() {
       <PageHeader title={archived ? 'Archived sessions' : 'Sessions'}
         actions={<>
           <Button variant="ghost" size="icon" asChild aria-label="T3 Code usage" title="T3 Code usage (limits, tokens & price)"><Link to="/usage"><Gauge /></Link></Button>
+          <Button variant="ghost" size="icon" asChild aria-label="Shared models"><Link to="/sessions/shared-models"><Share2 /></Link></Button>
           <Button variant="ghost" size="icon" asChild aria-label="Agent setup"><Link to="/sessions/setup"><Settings2 /></Link></Button>
           <Button size="sm" onClick={() => setCreating(true)}><Plus />New</Button>
         </>} />
@@ -171,6 +173,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   const navigate = useNavigate()
   const qc = useQueryClient()
   const setup = useQuery(profilesQuery)
+  const { data: shared } = useQuery({ ...sharedModelsQuery, enabled: open && !initialProject && !initialCwd && !initialPrompt })
   const d = setup.data?.defaults
   useEffect(() => {
     if (!setup.data) return
@@ -248,6 +251,11 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
 
   return (
     <ResponsiveDialog open={open} onOpenChange={(v) => !v && onClose()} title="New session" description="The agent works in this folder using your Linux account’s permissions and keeps going when you close the app.">
+      {!initialProject && !initialCwd && !initialPrompt && !!shared?.received.length && (
+        <Button variant="outline" className="mb-4 w-full justify-start" asChild>
+          <Link to="/sessions/shared-models" onClick={onClose}><Share2 />Use a shared model</Link>
+        </Button>
+      )}
       <form onSubmit={submit}>
         <FieldGroup className="gap-5">
           {/* Only when started from something to hand over (a task); otherwise you write to the agent in the session. */}
