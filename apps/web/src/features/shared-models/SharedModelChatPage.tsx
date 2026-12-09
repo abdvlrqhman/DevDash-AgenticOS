@@ -6,11 +6,11 @@ import { PageBody, PageHeader } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { unwrap } from '@/lib/api'
+import { ApiError, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
 import { Prose } from '../claude/Prose'
 import { modelsApi, sharedModelsQuery } from './data'
-import { SharedFromAdmin, thinkingLabel } from './SharedModelsPage'
+import { SharedFromAdmin, thinkingLabel } from './ModelSummary'
 
 export function SharedModelChatPage() {
   const { id } = useParams({ from: '/app/sessions/shared-models/$id' })
@@ -27,8 +27,9 @@ function SharedModelChat({ id }: { id: string }) {
     queryFn: () => unwrap(modelsApi.chats[':id'].$get({ param: { id } })),
     refetchInterval: (q) => q.state.data?.turns.at(-1)?.status === 'working' ? 1000 : 10_000,
   })
-  const chat = thread.data?.chat
-  const turns = thread.data?.turns
+  const inaccessible = thread.error instanceof ApiError && thread.error.status === 404
+  const chat = inaccessible ? undefined : thread.data?.chat
+  const turns = inaccessible ? undefined : thread.data?.turns
   const latest = turns?.at(-1)
   const send = useMutation({
     mutationFn: (message: { id: string; text: string }) => unwrap(modelsApi.chats[':id'].messages.$post({ param: { id }, json: message })),
@@ -52,7 +53,8 @@ function SharedModelChat({ id }: { id: string }) {
 
   return (
     <>
-      <PageHeader title={chat?.title ?? 'Shared model chat'} back="/sessions/shared-models" description={chat?.share.name} />
+      <PageHeader title={chat?.title ?? 'Shared model chat'} back={chat?.project ? `/projects/${chat.project.slug}` : '/sessions/shared-models'}
+        description={chat?.project ? `${chat.project.name} · ${chat.share.name}` : chat?.share.name} />
       <PageBody className="min-h-[calc(100%-3.5rem)] max-w-3xl gap-5">
         <ErrorAlert error={thread.error} />
         {thread.isPending && <Spinner className="mx-auto mt-8" />}
@@ -89,7 +91,9 @@ function SharedModelChat({ id }: { id: string }) {
                   </Button>
                 </div>
               </form>
-            ) : <p className="mt-auto rounded-2xl bg-surface p-4 text-sm text-muted-foreground">Model access was revoked. You can still read this chat.</p>}
+            ) : <p className="mt-auto rounded-2xl bg-surface p-4 text-sm text-muted-foreground">
+              {chat.project ? 'This project model is unavailable. You can still read this chat.' : 'Model access was revoked. You can still read this chat.'}
+            </p>}
           </>
         )}
       </PageBody>

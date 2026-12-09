@@ -28,7 +28,8 @@ import { ModelField, ThinkingLevelField } from './ModelChoices'
 import { effortLevels, type ModelInfo } from './models'
 import { byFolder, commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, useOfferedModels, type PermissionMode, type Session } from './data'
 import { HARNESS, HARNESSES, harnessOf, type Harness } from './harness'
-import { sharedModelsQuery } from '../shared-models/data'
+import { modelsApi, projectModelsQuery, sharedModelsQuery } from '../shared-models/data'
+import { ProjectModelSummary } from '../shared-models/ModelSummary'
 
 export function SessionsPage() {
   const me = useQuery(meQuery).data!
@@ -172,18 +173,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
 }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const setup = useQuery(profilesQuery)
   const { data: shared } = useQuery({ ...sharedModelsQuery, enabled: open && !initialProject && !initialCwd && !initialPrompt })
-  const d = setup.data?.defaults
-  useEffect(() => {
-    if (!setup.data) return
-    if (d) void qc.prefetchQuery(commandsQuery(d.profile, harnessOf(d)))
-    const t3 = (setup.data.agents as { harness: string; installed: boolean; profiles: { name: string; providers: string[] }[] }[] | undefined)
-      ?.find((a) => a.harness === 't3code')
-    if (t3?.installed && t3.profiles.some((p) => p.providers.length)) {
-      void qc.prefetchQuery(commandsQuery('default', 't3code'))
-    }
-  }, [setup.data, d, qc])
   const [prompt, setPrompt] = useState(initialPrompt)
   const [cwd, setCwd] = useState(initialCwd ?? sessionFolder)
   const [customModel, setCustomModel] = useState(false)
@@ -196,10 +186,26 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   const projects = useQuery({ ...projectsQuery, enabled: open }).data?.projects ?? []
   const [project, setProject] = useState(initialProject ?? '')
   const [worktree, setWorktree] = useState(true)
+  const [useOwnModel, setUseOwnModel] = useState(false)
+  const projectModels = useQuery({ ...projectModelsQuery(project), enabled: open && !!project })
+  const sharedOption = projectModels.data?.received[0]
+  const projectModel = useOwnModel ? undefined : sharedOption
+  const waitingForProject = !!project && projectModels.isLoading
+  const setup = useQuery({ ...profilesQuery, enabled: !project || (open && !projectModel && !waitingForProject) })
+  const waitingForSetup = !projectModel && setup.isLoading
+  const d = setup.data?.defaults
   // Untouched, it follows the project's default for new sessions (the server applies the same one).
   const [sharingPick, setSharing] = useState<SessionSharing | null>(null)
   const chosenSharing = sharingPick ?? projects.find((p) => p.slug === project)?.sessionSharing ?? 'private'
   const sharing = !HARNESS[harness].guests && chosenSharing === 'shared_can_send' ? 'shared' : chosenSharing
+  useEffect(() => {
+    if (!open || projectModel || !setup.data) return
+    if (d) void qc.prefetchQuery(commandsQuery(d.profile, harnessOf(d)))
+    const t3 = setup.data.agents.find((a) => a.harness === 't3code')
+    if (t3?.installed && t3.profiles.some((p) => p.providers.length)) {
+      void qc.prefetchQuery(commandsQuery('default', 't3code'))
+    }
+  }, [open, projectModel, setup.data, d, qc])
   useEffect(() => {
     if (!open || !d) return
     setHarness(harnessOf(d))
@@ -210,7 +216,14 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
     setPerm(d.permission_mode as PermissionMode)
     setOpenIn(HARNESS[harnessOf(d)].cli ? d.open_in : 'chat')
   }, [d, open])
-  useEffect(() => { if (open) { setPrompt(initialPrompt); setCwd(initialCwd ?? sessionFolder()); setProject(initialProject ?? ''); setSharing(null) } }, [open, initialPrompt, initialCwd, initialProject])
+  useEffect(() => {
+    if (!open) return
+    setPrompt(initialPrompt)
+    setCwd(initialCwd ?? sessionFolder())
+    setProject(initialProject ?? '')
+    setSharing(null)
+    setUseOwnModel(false)
+  }, [open, initialPrompt, initialCwd, initialProject])
 
   const agent = HARNESS[harness]
   const other = (setup.data?.agents as { harness: string; installed: boolean; profiles: { name: string; providers: string[] }[]; error?: string }[] | undefined)?.find((a) => a.harness === harness)
@@ -224,34 +237,50 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
     else if (harness === 't3code' && !other.profiles.some((p) => p.providers.length)) missing = 'Connect a model provider in T3 Code, then refresh the connection in Agent setup.'
   }
   // The models this agent offers (Claude Code's with their versions; OpenCode's from every provider you connected).
-  const offered = useOfferedModels(profile, harness, model, open && !missing && (!profiles.length || !!chosen))
+  const offered = useOfferedModels(profile, harness, model, open && !projectModel && !waitingForProject && !missing && (!profiles.length || !!chosen))
   const models: ModelInfo[] = offered?.length ? offered : harness === 'claude' ? FALLBACK_MODELS : [{ value: '', displayName: 'Default' }]
   const modes = PERMISSION_MODES.slice(0, 4).filter((p) => agent.modes.includes(p.value))
   const supportedMode = agent.modes.includes(perm)
   const create = useMutation({
-    mutationFn: () => unwrap(api.api.claude.sessions.$post({
-      json: {
-        prompt, images: [], cwd, harness, profile: chosen ? profile : 'default', model: model && model !== 'default' ? model.trim() : null, effort, permissionMode: perm, mode: agent.cli ? openIn : 'chat',
-        project: project || undefined, worktree: project ? worktree : undefined,
-        ...((sharingPick || !agent.guests) && { shared: sharing !== 'private', sharedCanSend: sharing === 'shared_can_send' }),
-        cols: Math.max(40, Math.min(220, Math.floor(innerWidth / 8.2))), rows: Math.max(15, Math.min(80, Math.floor(innerHeight / 19))),
-      },
-    })),
-    onSuccess: ({ session }) => {
-      void qc.invalidateQueries({ queryKey: ['claude', 'sessions'] })
+    mutationFn: async () => {
+      if (projectModel) {
+        const { id } = await unwrap(modelsApi.chats.$post({ json: { shareId: projectModel.id, project, firstMessage: prompt.trim() || undefined } }))
+        return { id, shared: true }
+      }
+      const { session } = await unwrap(api.api.claude.sessions.$post({
+        json: {
+          prompt, images: [], cwd, harness, profile: chosen ? profile : 'default', model: model && model !== 'default' ? model.trim() : null, effort, permissionMode: perm, mode: agent.cli ? openIn : 'chat',
+          project: project || undefined, worktree: project ? worktree : undefined,
+          ...((sharingPick || !agent.guests) && { shared: sharing !== 'private', sharedCanSend: sharing === 'shared_can_send' }),
+          cols: Math.max(40, Math.min(220, Math.floor(innerWidth / 8.2))), rows: Math.max(15, Math.min(80, Math.floor(innerHeight / 19))),
+        },
+      }))
+      return { id: session.id, shared: false }
+    },
+    onSuccess: ({ id, shared }) => {
       onClose()
-      navigate({ to: '/sessions/$id', params: { id: session.id } })
+      if (shared) {
+        void qc.invalidateQueries(projectModelsQuery(project))
+        void navigate({ to: '/sessions/shared-models/$id', params: { id } })
+      } else {
+        void qc.invalidateQueries({ queryKey: ['claude', 'sessions'] })
+        void navigate({ to: '/sessions/$id', params: { id } })
+      }
     },
   })
-  const canStart = !create.isPending && !missing && supportedMode && (!customModel || !!model.trim())
+  const canStart = !create.isPending && !waitingForProject && !waitingForSetup && (projectModel
+    ? prompt.trim().length <= 16_000
+    : !missing && supportedMode && (!customModel || !!model.trim()))
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (canStart) create.mutate()
   }
 
   return (
-    <ResponsiveDialog open={open} onOpenChange={(v) => !v && onClose()} title="New session" description="The agent works in this folder using your Linux account’s permissions and keeps going when you close the app.">
-      {!initialProject && !initialCwd && !initialPrompt && !!shared?.received.length && (
+    <ResponsiveDialog open={open} onOpenChange={(v) => !v && onClose()} title="New session"
+      description={projectModel ? 'Start a private text session with the model shared for this project.'
+        : 'The agent works in this folder using your Linux account’s permissions and keeps going when you close the app.'}>
+      {!project && !initialProject && !initialCwd && !initialPrompt && !!shared?.received.length && (
         <Button variant="outline" className="mb-4 w-full justify-start" asChild>
           <Link to="/sessions/shared-models" onClick={onClose}><Share2 />Use a shared model</Link>
         </Button>
@@ -259,73 +288,83 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
       <form onSubmit={submit}>
         <FieldGroup className="gap-5">
           {/* Only when started from something to hand over (a task); otherwise you write to the agent in the session. */}
-          {openIn === 'chat' && initialPrompt && (
+          {initialPrompt && (projectModel || openIn === 'chat') && (
             <Field>
               <FieldLabel htmlFor="ns-prompt">First message</FieldLabel>
-              <Textarea id="ns-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={4} className="min-h-24 text-base md:text-sm" />
+              <Textarea id="ns-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)}
+                maxLength={projectModel ? 16_000 : undefined} rows={4} className="min-h-24 text-base md:text-sm" />
             </Field>
           )}
           {projects.length > 0 && (
             <Field>
               <FieldLabel htmlFor="ns-project">Project</FieldLabel>
-              <NativeSelect id="ns-project" value={project} onChange={(e) => { setProject(e.target.value); setSharing(null) }}>
+              <NativeSelect id="ns-project" value={project} disabled={create.isPending}
+                onChange={(e) => { setProject(e.target.value); setSharing(null); setUseOwnModel(false) }}>
                 <option value="">None, its own folder</option>
                 {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
               </NativeSelect>
             </Field>
           )}
-          {project ? (
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="ns-wt">Work on a separate branch</FieldLabel>
-                <FieldDescription>A worktree of its own, so several sessions can work in this project at once without colliding.</FieldDescription>
-              </FieldContent>
-              <Switch id="ns-wt" checked={worktree} onCheckedChange={setWorktree} />
-            </Field>
-          ) : (
-            <Field>
-              <FieldLabel htmlFor="ns-cwd">Folder</FieldLabel>
-              <Input id="ns-cwd" className="h-10 font-mono" value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} autoCapitalize="none" />
-              <FieldDescription>A new folder of its own in your projects folder (~/projects). Rename it, or pick an existing folder to work there.</FieldDescription>
-            </Field>
-          )}
-          <Choice id="ns-agent" label="Agent" value={harness} onChange={(v) => { const next = HARNESS[v as Harness]; setHarness(v as Harness); setProfile('default'); setModel(''); setEffort(null); setCustomModel(false); if (!next.cli) setOpenIn('chat'); if (!next.modes.includes(perm)) setPerm('bypassPermissions') }}
-            options={HARNESSES.map((h) => ({ value: h, label: HARNESS[h].label }))} description={agent.hint} />
-          {!agent.toolPolicies && <Alert><AlertDescription>This connection runs with your Linux account’s full access. To include T3 chats in Autopilot, enable them in Autopilot settings.</AlertDescription></Alert>}
-          {missing && (
-            <Alert variant="destructive">
-              <AlertDescription>{harness === 't3code' ? <>{missing} <Link to="/sessions/setup" className="underline" onClick={onClose}>Check the connection</Link>.</> : <>{agent.label} isn't installed on this server yet. An admin can install it from the <Link to="/server" className="underline" onClick={onClose}>Server page</Link>.</>}</AlertDescription>
-            </Alert>
-          )}
-          {harness === 'opencode' && !missing && offered?.length === 0 && (
-            <Alert>
-              <AlertDescription>OpenCode has no model provider connected yet. <Link to="/sessions/setup" className="underline" onClick={onClose}>Connect one</Link> first.</AlertDescription>
-            </Alert>
-          )}
-          {profiles.length > 1 && (
-            <Choice id="ns-profile" label={`${agent.label} profile`} value={profile} onChange={setProfile} options={profiles.map((p) => ({ value: p.name, label: p.name }))} />
-          )}
-          {chosen && !chosen.loggedIn && (
-            <Alert variant="destructive">
-              <AlertDescription>This profile isn't signed in to Claude. <Link to="/sessions/setup" className="underline" onClick={onClose}>Sign in first</Link>.</AlertDescription>
-            </Alert>
-          )}
-          <Field>
-            <FieldLabel htmlFor="ns-model">Model</FieldLabel>
-            <ModelField id="ns-model" harness={harness} models={models} value={model} onChange={(v) => { if (model !== v) setEffort(null); setModel(v) }} custom={customModel} onCustom={setCustomModel}
-              note="Change it any time in the session." />
-          </Field>
-          {harness === 't3code' && <ThinkingLevelField id="ns-effort" levels={effortLevels(models, model)} value={effort} onChange={setEffort} />}
-          <Choice id="ns-perm" label="Permissions" value={perm} onChange={(v) => setPerm(v as PermissionMode)}
-            options={modes.map((p) => ({ value: p.value, label: p.label }))}
-            description={PERMISSION_MODES.find((p) => p.value === perm)?.hint} />
-          {!supportedMode && <Alert><AlertDescription>Your saved permission mode is unavailable for this agent. Choose a permission mode before starting.</AlertDescription></Alert>}
-          <Choice id="ns-sharing" label="Sharing" value={sharing} onChange={(v) => setSharing(v as SessionSharing)}
-            options={[{ value: 'private', label: 'Private' }, { value: 'shared', label: 'Shared' }, ...(!agent.guests ? [] : [{ value: 'shared_can_send', label: 'Anyone can send' }])]}
-            description={!agent.guests ? 'Shared sessions let everyone watch. To allow messages, choose named people and give them Full access in the session’s Share dialog.' : `${sharing === 'private' ? 'Only you see it.' : sharing === 'shared' ? 'Everyone can watch; you choose who else can send.' : 'Everyone can watch and send messages.'}${project && !sharingPick ? ' The project\'s default.' : ''} Change it any time in the session.`} />
-          {agent.cli && <Choice id="ns-open" label="Open in" value={openIn} onChange={(v) => setOpenIn(v as 'chat' | 'cli')}
-            options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]}
-            description={openIn === 'cli' ? `${agent.cli}. You can switch to Chat any time.` : `A chat view of ${agent.label}. You can switch to the CLI any time.`} />}
+          {sharedOption && <Choice id="ns-model-source" label="Model access" value={useOwnModel ? 'my-models' : 'project-model'}
+            onChange={(v) => setUseOwnModel(v === 'my-models')}
+            options={[{ value: 'project-model', label: 'Project model' }, { value: 'my-models', label: 'My models' }]} />}
+          {waitingForProject || waitingForSetup ? <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Spinner />{waitingForProject ? 'Checking project model access…' : 'Loading agent settings…'}
+          </p>
+            : projectModel ? <ProjectModelSummary model={projectModel} /> : <>
+              {project ? (
+                <Field orientation="horizontal">
+                  <FieldContent>
+                    <FieldLabel htmlFor="ns-wt">Work on a separate branch</FieldLabel>
+                    <FieldDescription>A worktree of its own, so several sessions can work in this project at once without colliding.</FieldDescription>
+                  </FieldContent>
+                  <Switch id="ns-wt" checked={worktree} onCheckedChange={setWorktree} />
+                </Field>
+              ) : (
+                <Field>
+                  <FieldLabel htmlFor="ns-cwd">Folder</FieldLabel>
+                  <Input id="ns-cwd" className="h-10 font-mono" value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} autoCapitalize="none" />
+                  <FieldDescription>A new folder of its own in your projects folder (~/projects). Rename it, or pick an existing folder to work there.</FieldDescription>
+                </Field>
+              )}
+              <Choice id="ns-agent" label="Agent" value={harness} onChange={(v) => { const next = HARNESS[v as Harness]; setHarness(v as Harness); setProfile('default'); setModel(''); setEffort(null); setCustomModel(false); if (!next.cli) setOpenIn('chat'); if (!next.modes.includes(perm)) setPerm('bypassPermissions') }}
+                options={HARNESSES.map((h) => ({ value: h, label: HARNESS[h].label }))} description={agent.hint} />
+              {!agent.toolPolicies && <Alert><AlertDescription>This connection runs with your Linux account’s full access. To include T3 chats in Autopilot, enable them in Autopilot settings.</AlertDescription></Alert>}
+              {missing && (
+                <Alert variant="destructive">
+                  <AlertDescription>{harness === 't3code' ? <>{missing} <Link to="/sessions/setup" className="underline" onClick={onClose}>Check the connection</Link>.</> : <>{agent.label} isn't installed on this server yet. An admin can install it from the <Link to="/server" className="underline" onClick={onClose}>Server page</Link>.</>}</AlertDescription>
+                </Alert>
+              )}
+              {harness === 'opencode' && !missing && offered?.length === 0 && (
+                <Alert>
+                  <AlertDescription>OpenCode has no model provider connected yet. <Link to="/sessions/setup" className="underline" onClick={onClose}>Connect one</Link> first.</AlertDescription>
+                </Alert>
+              )}
+              {profiles.length > 1 && (
+                <Choice id="ns-profile" label={`${agent.label} profile`} value={profile} onChange={setProfile} options={profiles.map((p) => ({ value: p.name, label: p.name }))} />
+              )}
+              {chosen && !chosen.loggedIn && (
+                <Alert variant="destructive">
+                  <AlertDescription>This profile isn't signed in to Claude. <Link to="/sessions/setup" className="underline" onClick={onClose}>Sign in first</Link>.</AlertDescription>
+                </Alert>
+              )}
+              <Field>
+                <FieldLabel htmlFor="ns-model">Model</FieldLabel>
+                <ModelField id="ns-model" harness={harness} models={models} value={model} onChange={(v) => { if (model !== v) setEffort(null); setModel(v) }} custom={customModel} onCustom={setCustomModel}
+                  note="Change it any time in the session." />
+              </Field>
+              {harness === 't3code' && <ThinkingLevelField id="ns-effort" levels={effortLevels(models, model)} value={effort} onChange={setEffort} />}
+              <Choice id="ns-perm" label="Permissions" value={perm} onChange={(v) => setPerm(v as PermissionMode)}
+                options={modes.map((p) => ({ value: p.value, label: p.label }))}
+                description={PERMISSION_MODES.find((p) => p.value === perm)?.hint} />
+              {!supportedMode && <Alert><AlertDescription>Your saved permission mode is unavailable for this agent. Choose a permission mode before starting.</AlertDescription></Alert>}
+              <Choice id="ns-sharing" label="Sharing" value={sharing} onChange={(v) => setSharing(v as SessionSharing)}
+                options={[{ value: 'private', label: 'Private' }, { value: 'shared', label: 'Shared' }, ...(!agent.guests ? [] : [{ value: 'shared_can_send', label: 'Anyone can send' }])]}
+                description={!agent.guests ? 'Shared sessions let everyone watch. To allow messages, choose named people and give them Full access in the session’s Share dialog.' : `${sharing === 'private' ? 'Only you see it.' : sharing === 'shared' ? 'Everyone can watch; you choose who else can send.' : 'Everyone can watch and send messages.'}${project && !sharingPick ? ' The project\'s default.' : ''} Change it any time in the session.`} />
+              {agent.cli && <Choice id="ns-open" label="Open in" value={openIn} onChange={(v) => setOpenIn(v as 'chat' | 'cli')}
+                options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]}
+                description={openIn === 'cli' ? `${agent.cli}. You can switch to Chat any time.` : `A chat view of ${agent.label}. You can switch to the CLI any time.`} />}
+          </>}
           <ErrorAlert error={create.error} />
           <Button type="submit" size="lg" className="h-10" disabled={!canStart}>
             {create.isPending && <Spinner />}Start session

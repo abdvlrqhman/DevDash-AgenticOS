@@ -661,7 +661,7 @@ export const invalidateInfo = () => {
 }
 async function probeInfo() {
   try {
-    const { version, capabilities } = await inspect(1500)
+    const { version, capabilities } = await inspect(15_000)
     return { harness: 't3code', installed: true, version, profiles: [{ name: 'default', providers: capabilities.providers.filter((p) => p.models.length).map((p) => p.displayName ?? p.providerInstanceId) }] }
   } catch {
     return { harness: 't3code', installed: false, version: null, profiles: [], error: 'Cannot connect to your member-owned T3 Code instance. Check its service and connection configuration.' }

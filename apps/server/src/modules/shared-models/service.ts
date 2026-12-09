@@ -4,15 +4,18 @@ import { AppError, rateLimit } from '../../core/http.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import { promptTitle } from '../claude/service.ts'
+import { worksInSql } from '../projects/access.ts'
 
 type CatalogModel = { value: string; displayName: string; group: string; supportedEffortLevels: string[] }
 type ShareRow = {
   id: string; admin_id: number; admin_username: string; admin_name: string; recipient_id: number; recipient_name: string
   model: string; name: string; provider: string; effort: string | null; available: 0 | 1
+  project_id: number | null; project_only: 0 | 1; project_slug: string | null; project_name: string | null
 }
+type ProjectRow = { id: number; slug: string; name: string; archived: 0 | 1 }
 type ChatRow = { chat_id: string; title: string | null; updated_at: number }
 type Turn = { id: string; prompt: string; reply: string | null; status: 'working' | 'completed' | 'failed' }
-type Selection = { model: string; name?: string; effort: string | null; recipientId: number }
+type Selection = { model: string; name?: string; effort: string | null; recipientId: number; project?: string }
 
 const shareDto = (s: ShareRow) => ({
   id: s.id, name: s.name, model: s.model, provider: s.provider, effort: s.effort, available: Boolean(s.available),
@@ -20,6 +23,7 @@ const shareDto = (s: ShareRow) => ({
 })
 const chatDto = (s: ShareRow & ChatRow) => ({
   id: s.chat_id, title: s.title ?? 'New chat', updatedAt: s.updated_at, share: shareDto(s),
+  project: s.project_slug ? { slug: s.project_slug, name: s.project_name! } : null,
 })
 
 const shareMissing = () => new AppError(404, 'share_not_found', 'This shared model is unavailable.')
@@ -38,23 +42,31 @@ function transcript(prompt: string, turns: Pick<Turn, 'prompt' | 'reply'>[]) {
 }
 
 export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request'>) {
-  const available = "s.revoked_at is null and a.disabled_at is null and a.role = 'admin' and r.disabled_at is null"
-  const fields = `s.*, a.username as admin_username, a.name as admin_name, r.name as recipient_name, (${available}) as available`
-  const users = 'join users a on a.id = s.admin_id join users r on r.id = s.recipient_id'
-  const shares = `select ${fields} from shared_models s ${users}`
-  const chats = `select ${fields}, c.id as chat_id, c.title, c.updated_at from shared_model_chats c join shared_models s on s.id = c.share_id ${users}`
+  const available = `s.revoked_at is null and a.disabled_at is null and a.role = 'admin' and r.disabled_at is null
+    and (s.project_only = 0 or (p.id is not null and p.deleted_at is null and p.archived = 0
+      and ${worksInSql('p', 'a.id')} and ${worksInSql('p', 'r.id')}))`
+  const fields = `s.*, a.username as admin_username, a.name as admin_name, r.name as recipient_name,
+    p.slug as project_slug, p.name as project_name, (${available}) as available`
+  const joins = 'join users a on a.id = s.admin_id join users r on r.id = s.recipient_id left join projects p on p.id = s.project_id'
+  const shares = `select ${fields} from shared_models s ${joins}`
+  const chats = `select ${fields}, c.id as chat_id, c.title, c.updated_at from shared_model_chats c join shared_models s on s.id = c.share_id ${joins}`
+  const scope = '((?2 is null and s.project_only = 0) or s.project_id = ?2)'
   const q = {
-    received: db.prepare(`${shares} where s.recipient_id = ? and ${available} order by s.created_at desc, s.name`),
-    sent: db.prepare(`${shares} where s.admin_id = ? and ${available} order by s.created_at desc, r.name`),
-    owned: db.prepare(`${chats} where s.recipient_id = ? order by c.updated_at desc, c.rowid desc`),
+    received: db.prepare(`${shares} where s.recipient_id = ?1 and ${scope} and ${available} order by s.created_at desc, s.name`),
+    sent: db.prepare(`${shares} where s.admin_id = ?1 and ${scope} and s.revoked_at is null and r.disabled_at is null order by s.created_at desc, r.name`),
+    owned: db.prepare(`${chats} where s.recipient_id = ?1 and ${scope} order by c.updated_at desc, c.rowid desc`),
     chat: db.prepare(`${chats} where c.id = ? and s.recipient_id = ?`),
     share: db.prepare(`${shares} where s.id = ? and s.recipient_id = ? and ${available}`),
     recipient: db.prepare('select 1 from users where id = ? and disabled_at is null'),
+    project: db.prepare(`select p.id, p.slug, p.name, p.archived from projects p where p.slug = ?1 and p.deleted_at is null and ${worksInSql('p', '?2')}`),
+    projectRecipients: db.prepare(`select u.id, u.username, u.name from users u join projects p on p.id = ? and p.deleted_at is null and p.archived = 0
+      where u.disabled_at is null and u.id <> ? and ${worksInSql('p', 'u.id')} order by u.name`),
     admin: db.prepare("select 1 from users where id = ? and role = 'admin' and disabled_at is null"),
-    insert: db.prepare(`insert into shared_models(id, admin_id, recipient_id, model, name, provider, effort)
-      values (?, ?, ?, ?, ?, ?, ?) on conflict do nothing`),
+    insert: db.prepare(`insert into shared_models(id, admin_id, recipient_id, model, name, provider, effort, project_id, project_only)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing`),
     revoke: db.prepare('update shared_models set revoked_at = unixepoch() where id = ? and admin_id = ? and revoked_at is null'),
     createChat: db.prepare('insert into shared_model_chats(id, share_id) values (?, ?)'),
+    discardChat: db.prepare('delete from shared_model_chats where id = ?'),
     touch: db.prepare('update shared_model_chats set title = coalesce(title, ?), updated_at = unixepoch() where id = ?'),
     turns: db.prepare('select id, prompt, reply, status from shared_model_turns where chat_id = ? order by rowid'),
     context: db.prepare(`select prompt, reply from shared_model_turns where chat_id = ? and status = 'completed' order by rowid desc limit 16`),
@@ -69,6 +81,16 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
   const requireAdmin = (user: User) => {
     if (user.role !== 'admin' || !q.admin.get(user.id)) throw new AppError(403, 'forbidden', 'Admins only.')
   }
+  const requireProject = (user: User, slug: string) => {
+    const project = q.project.get(slug, user.id) as ProjectRow | undefined
+    if (!project) throw new AppError(404, 'not_found', 'There is no such project.')
+    return project
+  }
+  const requireRecipient = (recipient: number, admin: User, project: ProjectRow | null) => {
+    if (recipient === admin.id || !q.recipient.get(recipient)) throw new AppError(400, 'bad_recipient', 'Choose an active team member.')
+    if (project?.archived) throw new AppError(409, 'project_archived', 'Restore the project before sharing a model.')
+    if (project && !q.project.get(project.slug, recipient)) throw new AppError(400, 'bad_recipient', 'Choose a member who has access to this project.')
+  }
   const catalog = async (user: User, model?: string) => {
     requireAdmin(user)
     const { models } = await agents.request<{ models: CatalogModel[] }>(user.username, { op: 'sharedModels.catalog', ...(model && { model }) }, 90_000)
@@ -78,7 +100,9 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
   }
   const findChat = (user: User, id: string) => {
     const chat = q.chat.get(id, user.id) as (ShareRow & ChatRow) | undefined
-    if (!chat) throw new AppError(404, 'chat_not_found', 'There is no shared-model chat with that ID.')
+    if (!chat || (chat.project_only && (!chat.project_slug || !q.project.get(chat.project_slug, user.id)))) {
+      throw new AppError(404, 'chat_not_found', 'There is no shared-model chat with that ID.')
+    }
     return chat
   }
   const run = async (chat: ShareRow & ChatRow, id: string, prompt: string) => {
@@ -95,32 +119,60 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     q.finishTurn.run(reply ? 'completed' : 'failed', reply, id)
   }
 
+  const list = (user: User, projectId: number | null) => ({
+    received: (q.received.all(user.id, projectId) as ShareRow[]).map(shareDto),
+    sent: user.role === 'admin' ? (q.sent.all(user.id, projectId) as ShareRow[])
+      .map((s) => ({ ...shareDto(s), recipientName: s.recipient_name, recipientId: s.recipient_id })) : [],
+    chats: (q.owned.all(user.id, projectId) as (ShareRow & ChatRow)[]).map(chatDto),
+  })
+  const post = (user: User, chatId: string, id: string, text: string) => {
+    const chat = findChat(user, chatId)
+    if (!chat.available) throw shareMissing()
+    const existing = q.existingTurn.get(id) as { prompt: string; chat_id: string } | undefined
+    if (existing?.chat_id === chatId && existing.prompt === text) return { ok: true }
+    if (existing) throw new AppError(409, 'request_exists', 'That request ID is already in use.')
+    if (q.working.get(user.id)) throw new AppError(409, 'chat_busy', 'Wait for your shared model to finish replying.')
+    rateLimit(`shared-models:${user.id}`, 15, 60_000)
+    const prompt = transcript(text, q.context.all(chatId) as Turn[])
+    transaction(db, () => {
+      q.addTurn.run(id, chatId, text)
+      q.touch.run(promptTitle(text), chatId)
+    })
+    void run(chat, id, prompt).catch((err) => console.error('Saving shared model reply:', err))
+    return { ok: true }
+  }
+
   return {
     catalog,
-    list(user: User) {
-      return {
-        received: (q.received.all(user.id) as ShareRow[]).map(shareDto),
-        sent: user.role === 'admin' ? (q.sent.all(user.id) as ShareRow[])
-          .map((s) => ({ ...shareDto(s), recipientName: s.recipient_name })) : [],
-        chats: (q.owned.all(user.id) as (ShareRow & ChatRow)[]).map(chatDto),
-      }
+    list: (user: User) => list(user, null),
+    listProject(user: User, slug: string) {
+      const project = requireProject(user, slug)
+      const shares = list(user, project.id)
+      const alreadyShared = new Set(shares.sent.map((s) => s.recipientId))
+      const recipients = user.role === 'admin'
+        ? (q.projectRecipients.all(project.id, user.id) as Pick<User, 'id' | 'username' | 'name'>[]).filter((u) => !alreadyShared.has(u.id))
+        : []
+      return { ...shares, recipients, archived: Boolean(project.archived) }
     },
     async share(admin: User, selection: Selection) {
       requireAdmin(admin)
-      if (selection.recipientId === admin.id || !q.recipient.get(selection.recipientId)) {
-        throw new AppError(400, 'bad_recipient', 'Choose an active team member.')
-      }
+      const project = selection.project ? requireProject(admin, selection.project) : null
+      requireRecipient(selection.recipientId, admin, project)
       const offered = (await catalog(admin, selection.model)).find((model) => model.value === selection.model)
       if (!offered) throw new AppError(400, 'bad_model', 'Choose a shareable model from your connected T3 Code providers.')
       if (selection.effort && !offered.supportedEffortLevels.includes(selection.effort)) {
         throw new AppError(400, 'bad_effort', 'Choose a thinking level offered by this model.')
       }
       requireAdmin(admin)
-      if (!q.recipient.get(selection.recipientId)) throw new AppError(400, 'bad_recipient', 'Choose an active team member.')
+      const current = project ? requireProject(admin, project.slug) : null
+      if (current?.id !== project?.id) throw new AppError(404, 'not_found', 'There is no such project.')
+      requireRecipient(selection.recipientId, admin, current)
       const id = randomUUID()
       const { changes } = q.insert.run(id, admin.id, selection.recipientId, offered.value,
-        selection.name || offered.displayName, offered.group, selection.effort)
-      if (!changes) throw new AppError(409, 'already_shared', 'This model and thinking level are already shared with this member.')
+        selection.name || offered.displayName, offered.group, selection.effort, project?.id ?? null, project ? 1 : 0)
+      if (!changes) throw new AppError(409, 'already_shared', project
+        ? 'This member already has a shared model for this project.'
+        : 'This model and thinking level are already shared with this member.')
       return shareDto(q.share.get(id, selection.recipientId) as ShareRow)
     },
     revoke(admin: User, id: string) {
@@ -128,32 +180,25 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
       if (!q.revoke.run(id, admin.id).changes) throw shareMissing()
       return { ok: true }
     },
-    createChat(user: User, shareId: string) {
-      if (!q.share.get(shareId, user.id)) throw shareMissing()
+    createChat(user: User, shareId: string, slug?: string, firstMessage?: string) {
+      const project = slug ? requireProject(user, slug) : null
+      const grant = q.share.get(shareId, user.id) as ShareRow | undefined
+      if (!grant || grant.project_id !== (project?.id ?? null)) throw shareMissing()
       const id = randomUUID()
       q.createChat.run(id, shareId)
+      try {
+        if (firstMessage) post(user, id, randomUUID(), firstMessage)
+      } catch (err) {
+        q.discardChat.run(id)
+        throw err
+      }
       return { id }
     },
     getChat(user: User, id: string) {
       const chat = findChat(user, id)
       return { chat: chatDto(chat), turns: q.turns.all(id) as Turn[] }
     },
-    post(user: User, chatId: string, id: string, text: string) {
-      const chat = findChat(user, chatId)
-      if (!chat.available) throw shareMissing()
-      const existing = q.existingTurn.get(id) as { prompt: string; chat_id: string } | undefined
-      if (existing?.chat_id === chatId && existing.prompt === text) return { ok: true }
-      if (existing) throw new AppError(409, 'request_exists', 'That request ID is already in use.')
-      if (q.working.get(user.id)) throw new AppError(409, 'chat_busy', 'Wait for your shared model to finish replying.')
-      rateLimit(`shared-models:${user.id}`, 15, 60_000)
-      const prompt = transcript(text, q.context.all(chatId) as Turn[])
-      transaction(db, () => {
-        q.addTurn.run(id, chatId, text)
-        q.touch.run(promptTitle(text), chatId)
-      })
-      void run(chat, id, prompt).catch((err) => console.error('Saving shared model reply:', err))
-      return { ok: true }
-    },
+    post,
   }
 }
 

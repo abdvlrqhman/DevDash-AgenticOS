@@ -6,7 +6,6 @@ import { confirmAction } from '@/components/app/confirm'
 import { NativeSelect } from '@/components/app/native-select'
 import { PageBody, PageHeader, Section } from '@/components/app/page'
 import { ResponsiveDialog } from '@/components/app/responsive-dialog'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -16,15 +15,9 @@ import { api, meQuery, unwrap } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { ErrorAlert } from '../auth/LoginPage'
 import { ModelField, ThinkingLevelField } from '../claude/ModelChoices'
-import { effortLabel } from '../claude/models'
 import { profilesQuery, relativeTime } from '../claude/data'
-import { modelsApi, sharedModelsQuery, type SharedModel } from './data'
-
-export const thinkingLabel = (effort: string | null) => effort ? effortLabel(effort) : 'Default'
-
-export function SharedFromAdmin({ name }: { name: string }) {
-  return <Badge variant="secondary" title={name} className="gap-1.5"><Share2 className="size-3" />Shared from the Admin</Badge>
-}
+import { modelsApi, sharedModelsQuery, type ProjectModels, type SentModel, type SharedChat } from './data'
+import { SharedFromAdmin, thinkingLabel } from './ModelSummary'
 
 export function SharedModelsPage() {
   const me = useQuery(meQuery).data!
@@ -40,28 +33,13 @@ export function SharedModelsPage() {
     },
     onError: () => void qc.invalidateQueries(sharedModelsQuery),
   })
-  const revoke = useMutation({
-    mutationFn: (id: string) => unwrap(modelsApi.grants[':id'].$delete({ param: { id } })),
-    onSuccess: () => {
-      void qc.invalidateQueries(sharedModelsQuery)
-      toast.success('Model access revoked')
-    },
-  })
-  const revokeShare = async (share: SharedModel & { recipientName: string }) => {
-    if (await confirmAction({
-      title: 'Revoke model access?',
-      description: `${share.recipientName} can still read their past chats with ${share.name}. New messages will be disabled.`,
-      action: 'Revoke access', destructive: true,
-    })) revoke.mutate(share.id)
-  }
-
   return (
     <>
       <PageHeader title="Shared models" back="/sessions" actions={me.role === 'admin' && (
         <Button size="sm" onClick={() => setSharing(true)}><Plus />Share a model</Button>
       )} />
       <PageBody className="gap-8">
-        <ErrorAlert error={error || start.error || revoke.error} />
+        <ErrorAlert error={error || start.error} />
         {isPending && <Skeleton className="h-36 max-w-md rounded-2xl" />}
         {!!data?.received.length && (
           <Section title="Available to you">
@@ -89,39 +67,12 @@ export function SharedModelsPage() {
           <Section title="Shared by you">
             {!data.sent.length ? (
               <p className="rounded-2xl bg-surface p-4 text-sm text-muted-foreground">Share a model from T3 Code so a teammate can start a private text chat.</p>
-            ) : (
-              <ul className="divide-y rounded-2xl bg-surface px-4">
-                {data.sent.map((model) => (
-                  <li key={model.id} className="flex items-center gap-3 py-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{model.name} <span className="font-normal text-muted-foreground">· {model.recipientName}</span></p>
-                      <p className="mt-0.5 truncate text-xs text-muted-foreground">{model.provider} · {thinkingLabel(model.effort)} thinking · {model.model}</p>
-                    </div>
-                    <Button size="icon-sm" variant="ghost" title="Revoke access" aria-label={`Revoke ${model.name} for ${model.recipientName}`}
-                      disabled={revoke.isPending} onClick={() => void revokeShare(model)}><X /></Button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            ) : <ModelGrants grants={data.sent} />}
           </Section>
         )}
         {!!data?.chats.length && (
           <Section title="Your private chats">
-            <ul className="divide-y rounded-2xl bg-surface p-1">
-              {data.chats.map((chat) => (
-                <li key={chat.id}>
-                  <Link to="/sessions/shared-models/$id" params={{ id: chat.id }} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm hover:bg-surface-2">
-                    <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{chat.title}</span>
-                      <span className="block truncate text-xs text-muted-foreground">{chat.share.name}{!chat.share.available && ' · Access revoked'}</span>
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">{relativeTime(chat.updatedAt)}</span>
-                    <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            <SharedChats chats={data.chats} />
           </Section>
         )}
         {me.role !== 'admin' && data && !data.received.length && (
@@ -133,7 +84,64 @@ export function SharedModelsPage() {
   )
 }
 
-function ShareModelDialog({ adminId, close }: { adminId: number; close: () => void }) {
+export function ModelGrants({ grants }: { grants: SentModel[] }) {
+  const qc = useQueryClient()
+  const revoke = useMutation({
+    mutationFn: (id: string) => unwrap(modelsApi.grants[':id'].$delete({ param: { id } })),
+    onSuccess: () => {
+      void qc.invalidateQueries(sharedModelsQuery)
+      toast.success('Model access revoked')
+    },
+  })
+  const revokeShare = async (share: SentModel) => {
+    if (await confirmAction({
+      title: 'Revoke model access?',
+      description: `${share.recipientName} can still read their past chats with ${share.name}. New messages will be disabled.`,
+      action: 'Revoke access', destructive: true,
+    })) revoke.mutate(share.id)
+  }
+  return (
+    <>
+      <ul className="divide-y rounded-2xl bg-surface px-4">
+        {grants.map((model) => (
+          <li key={model.id} className="flex items-center gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium">{model.name} <span className="font-normal text-muted-foreground">· {model.recipientName}</span></p>
+              <p className="mt-0.5 truncate text-xs text-muted-foreground">{model.provider} · {thinkingLabel(model.effort)} thinking · {model.model}{!model.available && ' · Paused'}</p>
+            </div>
+            <Button size="icon-sm" variant="ghost" title="Revoke access" aria-label={`Revoke ${model.name} for ${model.recipientName}`}
+              disabled={revoke.isPending} onClick={() => void revokeShare(model)}><X /></Button>
+          </li>
+        ))}
+      </ul>
+      <ErrorAlert error={revoke.error} />
+    </>
+  )
+}
+
+export function SharedChats({ chats }: { chats: SharedChat[] }) {
+  return (
+    <ul className="divide-y rounded-2xl bg-surface p-1">
+      {chats.map((chat) => (
+        <li key={chat.id}>
+          <Link to="/sessions/shared-models/$id" params={{ id: chat.id }} className="flex items-center gap-3 rounded-xl px-3 py-3 text-sm hover:bg-surface-2">
+            <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{chat.title}</span>
+              <span className="block truncate text-xs text-muted-foreground">{chat.share.name}{!chat.share.available && ' · Model unavailable'}</span>
+            </span>
+            <span className="shrink-0 text-xs text-muted-foreground">{relativeTime(chat.updatedAt)}</span>
+            <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
+          </Link>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function ShareModelDialog({ adminId, close, project }: {
+  adminId: number; close: () => void; project?: { slug: string; name: string; recipients: ProjectModels['recipients'] }
+}) {
   const qc = useQueryClient()
   const [recipient, setRecipient] = useState('')
   const [name, setName] = useState('')
@@ -142,7 +150,7 @@ function ShareModelDialog({ adminId, close }: { adminId: number; close: () => vo
   const [custom, setCustom] = useState(false)
   const [lookup, setLookup] = useState('')
   const id = model.trim()
-  const members = useQuery({ queryKey: ['members'], queryFn: () => unwrap(api.api.members.$get()) })
+  const members = useQuery({ queryKey: ['members'], queryFn: () => unwrap(api.api.members.$get()), enabled: !project })
   const catalog = useQuery({
     queryKey: ['shared-models', 'catalog', lookup],
     queryFn: () => unwrap(modelsApi.catalog.$get({ query: { model: lookup || undefined } })),
@@ -153,9 +161,11 @@ function ShareModelDialog({ adminId, close }: { adminId: number; close: () => vo
   const models = catalog.data?.models ?? []
   const selected = models.find((entry) => entry.value === id)
   const defaultModel = myDefault?.harness === 't3code' ? models.find((entry) => entry.value === myDefault.model) : undefined
-  const recipients = members.data?.users.filter((user) => user.id !== adminId) ?? []
+  const recipients = project?.recipients ?? members.data?.users.filter((user) => user.id !== adminId) ?? []
   const share = useMutation({
-    mutationFn: () => unwrap(modelsApi.grants.$post({ json: { recipientId: Number(recipient), model: id, effort, name: name.trim() } })),
+    mutationFn: () => unwrap(modelsApi.grants.$post({ json: {
+      recipientId: Number(recipient), model: id, effort, name: name.trim(), project: project?.slug,
+    } })),
     onSuccess: () => {
       void qc.invalidateQueries(sharedModelsQuery)
       toast.success('Model shared')
@@ -169,14 +179,15 @@ function ShareModelDialog({ adminId, close }: { adminId: number; close: () => vo
   }
 
   return (
-    <ResponsiveDialog open onOpenChange={(value) => !value && close()} title="Share a model"
-      description="Choose one of your T3 Code models and who can use it in a private text chat.">
+    <ResponsiveDialog open onOpenChange={(value) => !value && close()} title={project ? `Share a model in ${project.name}` : 'Share a model'}
+      description={project ? 'This member can use the model in private text sessions started in this project.'
+        : 'Choose one of your T3 Code models and who can use it in a private text chat.'}>
       <form onSubmit={submit}>
         <FieldGroup className="gap-4">
           <Field>
             <FieldLabel htmlFor="share-recipient">Share with</FieldLabel>
             <NativeSelect id="share-recipient" value={recipient} onChange={(e) => setRecipient(e.target.value)} required>
-              <option value="">{members.isPending ? 'Loading members…' : 'Choose a team member'}</option>
+              <option value="">{!project && members.isPending ? 'Loading members…' : project ? 'Choose a project member' : 'Choose a team member'}</option>
               {recipients.map((user) => <option key={user.id} value={user.id}>{user.name} (@{user.username})</option>)}
             </NativeSelect>
           </Field>

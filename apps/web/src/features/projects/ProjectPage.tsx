@@ -36,6 +36,9 @@ import { ProjectSkills } from '../skills/ProjectSkills'
 import { TeamTab } from '../team/TeamTab' // Team (optional)
 import { deliveriesQuery, ReadyToReview, useLiveDeliveries } from './ReadyToReview'
 import { canDeleteProject, DeleteProjectDialog } from './DeleteProject'
+import { ProjectModelAccess } from '../shared-models/ProjectModelAccess'
+import { SharedChats } from '../shared-models/SharedModelsPage'
+import { projectModelsQuery } from '../shared-models/data'
 
 /** Keyed by the URL, so moving to another one starts from a clean slate. */
 export function ProjectPage() {
@@ -126,7 +129,7 @@ function ProjectPageView() {
             {tasks.data && <Board tasks={tasks.data.tasks} project={slug} showProject={false} />}
           </TabsContent>
           <TabsContent value="notes"><ProjectNotes slug={slug} /></TabsContent>
-          <TabsContent value="sessions"><ProjectSessions slug={slug} sharing={p.sessionSharing} onNew={() => setSession(true)} /></TabsContent>
+          <TabsContent value="sessions"><ProjectSessions project={p} onNew={() => setSession(true)} /></TabsContent>
           <TabsContent value="skills"><ProjectSkills slug={slug} /></TabsContent>
           <TabsContent value="builds"><BuildsTab slug={slug} isGithub={isGithub} /></TabsContent>
           <TabsContent value="commits"><Commits slug={slug} /></TabsContent>
@@ -313,7 +316,11 @@ function HiddenLine({ hidden, archived }: { hidden: { count: number; people: str
 }
 
 /** Everything in the project you may open, the roles' sessions too: filter by whose, search when there are many. */
-function ProjectSessions({ slug, sharing, onNew }: { slug: string; sharing: SessionSharing; onNew: () => void }) {
+function ProjectSessions({ project, onNew }: { project: Project; onNew: () => void }) {
+  const { slug, sessionSharing: sharing } = project
+  const me = useQuery(meQuery).data
+  const canUseProject = !!me && (project.visibility === 'team' || project.creator.id === me.id || project.members.some((member) => member.id === me.id))
+  const models = useQuery({ ...projectModelsQuery(slug), enabled: canUseProject })
   useLiveProjectSessions(slug)
   const [archived, setArchived] = useState(false)
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['value']>('all')
@@ -325,6 +332,8 @@ function ProjectSessions({ slug, sharing, onNew }: { slug: string; sharing: Sess
     ? all.filter((s) => [s.title, s.owner.name, s.role?.name ?? '', branch(s) ?? ''].some((t) => t.toLowerCase().includes(needle)))
     : all
   const sessions = found.filter(FILTERS.find((f) => f.value === filter)!.test)
+  const sharedChats = archived ? [] : (models.data?.chats ?? []).filter((c) => !needle || c.title.toLowerCase().includes(needle) || c.share.name.toLowerCase().includes(needle))
+  const shownChats = filter === 'all' || filter === 'mine' ? sharedChats : []
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-2">
@@ -338,25 +347,27 @@ function ProjectSessions({ slug, sharing, onNew }: { slug: string; sharing: Sess
           <Button size="sm" variant="outline" onClick={onNew}><Plus />New session</Button>
         </div>
       </div>
+      {canUseProject && models.data && <ProjectModelAccess slug={slug} name={project.name} models={models.data} />}
       <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 no-scrollbar md:mx-0 md:flex-wrap md:px-0" role="group" aria-label="Whose sessions">
         {FILTERS.map((f) => (
           <button key={f.value} onClick={() => setFilter(f.value)} aria-pressed={filter === f.value}
             className={cn('flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm transition-[background-color,color,scale] duration-300 ease-spring active:scale-[0.96]',
               filter === f.value ? 'bg-primary text-primary-foreground' : 'bg-surface text-muted-foreground hover:bg-surface-2 hover:text-foreground')}>
-            {f.label}<span className="tabular-nums opacity-60">{found.filter(f.test).length}</span>
+            {f.label}<span className="tabular-nums opacity-60">{found.filter(f.test).length + (f.value === 'all' || f.value === 'mine' ? sharedChats.length : 0)}</span>
           </button>
         ))}
       </div>
-      {(all.length > 8 || needle) && (
+      {(all.length + (models.data?.chats.length ?? 0) > 8 || needle) && (
         <InputGroup>
           <InputGroupAddon><Search /></InputGroupAddon>
           <InputGroupInput aria-label="Search sessions" placeholder="Search titles, people, roles, branches" value={q} onChange={(e) => setQ(e.target.value)} />
         </InputGroup>
       )}
-      <ErrorAlert error={list.error} />
+      <ErrorAlert error={list.error || (canUseProject && models.error)} />
+      {!!shownChats.length && <Block title="Shared model sessions"><SharedChats chats={shownChats} /></Block>}
       {list.isPending ? <Skeleton className="h-48 rounded-2xl bg-surface" />
         : sessions.length ? <SessionList sessions={sessions} expand={!!needle} />
-        : (
+        : !shownChats.length && (
           <Calm>
             {needle ? 'No sessions match that search.' : filter !== 'all' ? 'None of these yet.' : archived ? 'No archived sessions in this project.'
               : <>No sessions in this project yet. <button className="text-foreground underline underline-offset-4" onClick={onNew}>Start one</button></>}

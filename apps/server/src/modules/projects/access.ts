@@ -4,10 +4,13 @@ import type { Db } from '../../core/db.ts'
 // creator, the members it's shared with, and whoever one of its sessions was shared with by name. Nobody else, admins
 // included, sees that it exists. One rule, asked everywhere. (Its folders open to its creator and members only.)
 
+/** SQL: whether a member has access to the project itself. */
+export const worksInSql = (p: string, who: string) =>
+  `(${p}.visibility = 'team' or ${p}.created_by = ${who} or exists (select 1 from project_members pm where pm.project_id = ${p}.id and pm.user_id = ${who}))`
+
 /** SQL: whether member `who` (an expression) may see project alias `p`. */
 export const seesSql = (p: string, who: string) =>
-  `(${p}.visibility = 'team' or ${p}.created_by = ${who} or exists (select 1 from project_members pm where pm.project_id = ${p}.id and pm.user_id = ${who})
-    or exists (select 1 from claude_session_viewers sv join claude_sessions ss on ss.id = sv.session_id where ss.project_id = ${p}.id and sv.user_id = ${who}))`
+  `(${worksInSql(p, who)} or exists (select 1 from claude_session_viewers sv join claude_sessions ss on ss.id = sv.session_id where ss.project_id = ${p}.id and sv.user_id = ${who}))`
 
 export function projectAccess(db: Db) {
   const q = {
