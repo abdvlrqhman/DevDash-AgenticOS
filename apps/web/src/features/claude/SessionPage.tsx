@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { Archive, ArchiveRestore, AudioLines, Bot, Check, ChevronDown, ChevronRight, Circle, Ellipsis, FileCode, Gauge, LoaderCircle, MessageSquare, Network, Pencil, Plus, Share2, SquareTerminal, Shield, ShieldOff, SlidersHorizontal, X, Zap } from 'lucide-react'
+import { Archive, ArchiveRestore, AudioLines, Bot, Check, ChevronDown, ChevronRight, Circle, Ellipsis, Gauge, LoaderCircle, MessageSquare, Network, Pencil, Plus, Share2, SquareTerminal, Shield, ShieldOff, SlidersHorizontal, X, Zap } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { StatusLight } from '@/components/app/brand'
 import { Orb } from '@/components/app/orb'
@@ -38,7 +38,7 @@ import { createLiveText, type LiveTextStore } from './live-text'
 import { useArchiveSession } from './ArchiveSession'
 import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
-import { SessionAside, SessionDetailsSection, SessionUsageSection } from './SessionAside'
+import { SessionAside, SessionChangedFileList, SessionChangesSection, SessionDetailsSection, SessionUsageSection } from './SessionAside'
 import { PlanUsage, sessionUsageQuery } from './Usage'
 import { agentCapabilities, agentName, HARNESS, harnessOf } from './harness'
 import { servicesQuery, stateOf } from '../services/data'
@@ -484,20 +484,7 @@ function CodingSessionAside({ s, blocks, isOwner, working }: { s: Session; block
           </ul>
         </section>
       )}
-      <section className="flex flex-col gap-2">
-        <h2 className="font-medium">Changed files</h2>
-        {files.length ? (
-          <ul className="flex flex-col gap-1">
-            {files.map((f) => (
-              <li key={f.path} className="flex items-center gap-2" title={f.path}>
-                <FileCode className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">{f.path.split('/').pop()}</span>
-                <span className="shrink-0 font-mono text-xs"><span className="text-live">+{f.added}</span> <span className="text-destructive">-{f.removed}</span></span>
-              </li>
-            ))}
-          </ul>
-        ) : <p className="text-muted-foreground">Nothing yet.</p>}
-      </section>
+      <SessionChangesSection><SessionChangedFileList files={files} /></SessionChangesSection>
       {isOwner && (
         <SessionUsageSection>
           <PlanUsage profile={s.profile} sessionId={s.id} limits={HARNESS[harnessOf(s)].planLimits} harness={harnessOf(s)} model={s.model} working={working} />

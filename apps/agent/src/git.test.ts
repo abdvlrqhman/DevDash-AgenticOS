@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -66,4 +66,46 @@ test('risks: uncommitted changes in the checkout and its worktrees, and commits 
   assert.deepEqual(r.worktrees, [{ path: wt, branch: 'dd/abc', changes: 1 }])
   assert.deepEqual(r.unpushed, [{ branch: 'dd/abc', commits: 1 }])
   await assert.rejects(ops.risks({ path: '/etc' }), /not a DevDash project folder/)
+})
+
+test('worktree review shows committed and uncommitted changes with literal paths', async (t) => {
+  const { ops } = await import('./git.ts')
+  const repo = join(root, 'projects', 'review')
+  const worktree = join(root, 'worktrees', 'review', 'session')
+  const inDir = (path: string, ...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', env })
+  execFileSync('git', ['init', '-q', '-b', 'main', repo], { env })
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(worktree, { recursive: true, force: true })
+  })
+  writeFileSync(join(repo, 'settings.js'), 'export const limit = 3\n')
+  writeFileSync(join(repo, 'old.txt'), 'old content\n')
+  writeFileSync(join(repo, 'todo.txt'), 'First task\n')
+  writeFileSync(join(repo, '.gitignore'), 'ignored.txt\n')
+  writeFileSync(join(repo, '.gitattributes'), '*.js filter=review\n')
+  inDir(repo, 'add', '.')
+  inDir(repo, 'commit', '-qm', 'Base')
+  inDir(repo, 'worktree', 'add', '-q', '-b', 'dd/session', worktree, 'main')
+  writeFileSync(join(worktree, 'settings.js'), 'export const limit = 4\n')
+  inDir(worktree, 'commit', '-qam', 'Adjust limit')
+  inDir(worktree, 'rm', '-q', 'old.txt')
+  inDir(repo, 'config', 'filter.review.required', 'true')
+  writeFileSync(join(worktree, 'todo.txt'), 'First task\nSecond task\n')
+  writeFileSync(join(worktree, 'ignored.txt'), 'ignored\n')
+  writeFileSync(join(worktree, 'notes [draft].md'), '# New notes\n')
+  const index = inDir(worktree, 'rev-parse', '--git-path', 'index').trim()
+  const before = readFileSync(index)
+  const review = { path: worktree, base: 'main' }
+  assert.deepEqual(await ops.reviewChanges(review), { files: [
+    { path: 'old.txt', added: 0, removed: 1 },
+    { path: 'settings.js', added: 1, removed: 1 },
+    { path: 'todo.txt', added: 1, removed: 0 },
+    { path: 'notes [draft].md', added: null, removed: null, untracked: true },
+  ], diff: null, truncated: false })
+  assert.match((await ops.reviewChanges({ ...review, file: 'settings.js' })).diff!, /-export const limit = 3\n\+export const limit = 4/)
+  assert.match((await ops.reviewChanges({ ...review, file: 'notes [draft].md' })).diff!, /\+# New notes/)
+  assert.equal((await ops.reviewChanges({ ...review, file: 'ignored.txt' })).diff, '')
+  assert.deepEqual(readFileSync(index), before)
+  assert.throws(() => ops.reviewChanges({ ...review, file: '../settings.js' }), /project-relative file/)
+  assert.throws(() => ops.reviewChanges({ ...review, path: '/etc' }), /not a DevDash project folder/)
 })

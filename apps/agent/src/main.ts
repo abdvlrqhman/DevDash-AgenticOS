@@ -264,6 +264,7 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'git.branchStat': (r) => git.branchStat(r),
   'git.risks': (r) => git.risks(r),
   'git.branchDiff': (r) => git.branchDiff(r),
+  'git.reviewChanges': (r) => git.reviewChanges(r),
   'git.mergeBranch': (r) => git.mergeBranch(r),
   'gh.pr': (r) => gh.ops.pr(r),
   'project.zipChunk': (r) => project.zipChunk(r),

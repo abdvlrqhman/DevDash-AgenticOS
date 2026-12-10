@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { dirname, join } from 'node:path'
+import type { ops as gitOps } from '../../../../agent/src/git.ts'
 import type { T3LimitsResponse } from '../../../../agent/src/t3-usage.ts'
 import { transaction, type Db } from '../../core/db.ts'
 import { AppError, rateLimit } from '../../core/http.ts'
@@ -14,7 +16,7 @@ type ShareRow = {
   model: string; name: string; provider: string; effort: string | null; available: 0 | 1
   project_id: number | null; project_only: 0 | 1; project_slug: string | null; project_name: string | null
 }
-type ProjectRow = { id: number; slug: string; name: string; archived: 0 | 1 }
+type ProjectRow = { id: number; slug: string; name: string; archived: 0 | 1; default_branch: string | null }
 type ChatRow = { chat_id: string; title: string | null; updated_at: number }
 type Turn = { id: string; prompt: string; reply: string | null; status: 'working' | 'completed' | 'failed' }
 type SessionUsage = {
@@ -26,6 +28,11 @@ type SessionUsage = {
 }
 type ModelSettings = { model: string; name?: string; effort: string | null }
 type Selection = ModelSettings & { recipientId: number; project?: string }
+type ReviewWorkspaces = {
+  projectPath: (slug: string) => string
+  canViewSession: (user: User, id: string) => boolean
+}
+type ReviewChanges = Awaited<ReturnType<typeof gitOps.reviewChanges>>
 
 const shareDto = (s: ShareRow) => ({
   id: s.id, name: s.name, model: s.model, provider: s.provider, effort: s.effort, available: Boolean(s.available),
@@ -56,7 +63,7 @@ function transcript(prompt: string, turns: Pick<Turn, 'prompt' | 'reply'>[]) {
     JSON.stringify([...history, { role: 'user', content: prompt }])
 }
 
-export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request'>) {
+export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request'>, review?: ReviewWorkspaces) {
   const available = `s.revoked_at is null and a.disabled_at is null and a.role = 'admin' and r.disabled_at is null
     and (s.project_only = 0 or (p.id is not null and p.deleted_at is null and p.archived = 0
       and ${worksInSql('p', 'a.id')} and ${worksInSql('p', 'r.id')}))`
@@ -78,7 +85,8 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     options: db.prepare(`${shares} where s.recipient_id = ? and ${available} order by p.name, s.name, s.rowid`),
     editable: db.prepare(`${shares} where s.id = ? and s.admin_id = ? and ${available}`),
     recipient: db.prepare('select 1 from users where id = ? and disabled_at is null'),
-    project: db.prepare(`select p.id, p.slug, p.name, p.archived from projects p where p.slug = ?1 and p.deleted_at is null and ${worksInSql('p', '?2')}`),
+    project: db.prepare(`select p.id, p.slug, p.name, p.archived, p.default_branch from projects p where p.slug = ?1 and p.deleted_at is null and ${worksInSql('p', '?2')}`),
+    worktree: db.prepare('select worktree from claude_sessions where id = ? and project_id = ? and archived = 0 and listed = 1'),
     projectRecipients: db.prepare(`select u.id, u.username, u.name from users u join projects p on p.id = ? and p.deleted_at is null and p.archived = 0
       where u.disabled_at is null and u.id <> ? and ${worksInSql('p', 'u.id')} order by u.name`),
     admin: db.prepare("select 1 from users where id = ? and role = 'admin' and disabled_at is null"),
@@ -151,6 +159,20 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
       throw new AppError(404, 'chat_not_found', 'There is no shared-model chat with that ID.')
     }
     return chat
+  }
+  const reviewWorkspace = (user: User, chatId: string, sessionId?: string) => {
+    const chat = findChat(user, chatId)
+    if (!review || !chat.available || !chat.project_slug) return null
+    const project = requireProject(user, chat.project_slug)
+    const checkout = review.projectPath(project.slug)
+    const base = project.default_branch
+    if (!sessionId) return { path: checkout, base }
+    const session = q.worktree.get(sessionId, project.id) as { worktree: string | null } | undefined
+    const worktreeParent = join(dirname(dirname(checkout)), 'worktrees', project.slug)
+    if (!session?.worktree || dirname(session.worktree) !== worktreeParent || !review.canViewSession(user, sessionId)) {
+      throw new AppError(404, 'not_found', 'This session worktree is unavailable.')
+    }
+    return { path: session.worktree, base }
   }
   const activeGrant = (user: User, shareId: string, projectId: number | null) => {
     const grant = q.share.get(shareId, user.id) as ShareRow | undefined
@@ -305,6 +327,15 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     getChat(user: User, id: string) {
       const chat = findChat(user, id)
       return { chat: chatDto(chat), turns: q.turns.all(id) as Turn[], usage: q.usage.get(id) as SessionUsage }
+    },
+    async changes(user: User, id: string, sessionId?: string, file?: string): Promise<ReviewChanges> {
+      const empty = { files: [], diff: null, truncated: false }
+      const workspace = reviewWorkspace(user, id, sessionId)
+      if (!workspace) return empty
+      const changes = await agents.request<ReviewChanges>(user.username, { op: 'git.reviewChanges', ...workspace, file }, 35_000).catch(() => {
+        throw new AppError(409, 'review_unavailable', 'Cannot read changes from this workspace right now.')
+      })
+      return reviewWorkspace(user, id, sessionId)?.path === workspace.path ? changes : empty
     },
     async limits(user: User, id: string): Promise<{ windows: SharedLimitWindow[] }> {
       const chat = findChat(user, id)

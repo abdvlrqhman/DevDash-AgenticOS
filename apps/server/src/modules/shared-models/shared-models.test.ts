@@ -26,6 +26,8 @@ function fixture(t: TestContext) {
   const [admin, member, other] = users as [User, User, User]
   const calls: { username: string; input: Record<string, unknown>; reply: ReturnType<typeof Promise.withResolvers<ModelReply>> }[] = []
   const limitCalls: { username: string; reply: ReturnType<typeof Promise.withResolvers<unknown>> }[] = []
+  const reviewCalls: { username: string; input: Record<string, unknown>; reply: ReturnType<typeof Promise.withResolvers<unknown>> }[] = []
+  const visibleWorktrees = new Set<string>()
   const service = sharedModelsService(db, {
     async request<T>(username: string, message: object) {
       const input = message as Record<string, unknown>
@@ -41,11 +43,16 @@ function fixture(t: TestContext) {
         limitCalls.push({ username, reply })
         return await reply.promise as T
       }
+      if (input.op === 'git.reviewChanges') {
+        const reply = Promise.withResolvers<unknown>()
+        reviewCalls.push({ username, input, reply })
+        return await reply.promise as T
+      }
       const reply = Promise.withResolvers<ModelReply>()
       calls.push({ username, input, reply })
       return await reply.promise as T
     },
-  })
+  }, { projectPath: (slug) => `/srv/devdash/projects/${slug}`, canViewSession: (user, id) => user.id === member.id && visibleWorktrees.has(id) })
   const mw = authMiddleware({ sessionUser: (token?: string) => {
     const user = users.find((entry) => entry.username === token)
     return user ? { user } : null
@@ -56,7 +63,7 @@ function fixture(t: TestContext) {
     method, headers: { 'content-type': 'application/json', cookie: user ? `__Host-devdash=${user.username}` : '' },
     ...(body && { body: JSON.stringify(body) }),
   })
-  return { admin, member, other, calls, limitCalls, service, request, db }
+  return { admin, member, other, calls, limitCalls, reviewCalls, visibleWorktrees, service, request, db }
 }
 
 test('admins can share an exact model and effort with one member, who owns their conversations', async (t) => {
@@ -208,6 +215,56 @@ test('shared-chat limit responses contain only the current provider’s permitte
   assert.deepEqual(await (await duringRevocation).json(), { windows: [] })
   assert.deepEqual(await (await request(path, member)).json(), { windows: [] })
   assert.equal(limitCalls.length, 2)
+})
+
+test('shared chat review reads only the member’s project and accessible worktrees', async (t) => {
+  const { db, admin, member, other, service, request, reviewCalls, visibleWorktrees } = fixture(t)
+  const project = db.prepare("insert into projects(id, slug, name, created_by, visibility, default_branch) values (?, ?, ?, ?, 'private', 'main')")
+  project.run(1, 'app', 'App', admin.id)
+  project.run(2, 'docs', 'Docs', admin.id)
+  db.prepare('insert into project_members values (1, ?), (2, ?)').run(member.id, member.id)
+  const session = db.prepare("insert into claude_sessions (id, owner_id, cwd, worktree, project_id, title) values (?, ?, ?, ?, ?, 'Review')")
+  const worktree = '/srv/devdash/worktrees/app/release'
+  session.run('release', admin.id, worktree, worktree, 1)
+  session.run('docs', admin.id, '/srv/devdash/worktrees/docs/one', '/srv/devdash/worktrees/docs/one', 2)
+  const share = await service.share(admin, { model, effort: null, recipientId: member.id, project: 'app' })
+  const { id } = service.createChat(member, share.id, 'app')
+  const url = `/chats/${id}/changes`
+  assert.equal((await request(url)).status, 401)
+  assert.equal((await request(url, other)).status, 404)
+  visibleWorktrees.add('docs')
+  assert.equal((await request(`${url}?sessionId=docs`, member)).status, 404)
+  assert.equal((await request(`${url}?sessionId=release`, member)).status, 404)
+  assert.equal(reviewCalls.length, 0)
+
+  const pending = request(url, member)
+  await new Promise(setImmediate)
+  const [checkout] = reviewCalls
+  assert.equal(checkout?.username, member.username)
+  assert.deepEqual(checkout?.input, { op: 'git.reviewChanges', path: '/srv/devdash/projects/app', base: 'main', file: undefined })
+  const changes = { files: [{ path: 'src/app.ts', added: 2, removed: 1 }], diff: null, truncated: false }
+  checkout?.reply.resolve(changes)
+  const result = await pending
+  assert.equal(result.headers.get('Cache-Control'), 'private, no-store')
+  assert.deepEqual(await result.json(), changes)
+
+  visibleWorktrees.add('release')
+  const diff = { files: [], diff: '+Updated content', truncated: false }
+  const diffUrl = `${url}?sessionId=release&file=src%2Fapp.ts`
+  const requestDiff = request(diffUrl, member)
+  await new Promise(setImmediate)
+  assert.deepEqual(reviewCalls[1]?.input, { op: 'git.reviewChanges', path: worktree, base: 'main', file: 'src/app.ts' })
+  reviewCalls[1]?.reply.resolve(diff)
+  assert.deepEqual(await (await requestDiff).json(), diff)
+
+  const pendingRevocation = request(diffUrl, member)
+  await new Promise(setImmediate)
+  visibleWorktrees.delete('release')
+  reviewCalls[2]?.reply.resolve(diff)
+  assert.equal((await pendingRevocation).status, 404)
+  db.prepare('delete from project_members where project_id = 1 and user_id = ?').run(member.id)
+  assert.equal((await request(url, member)).status, 404)
+  assert.equal(reviewCalls.length, 3)
 })
 
 test('a teammate can receive several model selections in one project and use each only there', async (t) => {

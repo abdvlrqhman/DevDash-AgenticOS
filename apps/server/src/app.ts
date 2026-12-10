@@ -125,7 +125,7 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
   // Voice mode for the personal agent: the member's own providers and keys, the conversation over a WebSocket.
   const voice = voiceService({ db, masterKey: config.masterKey, claude, assistant })
 
-  const sharedModels = sharedModelsService(db, agents)
+  const sharedModels = sharedModelsService(db, agents, { projectPath: projects.path, canViewSession: claude.canViewSession })
   // Autopilot: a member's sessions decide routine things by their rules, and a supervisor keeps their stalled ones moving.
   const autopilot = autopilotService({ db, hub, claude, sharedModels, notify: notifications.notify, team: () => team?.service?.autopilotPort() })
   // Hamasa follows sessions the member asked it to, woken when they finish, ask or fail.

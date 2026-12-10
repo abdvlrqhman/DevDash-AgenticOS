@@ -10,11 +10,12 @@ import { Textarea } from '@/components/ui/textarea'
 import { ApiError, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
 import { Prose } from '../claude/Prose'
-import { SessionAside, SessionDetailsSection, SessionUsageSection } from '../claude/SessionAside'
+import { SessionAside, SessionChangesSection, SessionDetailsSection, SessionUsageSection } from '../claude/SessionAside'
 import { SessionUsage } from '../claude/SessionUsage'
 import { modelsApi, sharedModelChatQuery, sharedModelsQuery } from './data'
 import { SharedFromAdmin, thinkingLabel } from './ModelSummary'
 import { SharedModelLimits } from './SharedModelLimits'
+import { SharedModelChanges } from './SharedModelChanges'
 
 export function SharedModelChatPage() {
   const { id } = useParams({ from: '/app/sessions/shared-models/$id' })
@@ -56,6 +57,9 @@ export function SharedModelChat({ id, header }: { id: string; header?: (usageBut
     end.current?.scrollIntoView({ block: 'nearest' })
   }, [latest?.id, latest?.status])
 
+  const changes = chat?.project && chat.share.available
+    ? <SharedModelChanges id={id} project={chat.project.slug} />
+    : <SessionChangesSection />
   const usageSummary = usage && (
     <div className="flex min-w-0 flex-col gap-4">
       <SessionUsage turns={usage.completedReplies} tokens={{ total: usage.totalTokens, meteredTurns: usage.meteredReplies }}
@@ -131,14 +135,15 @@ export function SharedModelChat({ id, header }: { id: string; header?: (usageBut
         </div>
         {!header && chat && (
           <SessionAside>
+            {changes}
             {usageSummary && <SessionUsageSection>{usageSummary}</SessionUsageSection>}
             {details}
           </SessionAside>
         )}
       </div>
       {usageSummary && (
-        <ResponsiveDialog open={usageOpen} onOpenChange={setUsageOpen} title="Usage" description="This session and the shared model’s remaining limits.">
-          <div className="flex flex-col gap-6 text-sm">{usageSummary}{details}</div>
+        <ResponsiveDialog open={usageOpen} onOpenChange={setUsageOpen} title="Session details">
+          <div className="flex flex-col gap-6 text-sm">{changes}<SessionUsageSection>{usageSummary}</SessionUsageSection>{details}</div>
         </ResponsiveDialog>
       )}
     </div>

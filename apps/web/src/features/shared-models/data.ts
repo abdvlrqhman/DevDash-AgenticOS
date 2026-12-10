@@ -26,6 +26,11 @@ export const sharedModelChatQuery = (id: string) => queryOptions({
   queryKey: ['shared-model-chat', id],
   queryFn: () => unwrap(modelsApi.chats[':id'].$get({ param: { id } })),
 })
+export const sharedModelChangesQuery = (id: string, sessionId?: string, file?: string) => queryOptions({
+  queryKey: ['shared-model-chat-changes', id, sessionId, file],
+  queryFn: () => unwrap(modelsApi.chats[':id'].changes.$get({ param: { id }, query: { sessionId, file } })),
+  retry: false,
+})
 export const sharedModelLimitsQuery = (id: string, model: string) => queryOptions({
   queryKey: ['shared-model-chat-limits', id, model],
   queryFn: () => unwrap(modelsApi.chats[':id'].limits.$get({ param: { id } })),

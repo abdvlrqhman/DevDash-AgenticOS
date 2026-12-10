@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { userInfo } from 'node:os'
+import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir, userInfo } from 'node:os'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import * as worktreeDb from './worktree-db.ts'
 
@@ -19,11 +21,12 @@ function checked(p: unknown) {
   return p
 }
 
-async function git(args: string[], timeout = 60_000) {
+async function git(args: string[], timeout = 60_000, opts: { env?: NodeJS.ProcessEnv; diffExit?: boolean } = {}) {
   try {
-    return (await run('git', args, { env: ENV, timeout, maxBuffer: 32 * 1024 * 1024 })).stdout
+    return (await run('git', args, { env: opts.env ?? ENV, timeout, maxBuffer: 32 * 1024 * 1024 })).stdout
   } catch (err) {
-    const e = err as { stderr?: string; killed?: boolean; message: string }
+    const e = err as { stderr?: string; stdout?: string; code?: number; killed?: boolean; message: string }
+    if (opts.diffExit && e.code === 1 && typeof e.stdout === 'string') return e.stdout
     const text = (e.stderr || e.message).trim()
     if (e.killed) throw new Error('git took too long and was stopped.')
     if (/could not read Username|Authentication failed|Permission denied \(publickey\)|terminal prompts disabled|Repository not found|could not read from remote/i.test(text)) {
@@ -73,6 +76,77 @@ export async function pushBranch(path: unknown, branch: unknown) {
   await git(['-C', checked(path), 'push', '-u', 'origin', branchName(branch)], 120_000)
 }
 export { checked as checkedPath }
+
+const reviewFlags = ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--no-color', '--no-renames']
+const reviewFile = (value: unknown) => {
+  if (typeof value !== 'string' || value.length > 4096 || value.includes('\0') || value.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw new Error('Choose a project-relative file.')
+  }
+  return value
+}
+type ReviewFile = { path: string; added: number | null; removed: number | null; untracked?: boolean }
+
+async function reviewWorkspace(path: string, base: string | null, file: string | undefined) {
+  if (await realpath(path) !== path) throw new Error('The review requires a DevDash workspace folder.')
+  const env = {
+    PATH: process.env.PATH,
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+  }
+  const here = ['-C', path, '-c', `safe.directory=${path}`, '--no-optional-locks']
+  const source = (args: string[]) => git([...here, ...args], 10_000, { env })
+  const [top, index, objects, exclude, format, head] = (await source([
+    'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-path', 'index', '--git-path', 'objects',
+    '--git-path', 'info/exclude', '--show-object-format', 'HEAD',
+  ])).trimEnd().split('\n')
+  if (top !== path || !index || !objects || !head || (format !== 'sha1' && format !== 'sha256') || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) {
+    throw new Error('The workspace has no reviewable Git checkout.')
+  }
+  const basis = base
+    ? await source(['merge-base', head, `refs/remotes/origin/${base}`])
+      .catch(() => source(['merge-base', head, `refs/heads/${base}`])).then(x => x.trim(), () => head)
+    : head
+  // Use the member's readable tree and index with a private Git config so reviewing a shared workspace does not invoke its filters.
+  const local = await mkdtemp(join(tmpdir(), 'devdash-review-'))
+  try {
+    await git(['init', '--quiet', '--bare', '--template=', `--object-format=${format}`, local], 10_000, { env })
+    const review = (args: string[], diffExit = false) => git([
+      '-C', path, '--no-optional-locks', '--literal-pathspecs', `--git-dir=${local}`, `--work-tree=${path}`, ...args,
+    ], 15_000, { env: { ...env, GIT_OBJECT_DIRECTORY: objects, GIT_INDEX_FILE: index }, diffExit })
+    const filter = file === undefined ? [] : [file]
+    const untracked = (await review([
+      'ls-files', '--others', '--exclude-standard', ...(exclude && existsSync(exclude) ? [`--exclude-from=${exclude}`] : []), '-z', '--', ...filter,
+    ])).split('\0').filter(Boolean)
+
+    if (file !== undefined) {
+      let diff = await review(['diff', ...reviewFlags, basis, '--', file])
+      if (untracked.includes(file)) {
+        const absolute = join(path, file)
+        const stat = await lstat(absolute).catch(() => null)
+        if (stat?.isFile() && await realpath(absolute).catch(() => null) === absolute) {
+          diff += await review(['diff', '--no-index', ...reviewFlags, '--', '/dev/null', `./${file}`], true)
+        }
+      }
+      return { files: [] as ReviewFile[], diff: diff.slice(0, 200_000), truncated: diff.length > 200_000 }
+    }
+
+    const stat = await review(['diff', ...reviewFlags, '--numstat', '-z', basis, '--'])
+    const files = new Map<string, ReviewFile>()
+    for (const entry of stat.split('\0')) {
+      const m = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry)
+      if (!m) continue
+      const [, added, removed, name] = m
+      if (!name) continue
+      files.set(name, { path: name, added: added === '-' ? null : Number(added), removed: removed === '-' ? null : Number(removed) })
+    }
+    for (const name of untracked) {
+      if (!files.has(name)) files.set(name, { path: name, added: null, removed: null, untracked: true })
+    }
+    return { files: [...files.values()].slice(0, 200), diff: null, truncated: files.size > 200 }
+  } finally {
+    await rm(local, { recursive: true, force: true })
+  }
+}
 
 export const ops = {
   /** Clones into a new shared folder; the repo stays writable for the whole group. */
@@ -235,6 +309,9 @@ export const ops = {
     const full = await git(['-C', path, 'diff', `${base}...${branch}`])
     const truncated = full.length > max
     return { diff: truncated ? full.slice(0, max) : full, truncated }
+  },
+  reviewChanges(r: Record<string, unknown>) {
+    return reviewWorkspace(checked(r.path), r.base ? baseName(r.base) : null, r.file === undefined ? undefined : reviewFile(r.file))
   },
 
   /** Non-GitHub fallback: merge the branch into the base here, as this member. Conflicts abort, leaving the checkout clean. */
