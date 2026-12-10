@@ -38,6 +38,7 @@ import { createLiveText, type LiveTextStore } from './live-text'
 import { useArchiveSession } from './ArchiveSession'
 import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
+import { SessionAside, SessionUsageSection } from './SessionAside'
 import { PlanUsage, sessionUsageQuery } from './Usage'
 import { agentCapabilities, agentName, HARNESS, harnessOf } from './harness'
 import { servicesQuery, stateOf } from '../services/data'
@@ -382,7 +383,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
             </div>
           </div>
         </div>
-        {!embedded && <SessionAside s={liveSession} blocks={blocks} isOwner={isOwner} working={working} />}
+        {!embedded && <CodingSessionAside s={liveSession} blocks={blocks} isOwner={isOwner} working={working} />}
         </div>
       )}
       <Comments id={id} open={commentsOpen} onOpenChange={setCommentsOpen} me={me.id} />
@@ -448,12 +449,12 @@ function Elapsed({ since }: { since?: number }) {
 }
 
 /** Wide screens: what Claude is doing at a glance, beside the conversation. */
-function SessionAside({ s, blocks, isOwner, working }: { s: Session; blocks: ReturnType<typeof buildTranscript>; isOwner: boolean; working?: boolean }) {
+function CodingSessionAside({ s, blocks, isOwner, working }: { s: Session; blocks: ReturnType<typeof buildTranscript>; isOwner: boolean; working?: boolean }) {
   const { todos, files } = useMemo(() => sessionFacts(blocks), [blocks])
   const services = useQuery(servicesQuery).data?.services.filter((x) => x.session?.id === s.id) ?? []
   const done = todos.filter((t) => t.status === 'completed').length
   return (
-    <aside aria-label="Session details" className="hidden w-72 shrink-0 flex-col gap-6 overflow-y-auto border-l p-4 text-sm xl:flex">
+    <SessionAside>
       {services.length > 0 && (
         <section className="flex flex-col gap-2">
           <h2 className="font-medium">Services</h2>
@@ -498,10 +499,9 @@ function SessionAside({ s, blocks, isOwner, working }: { s: Session; blocks: Ret
         ) : <p className="text-muted-foreground">Nothing yet.</p>}
       </section>
       {isOwner && (
-        <section className="flex flex-col gap-2">
-          <h2 className="font-medium">Usage</h2>
+        <SessionUsageSection>
           <PlanUsage profile={s.profile} sessionId={s.id} limits={HARNESS[harnessOf(s)].planLimits} harness={harnessOf(s)} model={s.model} working={working} />
-        </section>
+        </SessionUsageSection>
       )}
       <section className="flex flex-col gap-2">
         <h2 className="font-medium">Details</h2>
@@ -515,7 +515,7 @@ function SessionAside({ s, blocks, isOwner, working }: { s: Session; blocks: Ret
           <dt className="text-muted-foreground">Started</dt><dd>{new Date(s.createdAt * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
         </dl>
       </section>
-    </aside>
+    </SessionAside>
   )
 }
 

@@ -7,6 +7,7 @@ import { api, unwrap } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
 import type { Harness } from './harness'
+import { SessionUsage } from './SessionUsage'
 import { LimitWindowRow } from './T3UsagePage'
 import {
   groupLimitWindows,
@@ -34,33 +35,15 @@ export const sessionUsageQuery = (id: string, working = false) => ({
   refetchInterval: working ? 2_500 : 12_000,
 })
 
-// Same formatters as the per-answer line (Blocks.tsx) so numbers read the same everywhere.
-const kTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
-const money = (n: number) => (n < 0.0005 ? '$0' : n < 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`)
-
-/** This session's own running total: cost, tokens in/out and how many answers, above the plan limits. */
-function SessionUsage({ id, working }: { id: string; working?: boolean }) {
+function CodingSessionUsage({ id, working }: { id: string; working?: boolean }) {
   const q = useQuery(sessionUsageQuery(id, working))
 
   if (q.isPending) return <Skeleton className="h-10" />
   if (q.error) return <ErrorAlert error={q.error} />
   const u = q.data.usage
-  const read = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
+  const input = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
 
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="font-medium">This session</span>
-        {u.turns > 0 && <span className="tabular-nums">{money(u.cost)}</span>}
-      </div>
-      {u.turns > 0 ? (
-        <p className="flex flex-wrap items-center gap-x-1.5 text-xs tabular-nums text-muted-foreground">
-          <span>{kTokens(read)} in</span><span aria-hidden>·</span><span>{kTokens(u.outputTokens)} out</span>
-          <span aria-hidden>·</span><span>{u.turns} turn{u.turns === 1 ? '' : 's'}</span>
-        </p>
-      ) : <p className="text-xs text-muted-foreground">No answers yet.</p>}
-    </div>
-  )
+  return <SessionUsage turns={u.turns} cost={u.cost} tokens={{ input, output: u.outputTokens }} />
 }
 
 function label(l: Limit) {
@@ -99,7 +82,7 @@ export function PlanUsage({
 }) {
   return (
     <div className={cn('flex min-w-0 flex-col gap-4', className)}>
-      {sessionId && <SessionUsage id={sessionId} working={working} />}
+      {sessionId && <CodingSessionUsage id={sessionId} working={working} />}
       {harness === 't3code' ? (
         <div className="flex flex-col gap-3">
           {sessionId && (
