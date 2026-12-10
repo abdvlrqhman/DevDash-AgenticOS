@@ -1,6 +1,7 @@
 // Called under account-pool.sh's per-member setup lock. The proxy hot-reloads this file.
-import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { existsSync, lstatSync, mkdtempSync, rmSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { compareSync, hashSync } from 'bcryptjs'
 import { parseDocument } from 'yaml'
@@ -33,7 +34,29 @@ export function enablePoolMeter(dir: string) {
     throw new Error('Account pool management key mismatch.')
   }
   const usage = ['observability', 'usage']
-  if (existing && doc.getIn([...usage, 'usage-statistics-enabled']) === true && doc.getIn([...usage, 'redis-usage-queue-retention-seconds']) === 3600) return
+  // The original loopback setup presented its CA as a server certificate.
+  // Keep the CA as the client trust anchor and give rustls a server-only leaf.
+  const certPath = ['server', 'tls', 'cert']
+  const keyPath = ['server', 'tls', 'key']
+  const ca = join(dir, 'tls.pem')
+  const caKey = join(dir, 'tls.key')
+  const migrateTLS = doc.getIn(certPath) === ca && doc.getIn(keyPath) === caKey && new X509Certificate(readFileSync(ca)).ca
+  if (migrateTLS) {
+    checkPrivate(caKey)
+    const temp = mkdtempSync(join(dir, '.listener-'))
+    try {
+      const options = { cwd: temp, stdio: 'ignore' } as const
+      execFileSync('openssl', ['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=DevDash loopback',
+        '-keyout', 'listener.key', '-out', 'request.pem'], options)
+      writeFileSync(join(temp, 'extensions'), 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n')
+      execFileSync('openssl', ['x509', '-req', '-in', 'request.pem', '-CA', ca, '-CAkey', caKey,
+        '-set_serial', '0x' + randomBytes(16).toString('hex'), '-days', '3650', '-extfile', 'extensions', '-out', 'listener.pem'], options)
+      for (const name of ['listener.key', 'listener.pem']) renameSync(join(temp, name), join(dir, name))
+    } finally { rmSync(temp, { recursive: true, force: true }) }
+    doc.setIn(certPath, join(dir, 'listener.pem'))
+    doc.setIn(keyPath, join(dir, 'listener.key'))
+  }
+  if (!migrateTLS && existing && doc.getIn([...usage, 'usage-statistics-enabled']) === true && doc.getIn([...usage, 'redis-usage-queue-retention-seconds']) === 3600) return
   if (!existing) doc.setIn(['management', 'secret-key'], hashSync(secret, 10))
   doc.setIn([...usage, 'usage-statistics-enabled'], true)
   doc.setIn([...usage, 'redis-usage-queue-retention-seconds'], 3600)

@@ -958,6 +958,7 @@ export async function registerT3Pool(profile: string, drivers: string[]) {
   const agy = drivers.includes('antigravity')
   const other = drivers.some(d => d !== 'antigravity')
   for (const [instanceId, driver, wrapper, displayName, wanted] of [
+    ['devdash_codex_pool', 'codex', 'account-pool-bin/codex', 'Codex Account Pool', drivers.includes('codex')],
     ['devdash_antigravity_pool', 'antigravity', 'account-pool-bin/antigravity', 'Antigravity Account Pool', agy],
     ['devdash_account_pool', 'opencode', 't3-account-pool.mjs', 'DevDash Account Pool', other],
   ] as const) {
@@ -976,7 +977,8 @@ export async function registerT3Pool(profile: string, drivers: string[]) {
       .filter(e => e.name !== 'DEVDASH_POOL_EMPTY' && e.name !== 'DEVDASH_POOL_OTHER_ONLY')
     if (!wanted) environment.push({ name: 'DEVDASH_POOL_EMPTY', value: '1', sensitive: false })
     if (driver === 'opencode') environment.push({ name: 'DEVDASH_POOL_OTHER_ONLY', value: '1', sensitive: false })
-    const instance = { ...(existing ?? { driver, displayName, config: { binaryPath } }), enabled: wanted, environment }
+    const config = driver === 'codex' ? { binaryPath, homePath: join(homedir(), '.opencode-profiles', profile, 'codex-home'), setupMode: 'existing' } : { binaryPath }
+    const instance = { ...(existing ?? { driver, displayName, config }), enabled: wanted, environment }
     if (!existing || existing.enabled !== wanted || JSON.stringify(existing.environment) !== JSON.stringify(environment)) {
       await conn.call('server.updateSettings', { patch: {}, providerInstanceMutation: { operation: existing ? 'upsert' : 'create', instanceId, instance } })
     }
@@ -984,7 +986,7 @@ export async function registerT3Pool(profile: string, drivers: string[]) {
       const refreshed = await conn.call<{ providers: { instanceId: string; models?: { slug: string }[] }[] }>(
         'server.refreshProviders', { instanceId, fresh: true, refreshModels: true }, 45_000)
       const models = refreshed.providers.find(p => p.instanceId === instanceId)?.models ?? []
-      if (!models.some(m => driver === 'antigravity' ? m.slug.includes('/') : m.slug.startsWith('devdash-pool/'))) {
+      if (!models.some(m => driver === 'codex' ? !!m.slug : driver === 'antigravity' ? m.slug.includes('/') : m.slug.startsWith('devdash-pool/'))) {
         throw new Error(displayName + ' is waiting for its pooled model catalog. Retry sync in Agent setup.')
       }
     }

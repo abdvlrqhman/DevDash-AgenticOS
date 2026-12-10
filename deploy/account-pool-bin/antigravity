@@ -3,7 +3,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { poolProvider } from '../../apps/agent/src/account-pool.ts'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { readConfig } from '../../apps/agent/src/t3-client.ts'
+import { poolModels, gatewayRoute, poolProtocol } from './antigravity-catalog.mjs'
+import { antigravityDefinitionsPath, managePool, poolProvider } from '../../apps/agent/src/account-pool.ts'
 import { pooledAntigravityBinary } from '../../apps/agent/src/t3code.ts'
 try {
   const profile = process.env.DEVDASH_T3_POOL_PROFILE
@@ -11,22 +15,51 @@ try {
   const argv = [bin, ...process.argv.slice(2)]
   if (argv.includes('--version') || argv.includes('--help')) process.execve(bin, argv, process.env)
   const pool = await poolProvider(profile, 'antigravity')
-  const ids = pool.ids.filter(id => id.includes('/'))
-  if (!ids.length) throw new Error('No linked Antigravity models.')
+  const { baseDir } = readConfig()
+  const snapshot = JSON.parse(readFileSync(join(baseDir, 'caches', 'antigravity.json'), 'utf8'))
+  if (snapshot.instanceId !== 'antigravity' || snapshot.driver !== 'antigravity') throw Error('Missing native model catalog.')
+  const defs = await managePool(profile, { method: 'GET', path: antigravityDefinitionsPath })
+  const models = poolModels(snapshot.models, pool.ids, defs.models)
+  if (!models.length) throw Error('No matching linked Antigravity models.')
+  const protocol = poolProtocol(models)
   const dir = join(homedir(), '.opencode-profiles', profile)
-  const defaultModel = ids.find(id => /\/gemini-.*flash/.test(id) && !id.includes('image')) ?? ids[0]
+  const defaultModel = gatewayRoute(models.find(m => m.id.includes('flash')) ?? models[0])
   const env = { ...process.env }
   for (const k of Object.keys(env)) if (k.startsWith('AGY_LLM_GATEWAY_')) delete env[k]
-  process.execve(bin, argv, { ...env,
+  const childEnv = { ...env,
     AGY_LLM_GATEWAY_URL: pool.config.providers['devdash-pool'].settings.baseURL,
     AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai',
     AGY_LLM_GATEWAY_API_KEY: readFileSync(join(dir, 'client-key'), 'utf8'),
     AGY_LLM_GATEWAY_CA_CERT: join(dir, 'tls.pem'),
-    AGY_LLM_GATEWAY_MODELS: ids.join(','),
+    AGY_LLM_GATEWAY_MODELS: protocol.ids.join(','),
     AGY_LLM_GATEWAY_TIER_PRO: defaultModel,
     AGY_LLM_GATEWAY_TIER_FLASH: defaultModel,
     AGY_LLM_GATEWAY_TIER_FLASH_LITE: defaultModel,
+  }
+  if (!argv.includes('acp')) process.execve(bin, argv, childEnv)
+  const child = spawn(bin, argv.slice(1), { env: childEnv, stdio: ['pipe', 'pipe', 'inherit'] })
+  const incoming = createInterface({ input: process.stdin })
+  const outgoing = createInterface({ input: child.stdout })
+  const write = (stream, msg) => stream.write(JSON.stringify(msg) + '\n')
+  incoming.on('line', line => {
+    let msg
+    try {
+      msg = JSON.parse(line)
+      if (!write(child.stdin, protocol.request(msg))) incoming.pause()
+    } catch {
+      write(process.stdout, { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32602, message: 'Invalid pooled Antigravity selection or request.' } })
+    }
   })
+  outgoing.on('line', line => {
+    try { if (!write(process.stdout, protocol.response(JSON.parse(line)))) outgoing.pause() }
+    catch { child.kill() }
+  })
+  child.stdin.on('drain', () => incoming.resume())
+  process.stdout.on('drain', () => outgoing.resume())
+  child.stdin.on('error', () => incoming.close())
+  incoming.on('close', () => child.stdin.end())
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => child.kill(signal))
+  child.on('close', code => { incoming.close(); process.stdin.pause(); process.exitCode = code ?? 1 })
 } catch {
   process.stderr.write('Could not launch the pooled Antigravity CLI. Check the linked accounts and native T3 CLI installation.\n')
   process.exitCode = 1

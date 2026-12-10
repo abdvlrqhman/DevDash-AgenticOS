@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { X509Certificate } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -29,6 +30,10 @@ test('repeated and concurrent account setup preserves the existing profile, clie
     const parsed = JSON.parse(cfg)
     assert.equal(parsed.server.host, '127.0.0.1')
     assert.equal(parsed.server.tls.enable, true)
+    const listener = new X509Certificate(readFileSync(parsed.server.tls.cert))
+    assert.equal(listener.ca, false)
+    assert.equal(listener.checkIP('127.0.0.1'), '127.0.0.1')
+    assert.ok(listener.verify(new X509Certificate(readFileSync(join(pool, 'tls.pem'))).publicKey))
     assert.equal(parsed.observability.usage['usage-statistics-enabled'], true)
     assert.match(parsed.management['secret-key'], /^\$2/)
     assert.ok(!cfg.includes(readFileSync(join(pool, 'usage-key'), 'utf8')))

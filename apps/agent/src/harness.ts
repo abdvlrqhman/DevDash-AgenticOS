@@ -17,7 +17,7 @@ import type { PermissionResult } from './sdk.ts'
 import { hasSession, tmux } from './tmux.ts'
 import { prepareAntigravityRoutes } from './account-pool-settings.ts'
 import { linkedAccounts } from './account-pool-usage.ts'
-import { isPool, poolAccounts, poolProvider } from './account-pool.ts'
+import { isPool, poolAccounts, poolProvider, prepareNativePool } from './account-pool.ts'
 import * as opencode from './opencode.ts'
 import * as t3code from './t3code.ts'
 import { T3Client } from './t3-client.ts'
@@ -982,8 +982,10 @@ export async function syncT3Pool() {
   const profile = opencode.profileNames().find(isPool)
   if (!profile) return { message: 'Add an account to your pool first.' }
   if (!t3code.installed()) return { message: 'Connect T3 Code in Agent setup to sync your account pool.' }
+  const drivers = linkedAccounts(opencode.profileDir(profile)).map(a => a.driver)
+  if (drivers.includes('codex')) await prepareNativePool(profile)
   await prepareAntigravityRoutes(profile)
-  await registerT3Pool(profile, linkedAccounts(opencode.profileDir(profile)).map(a => a.driver))
+  await registerT3Pool(profile, drivers)
   refreshT3()
   return { message: 'Pooled providers synced to T3 Code.' }
 }

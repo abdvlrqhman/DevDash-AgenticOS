@@ -660,6 +660,8 @@ export async function modelChoices(search?: string, supervisor: boolean | 'share
   }
   const catalogs = new Map<string, Awaited<ReturnType<typeof supervisorModels>>>()
   await Promise.allSettled([...unique.values()].map(async (provider) => catalogs.set(provider.key, await nativeCatalog(provider, !supervisor))))
+  const nativeCodexPool = new Set(capabilities.providers.find(p =>
+    p.providerInstanceId === 'devdash_codex_pool' && p.driverKind === 'codex')?.models.map(m => m.id))
   const rows = capabilities.providers.flatMap((p) => {
     const provider = providers.get(p.providerInstanceId)
     const native = provider && (supervisor || !p.hasProviderCatalog) ? catalogs.get(provider.key) : undefined
@@ -673,6 +675,9 @@ export async function modelChoices(search?: string, supervisor: boolean | 'share
     const group = capabilities.providers.some(other => other !== p && other.displayName === providerName)
       ? providerName + ' (' + p.providerInstanceId + ')' : providerName
     return [...models.values()].flatMap((m) => {
+      // Existing OpenCode threads retain their original selection through exact lookup.
+      if (!supervisor && !search && p.providerInstanceId === 'devdash_account_pool' &&
+        m.id.startsWith('devdash-pool/') && nativeCodexPool.has(m.id.slice('devdash-pool/'.length))) return []
       const value = modelId(p.providerInstanceId, m.id)
       const match = native?.find((n) => n.id === m.id)
       if (supervisor === 'shared' && !codex && !match) return []

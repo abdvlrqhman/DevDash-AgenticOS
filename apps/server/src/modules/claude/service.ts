@@ -1038,6 +1038,13 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       if (!supportsPermissionMode(input.harness, input.permissionMode)) throw new AppError(400, 'bad_mode', 'This agent requires explicit Full access with Bypass permissions.')
       if (!capabilities.attachments && input.images.length) throw new AppError(400, 'text_only', 'T3 Code accepts text messages through this connection. Attachments are unavailable.')
       if (!capabilities.guests && (input.sharedCanSend || extra.sharedCanSend)) throw new AppError(400, 'no_guest', 'T3 Code can be shared for watching, or with named people given full access.')
+      // A saved OpenCode pool default follows the native provider only on a new session.
+      const legacyPrefix = 'devdash_account_pool/devdash-pool/'
+      if (input.harness === 't3code' && input.model?.startsWith(legacyPrefix)) {
+        const nativeId = 'devdash_codex_pool/' + input.model.slice(legacyPrefix.length)
+        const { models } = await commands(user.username, input.profile, 't3code', nativeId)
+        if (models.some(m => m.value === nativeId)) input = { ...input, model: nativeId }
+      }
       if (input.harness === 't3code' && input.effort) await checkT3Effort(user.username, input.profile, input.model, input.effort)
       const home = `/home/${user.username}`
       // In a project: its shared checkout, or a fresh worktree on its own branch so parallel sessions don't collide.

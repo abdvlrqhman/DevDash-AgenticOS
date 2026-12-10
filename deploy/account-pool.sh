@@ -90,6 +90,29 @@ cd "$dir"
 # Keep sign-in and inference available if a customized configuration cannot be metered.
 node "$script_dir/../apps/agent/src/account-pool-config.ts" "$dir" || echo 'Token metering is unavailable for this pool.' >&2
 proxy=(/usr/bin/env -i "HOME=$HOME" "PATH=/usr/local/bin:/usr/bin:/bin" "LANG=${LANG:-C.UTF-8}" "TERM=${TERM:-xterm}" "$bin")
+# A running proxy reads its listener key pair only at startup. Gracefully reload
+# our own idle process when it is still presenting the old CA certificate.
+if [[ -f listener.pem ]] && pane_pid=$(tmux -L devdash-pool display-message -p -t "=$profile:" '#{pane_pid}' 2>/dev/null) &&
+    [[ "$pane_pid" =~ ^[0-9]+$ && "$(readlink "/proc/$pane_pid/exe")" == "$bin" ]]; then
+  port=$(<port)
+  [[ "$port" =~ ^[0-9]+$ ]] || exit 1
+  presented=$(timeout 3 openssl s_client -connect "127.0.0.1:$port" -CAfile tls.pem -verify_return_error </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null) || presented=''
+  if [[ "$presented" == "$(openssl x509 -in tls.pem -noout -fingerprint -sha256)" ]]; then
+    if [[ -n "$(ss -Htn state established "( sport = :$port )")" ]]; then
+      echo 'The pool is serving a request. Retry sync after it finishes.' >&2
+      exit 1
+    fi
+    kill -TERM "$pane_pid"
+    for ((attempt=0; attempt<100; attempt++)); do
+      tmux -L devdash-pool has-session -t "=$profile" 2>/dev/null || break
+      sleep 0.1
+    done
+    if tmux -L devdash-pool has-session -t "=$profile" 2>/dev/null; then
+      echo 'The pool is still finishing its previous requests. Retry sync shortly.' >&2
+      exit 1
+    fi
+  fi
+fi
 # A separate tmux server keeps the proxy alive across DevDash upgrades and terminal closures.
 if ! tmux -L devdash-pool has-session -t "=$profile" 2>/dev/null; then
   tmux -L devdash-pool -f /dev/null new-session -d -s "$profile" -c "$dir" "${proxy[@]}" -config "$dir/proxy.yaml" -local-model 9>&-

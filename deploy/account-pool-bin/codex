@@ -1,0 +1,32 @@
+#!/usr/bin/node
+import { join } from 'node:path'
+import { mkdirSync, writeFileSync, renameSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { pooledCodexCatalog } from '../../apps/agent/src/account-pool.ts'
+
+try {
+  const bin = '/opt/devdash/codex/current/bin/codex'
+  const args = process.argv.slice(2)
+  if (args.includes('--version') || args.includes('--help')) process.execve(bin, [bin, ...args], process.env)
+  const { models, baseURL, key, dir } = await pooledCodexCatalog(process.env.DEVDASH_T3_POOL_PROFILE)
+  const home = join(dir, 'codex-home')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  const catalog = join(home, 'pool-models.json')
+  const tmp = catalog + '.' + randomUUID()
+  try {
+    writeFileSync(tmp, JSON.stringify({ models }), { flag: 'wx', mode: 0o600 })
+    renameSync(tmp, catalog)
+  } finally { rmSync(tmp, { force: true }) }
+  const provider = 'model_providers.devdash_pool.'
+  const override = (key, value) => ['-c', key + '=' + JSON.stringify(value)]
+  const config = [
+    ...override('model_provider', 'devdash_pool'), ...override('model_catalog_json', catalog),
+    ...override(provider + 'name', 'Codex Account Pool'), ...override(provider + 'base_url', baseURL),
+    ...override(provider + 'wire_api', 'responses'), ...override(provider + 'env_key', 'DEVDASH_CODEX_POOL_KEY'),
+  ]
+  process.execve(bin, [bin, ...config, ...args], { ...process.env, CODEX_HOME: home,
+    CODEX_CA_CERTIFICATE: join(dir, 'tls.pem'), DEVDASH_CODEX_POOL_KEY: key })
+} catch {
+  process.stderr.write('Could not start native Codex with the linked account pool. Check Agent setup.\n')
+  process.exitCode = 1
+}
