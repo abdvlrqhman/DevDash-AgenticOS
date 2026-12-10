@@ -71,19 +71,24 @@ export function browserService({ db, runDir, dataDir, masterKey, origin }: { db:
     }
   }
 
-  // Every minute: an unwatched browser stops after 30 minutes.
+  // Once, soon after start: a browser still running from before a DevDash restart starts counting. (It used to be asked
+  // every minute while stopped, a helper and docker inspect each time.)
+  if (runDir) setTimeout(() => {
+    if (lastSeen) return
+    void helper<{ running: boolean }>('browser-status').then((r) => { if (r.running && !lastSeen) lastSeen = Date.now() }, () => {})
+  }, 5_000).unref()
+
+  // Every minute, while it runs: an unwatched browser stops after 30 minutes.
   setInterval(() => {
     void (async () => {
-      if (!runDir) return
-      if (!lastSeen) {
-        const r = await helper<{ running: boolean }>('browser-status').catch(() => ({ running: false }))
-        if (r.running) lastSeen = Date.now() // found running (e.g. after a DevDash restart): start counting
-      } else if (Date.now() - lastSeen > IDLE_MS) {
+      if (!runDir || !lastSeen) return
+      if (Date.now() - lastSeen > IDLE_MS) {
         if (await anyoneWatching()) lastSeen = Date.now()
         else {
           lastSeen = 0
           console.log('browser stopped: nobody watched for 30 minutes')
-          await helper('browser-stop').catch((err) => console.error('browser stop:', (err as Error).message))
+          // A stop that failed is tried again after another idle spell (nothing polls a "stopped" browser any more).
+          await helper('browser-stop').catch((err) => { console.error('browser stop:', (err as Error).message); lastSeen = Date.now() })
         }
       }
     })()
