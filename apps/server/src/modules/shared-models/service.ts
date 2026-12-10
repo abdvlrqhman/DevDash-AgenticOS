@@ -29,9 +29,11 @@ const shareDto = (s: ShareRow) => ({
   id: s.id, name: s.name, model: s.model, provider: s.provider, effort: s.effort, available: Boolean(s.available),
   adminName: s.admin_name,
 })
+const projectDto = (s: ShareRow) => s.project_slug ? { slug: s.project_slug, name: s.project_name! } : null
+const modelOption = (s: ShareRow) => ({ ...shareDto(s), project: projectDto(s) })
 const chatDto = (s: ShareRow & ChatRow) => ({
   id: s.chat_id, title: s.title ?? 'New chat', updatedAt: s.updated_at, share: shareDto(s),
-  project: s.project_slug ? { slug: s.project_slug, name: s.project_name! } : null,
+  project: projectDto(s),
 })
 
 const shareMissing = () => new AppError(404, 'share_not_found', 'This shared model is unavailable.')
@@ -70,6 +72,8 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     owned: db.prepare(`${chats} where s.recipient_id = ?1 and ${scope} order by c.updated_at desc, c.rowid desc`),
     chat: db.prepare(`${chats} where c.id = ? and s.recipient_id = ?`),
     share: db.prepare(`${shares} where s.id = ? and s.recipient_id = ? and ${available}`),
+    selection: db.prepare(`${shares} where s.id = ? and s.recipient_id = ?`),
+    options: db.prepare(`${shares} where s.recipient_id = ? and ${available} order by p.name, s.name, s.rowid`),
     editable: db.prepare(`${shares} where s.id = ? and s.admin_id = ? and ${available}`),
     recipient: db.prepare('select 1 from users where id = ? and disabled_at is null'),
     project: db.prepare(`select p.id, p.slug, p.name, p.archived from projects p where p.slug = ?1 and p.deleted_at is null and ${worksInSql('p', '?2')}`),
@@ -81,6 +85,14 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     edit: db.prepare('update or ignore shared_models set model = ?, name = ?, provider = ?, effort = ? where id = ? and admin_id = ? and revoked_at is null'),
     revoke: db.prepare('update shared_models set revoked_at = unixepoch() where id = ? and admin_id = ? and revoked_at is null'),
     createChat: db.prepare('insert into shared_model_chats(id, share_id) values (?, ?)'),
+    hamasaChat: db.prepare('select chat_id from hamasa_shared_chats where share_id = ?'),
+    selectHamasa: db.prepare(`insert into hamasa_shared_chats(share_id, chat_id, selected) values (?, ?, 1)
+      on conflict (share_id) do update set selected = 1`),
+    clearHamasa: db.prepare(`update hamasa_shared_chats set selected = 0 where selected = 1 and share_id in (
+      select id from shared_models where recipient_id = ? and project_id is ?)`),
+    activeHamasa: db.prepare(`select h.chat_id from hamasa_shared_chats h join shared_models s on s.id = h.share_id ${joins}
+      where h.selected = 1 and s.recipient_id = ? and (s.project_only = 0 or s.project_id is ?) and ${available}
+      order by s.project_only desc limit 1`),
     discardChat: db.prepare('delete from shared_model_chats where id = ?'),
     touch: db.prepare('update shared_model_chats set title = coalesce(title, ?), updated_at = unixepoch() where id = ?'),
     turns: db.prepare('select id, prompt, reply, status from shared_model_turns where chat_id = ? order by rowid'),
@@ -138,17 +150,24 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     }
     return chat
   }
+  const activeGrant = (user: User, shareId: string, projectId: number | null) => {
+    const grant = q.share.get(shareId, user.id) as ShareRow | undefined
+    if (!grant || (grant.project_only && grant.project_id !== projectId)) throw shareMissing()
+    return grant
+  }
+  const generate = (grant: ShareRow, prompt: string) => agents.request<{
+    text: string
+    usage?: { totalTokens?: number | null; estimatedCostUsd?: number | null } | null
+  }>(grant.admin_username, {
+    op: 'sharedModels.complete', model: grant.model, effort: grant.effort, prompt,
+  }, 180_000)
+
   const run = async (chat: ShareRow & ChatRow, id: string, prompt: string) => {
     let reply: string | null = null
     let tokens: number | null = null
     let cost: number | null = null
     try {
-      const { text, usage } = await agents.request<{
-        text: string
-        usage?: { totalTokens?: number | null; estimatedCostUsd?: number | null } | null
-      }>(chat.admin_username, {
-        op: 'sharedModels.complete', model: chat.model, effort: chat.effort, prompt,
-      }, 180_000)
+      const { text, usage } = await generate(chat, prompt)
       if (q.share.get(chat.id, chat.recipient_id)) {
         reply = text.trim().slice(0, 40_000) || null
         const total = usage?.totalTokens
@@ -169,6 +188,11 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
       .map((s) => ({ ...shareDto(s), recipientName: s.recipient_name, recipientId: s.recipient_id })) : [],
     chats: (q.owned.all(user.id, projectId) as (ShareRow & ChatRow)[]).map(chatDto),
   })
+  const hamasa = (user: User, projectId: number | null) => ({
+    chatId: (q.activeHamasa.get(user.id, projectId) as { chat_id: string } | undefined)?.chat_id ?? null,
+    models: (q.options.all(user.id) as ShareRow[])
+      .filter((s) => !s.project_only || s.project_id === projectId).map(modelOption),
+  })
   const post = (user: User, chatId: string, id: string, text: string) => {
     const chat = findChat(user, chatId)
     if (!chat.available) throw shareMissing()
@@ -188,6 +212,36 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
 
   return {
     catalog,
+    options: (user: User) => (q.options.all(user.id) as ShareRow[]).map(modelOption),
+    selection(user: User, shareId: string) {
+      const grant = q.selection.get(shareId, user.id) as ShareRow | undefined
+      return grant ? { ...modelOption(grant), projectId: grant.project_id, projectOnly: Boolean(grant.project_only) } : null
+    },
+    hamasa(user: User, slug?: string) {
+      return hamasa(user, slug ? requireProject(user, slug).id : null)
+    },
+    selectHamasa(user: User, shareId: string | null, slug?: string) {
+      const projectId = slug ? requireProject(user, slug).id : null
+      const grant = shareId ? activeGrant(user, shareId, projectId) : null
+      transaction(db, () => {
+        q.clearHamasa.run(user.id, projectId)
+        if (projectId !== null && !grant?.project_only) q.clearHamasa.run(user.id, null)
+        if (!grant) return
+        const existing = q.hamasaChat.get(grant.id) as { chat_id: string } | undefined
+        const id = existing?.chat_id ?? randomUUID()
+        if (!existing) q.createChat.run(id, grant.id)
+        q.selectHamasa.run(grant.id, id)
+      })
+      return hamasa(user, projectId)
+    },
+    async complete(user: User, shareId: string, projectId: number | null, prompt: string) {
+      const grant = activeGrant(user, shareId, projectId)
+      const result = await generate(grant, prompt).catch(() => null)
+      activeGrant(user, shareId, projectId)
+      const text = result?.text?.trim()
+      if (!text) throw new Error('The shared model could not reply.')
+      return text
+    },
     list: (user: User) => list(user, null),
     listProject(user: User, slug: string) {
       const project = requireProject(user, slug)

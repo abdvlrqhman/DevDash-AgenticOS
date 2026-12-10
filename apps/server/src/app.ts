@@ -125,8 +125,9 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
   // Voice mode for the personal agent: the member's own providers and keys, the conversation over a WebSocket.
   const voice = voiceService({ db, masterKey: config.masterKey, claude, assistant })
 
+  const sharedModels = sharedModelsService(db, agents)
   // Autopilot: a member's sessions decide routine things by their rules, and a supervisor keeps their stalled ones moving.
-  const autopilot = autopilotService({ db, hub, claude, notify: notifications.notify, team: () => team?.service?.autopilotPort() })
+  const autopilot = autopilotService({ db, hub, claude, sharedModels, notify: notifications.notify, team: () => team?.service?.autopilotPort() })
   // Hamasa follows sessions the member asked it to, woken when they finish, ask or fail.
   const follow = followService({ db, hub, agents, claude, assistant, autopilot, notify: notifications.notify })
   // Custom member-owned subagents usable from Hamasa, normal sessions, and the Subagents tab.
@@ -256,7 +257,7 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
     }, avatars))
     .route('/api/terminals', terminalsRoutes(terms, auth, mw, provisioning, ip))
     .route('/api/claude', claudeRoutes(claude, mw))
-    .route('/api/shared-models', sharedModelsRoutes(sharedModelsService(db, agents), mw))
+    .route('/api/shared-models', sharedModelsRoutes(sharedModels, mw))
     .route('/api/assistant', assistantRoutes(assistant, mw, follow))
     .route('/api/subagents', subagentsRoutes(subagents, mw))
     .route('/api/voice', voiceRoutes(voice, mw))

@@ -18,6 +18,8 @@ import { ErrorAlert } from '../auth/LoginPage'
 import { useOfferedModels, FALLBACK_MODELS, profilesQuery } from '../claude/data'
 import { agentCapabilities, HARNESS, harnessOf, type Harness } from '../claude/harness'
 import { effortLevels, effortLabel, isDefaultModel, modelLabel, type ModelInfo } from '../claude/models'
+import { sharedModelOptionsQuery } from '../shared-models/data'
+import { ProjectModelSummary } from '../shared-models/ModelSummary'
 
 type State = Awaited<ReturnType<typeof fetchState>>
 export type Entry = Awaited<ReturnType<typeof fetchRecent>>['entries'][number]
@@ -226,8 +228,11 @@ function SupervisorForm({ supervisor, onSaved }: { supervisor: Supervisor; onSav
       toast.success('Saved.')
     },
   })
-  const dirty = JSON.stringify({ harness: v.harness, profile: v.profile, model: v.model, effort: v.effort, dailyCap: v.dailyCap })
-    !== JSON.stringify({ harness: supervisor.harness, profile: supervisor.profile, model: supervisor.model, effort: supervisor.effort, dailyCap: supervisor.dailyCap })
+  const ownChanged = v.harness !== supervisor.harness || v.profile !== supervisor.profile || v.model !== supervisor.model || v.effort !== supervisor.effort
+  const shared = v.sharedModelId !== null
+  const dirty = (!shared && ownChanged) || v.dailyCap !== supervisor.dailyCap || v.sharedModelId !== supervisor.sharedModelId
+  const shares = useQuery(sharedModelOptionsQuery).data?.models ?? []
+  const sharedModel = shares.find((m) => m.id === v.sharedModelId)
 
   const profiles = useQuery(profilesQuery)
   const agents = (profiles.data?.agents as { harness: string; installed: boolean; profiles: { name: string; pool?: boolean }[] }[] | undefined) ?? []
@@ -243,39 +248,57 @@ function SupervisorForm({ supervisor, onSaved }: { supervisor: Supervisor; onSav
 
   const harness = harnessOf(v)
   const t3 = harness === 't3code'
-  const offered = useOfferedModels(v.profile, harness, v.model, agentProfiles.includes(v.profile), t3)
+  const offered = useOfferedModels(v.profile, harness, v.model, !shared && agentProfiles.includes(v.profile), t3)
   const modelList: ModelInfo[] = t3 ? (offered ?? [])
     : offered?.length ? offered : harness === 'claude' ? FALLBACK_MODELS : [{ value: '', displayName: 'Default' }]
   const picked = modelList.find((m) => m.value === v.model)
   const levels = t3 ? effortLevels(modelList, v.model) : []
   const validT3 = !!picked?.supportsSupervisor && (!v.effort || levels.includes(v.effort))
 
-  const changeAgent = (h: string) => setV({ ...v, harness: h, profile: 'default', model: h === 'claude' ? 'sonnet' : '', effort: null })
+  const changeAgent = (h: string) => {
+    if (h === 'shared') setV({ ...v, sharedModelId: shares[0]?.id ?? '' })
+    else if (h === v.harness) setV({ ...v, sharedModelId: null })
+    else setV({ ...v, sharedModelId: null, harness: h, profile: 'default', model: h === 'claude' ? 'sonnet' : '', effort: null })
+  }
+  const capped = shared || v.harness !== 'claude'
 
   return (
-    <SettingsSection title="Supervisor" description="Which agent, account and model the supervisor runs on. Stronger models judge better but use more of your plan; it runs every 10 minutes.">
+    <SettingsSection title="Supervisor" description="Choose the model that reviews your sessions every 10 minutes.">
       <FieldGroup>
         <ErrorAlert error={save.error} />
-        <Row id="sv-agent" label="Agent" description="Only agents installed on this server.">
-          <NativeSelect id="sv-agent" className="w-44" value={v.harness} onChange={(e) => changeAgent(e.target.value)}>
+        <Row id="sv-agent" label="Agent" description={shared ? 'Uses the admin’s provider connection.' : 'Uses your DevDash agent connection.'}>
+          <NativeSelect id="sv-agent" className="w-44" value={shared ? 'shared' : v.harness} onChange={(e) => changeAgent(e.target.value)}>
             {!availableAgents.includes(harness) && <option value={v.harness} disabled>{HARNESS[harness].label} (unavailable)</option>}
             {availableAgents.map((h) => <option key={h} value={h}>{HARNESS[h].label}</option>)}
+            {(shared || shares.length > 0) && <option value="shared">Shared model</option>}
           </NativeSelect>
         </Row>
-        {agentProfiles.length > 1 && (
+        {!shared && agentProfiles.length > 1 && (
           <Row id="sv-profile" label="Account" description="Which of your profiles pays for supervisor calls.">
             <NativeSelect id="sv-profile" className="w-44" value={v.profile} onChange={(e) => setV({ ...v, profile: e.target.value, model: v.harness === 'claude' ? 'sonnet' : '' })}>
               {agentProfiles.map((p) => <option key={p} value={p}>{p}</option>)}
             </NativeSelect>
           </Row>
         )}
-        <Row id="sv-model" label="Model" responsive={t3} description={t3 ? "Choose a T3 Code model that can review sessions with tools disabled." : "The model the supervisor uses to read sessions and decide."}>
+        {shared ? (
+          <Row id="sv-model" label="Model" responsive description={sharedModel?.project
+            ? `Used for ${sharedModel.project.name}. Your own supervisor handles other sessions.`
+            : 'Choose a model shared with you.'}>
+            <div className="grid min-w-0 gap-2 @md/field-group:max-w-80">
+              <NativeSelect id="sv-model" className="w-full" value={v.sharedModelId ?? ''} onChange={(e) => setV({ ...v, sharedModelId: e.target.value })}>
+                {!sharedModel && <option value={v.sharedModelId ?? ''} disabled>{v.sharedModelId ? 'Shared model unavailable' : 'Choose a shared model'}</option>}
+                {shares.map((m) => <option key={m.id} value={m.id}>{m.name}{m.project ? ` · ${m.project.name}` : ''}</option>)}
+              </NativeSelect>
+              {sharedModel && <ProjectModelSummary model={sharedModel} />}
+            </div>
+          </Row>
+        ) : <Row id="sv-model" label="Model" responsive={t3} description={t3 ? "Choose a T3 Code model that can review sessions with tools disabled." : "The model the supervisor uses to read sessions and decide."}>
           <NativeSelect id="sv-model" className={t3 ? "min-w-56 max-w-full @md/field-group:max-w-80" : "w-44"} value={v.model} onChange={(e) => setV({ ...v, model: e.target.value, effort: null })}>
             {t3 && !picked && <option value={v.model}>{v.model ? `${v.model} (unavailable)` : offered && !modelList.length ? 'No tool-free models available' : 'Choose a model'}</option>}
             {modelList.map((m) => <option key={m.value} value={m.value} disabled={t3 && !m.supportsSupervisor}>{isDefaultModel(m.value) ? modelLabel(modelList, m.value, HARNESS[harnessOf({ harness: v.harness })].label) : m.displayName}{t3 && !m.supportsSupervisor ? ' (chat only)' : ''}</option>)}
           </NativeSelect>
-        </Row>
-        {t3 && (levels.length > 0 || !!v.effort) && (
+        </Row>}
+        {!shared && t3 && (levels.length > 0 || !!v.effort) && (
           <Row id="sv-effort" label="Thinking level" description="The level this model uses for supervisor decisions.">
             <NativeSelect id="sv-effort" className="w-44" value={v.effort ?? ''} onChange={(e) => setV({ ...v, effort: e.target.value || null })}>
               <option value="">Default</option>
@@ -284,7 +307,7 @@ function SupervisorForm({ supervisor, onSaved }: { supervisor: Supervisor; onSav
             </NativeSelect>
           </Row>
         )}
-        {v.harness !== 'claude' && (
+        {capped && (
           <Row id="sv-cap" label="Daily model-call cap" description="This provider's plan usage can't be read, so the supervisor stops after this many model calls per day.">
             <Input id="sv-cap" type="number" inputMode="numeric" min={1} max={10000} className="w-24" value={v.dailyCap}
               onChange={(e) => setV({ ...v, dailyCap: Number(e.target.value) })} />
@@ -292,10 +315,11 @@ function SupervisorForm({ supervisor, onSaved }: { supervisor: Supervisor; onSav
         )}
         <p className="text-xs text-muted-foreground">
           {supervisor.modelCallsToday} model call{supervisor.modelCallsToday === 1 ? '' : 's'} today
-          {v.harness !== 'claude' && ` of ${supervisor.dailyCap}`}.
+          {capped && ` of ${supervisor.dailyCap}`}.
         </p>
-        <div><Button disabled={!dirty || save.isPending || (t3 && !validT3)} onClick={() => save.mutate({
-          svHarness: v.harness, svProfile: v.profile, svModel: v.model, svEffort: v.effort, svDailyCap: v.dailyCap,
+        <div><Button disabled={!dirty || save.isPending || (shared ? !sharedModel : ownChanged && t3 && !validT3)} onClick={() => save.mutate({
+          svSharedModelId: v.sharedModelId, svDailyCap: v.dailyCap,
+          ...(!shared && ownChanged && { svHarness: v.harness, svProfile: v.profile, svModel: v.model, svEffort: v.effort }),
         })}>Save supervisor</Button></div>
       </FieldGroup>
     </SettingsSection>

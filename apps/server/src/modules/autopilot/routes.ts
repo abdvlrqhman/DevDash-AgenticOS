@@ -29,6 +29,7 @@ const Settings = z.object({
   svProfile: z.string().max(30).optional(),
   svModel: z.string().max(160).optional(),
   svDailyCap: z.number().int().optional(),
+  svSharedModelId: z.uuid().nullable().optional(),
 })
 
 /** The member's own autopilot: every route acts on the signed-in member only. */

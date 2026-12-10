@@ -13,6 +13,7 @@ import { condense } from '../assistant/mcp.ts'
 import { agentName, HARNESSES, harnessOf, agentCapabilities, type ClaudeService } from '../claude/service.ts'
 import type { SessionRow } from '../claude/repo.ts'
 import type { NotificationKind } from '../notifications/service.ts'
+import type { SharedModelsService } from '../shared-models/service.ts'
 import { convertPrototypeRules, isDuplicate, parsePrototypeLog } from './migrate.ts'
 import { DEFAULT_RULES, teamSystem, offBlock, reminderBlock, renderRules, rulesBlock, supervisorSystem, decisionsBlock } from './prompt.ts'
 import { DEFAULTS, describePrompt, judge, limitedUntil, neverApprove, obviousRed, redQuestion, nightStart, parseDecision, parseTeamDecision, TEAM_WAIT_MIN, pingDue, USAGE_LIMIT_RE, type Candidate, type Decision, type Settings, type Verdict } from './sweep.ts'
@@ -21,6 +22,7 @@ type Row = {
   user_id: number; enabled: number; rules: string | null; tz: string; ping_at: string; quiet_min: number; night_cap: number; max_nudges: number
   seen_at: number; pinged_on: string | null; paused_until: number | null; updated_at: number; approvals: number; prompt_wait_min: number
   t3_sessions: number; sv_effort: string | null; sv_harness: string; sv_profile: string; sv_model: string; sv_daily_cap: number; sv_model_calls: number; sv_model_calls_since: number
+  sv_shared_model_id: string | null
 }
 type Memory = { session_id: string; goal: string | null; nudges: number; last_error: string | null; checked_activity: number | null; rules_sent: string | null; relayed_message: number | null }
 type LogRow = {
@@ -63,8 +65,8 @@ export type TeamPort = {
   answer(user: User, slug: string, threadId: number, body: string): unknown
 }
 
-export function autopilotService({ db, hub, claude, notify, team = () => undefined, now = () => Date.now() }: {
-  db: Db; hub: Hub; claude: ClaudeService; notify: Notify; now?: () => number
+export function autopilotService({ db, hub, claude, sharedModels, notify, team = () => undefined, now = () => Date.now() }: {
+  db: Db; hub: Hub; claude: ClaudeService; sharedModels: Pick<SharedModelsService, 'selection' | 'complete'>; notify: Notify; now?: () => number
   /** Team, read late (it's built after autopilot in app.ts, and may be removed). */
   team?: () => TeamPort | undefined
 }) {
@@ -119,6 +121,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
   const settingsOf = (r: Row): Settings => ({
     quietMin: r.quiet_min, nightCap: r.night_cap, maxNudges: r.max_nudges, tz: r.tz, pingAt: r.ping_at, approvals: !!r.approvals, promptWaitMin: r.prompt_wait_min,
     t3Sessions: !!r.t3_sessions, svEffort: r.sv_effort, svHarness: r.sv_harness, svProfile: r.sv_profile, svModel: r.sv_model, svDailyCap: r.sv_daily_cap,
+    svSharedModelId: r.sv_shared_model_id,
   })
   const changed = (userId: number) => hub.publish('autopilot', { type: 'changed' }, (u) => u.id === userId)
   hub.authorize('autopilot', () => true) // events go only to the member they're for
@@ -161,15 +164,13 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
 
   /** For non-Claude agents whose plan usage can't be read: is the daily model-call cap reached? Increments the counter if there's room. */
   function svDailyCapCheck(userId: number, r: Row): boolean {
-    const s = settingsOf(r)
-    if (s.svHarness === 'claude') return true
     const since = nightStart(now(), r.tz, r.ping_at)
     const cur = q.get.get(userId) as Row
     if (cur.sv_model_calls_since < since) {
       db.prepare('update autopilot set sv_model_calls = 1, sv_model_calls_since = ? where user_id = ?').run(since, userId)
       return true
     }
-    if (cur.sv_model_calls >= s.svDailyCap) return false
+    if (cur.sv_model_calls >= r.sv_daily_cap) return false
     db.prepare('update autopilot set sv_model_calls = sv_model_calls + 1 where user_id = ?').run(userId)
     return true
   }
@@ -184,6 +185,8 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
   const warmedSupervisorAt = new Map<number, { key: string; at: number }>()
   function maybeWarmSupervisor(user: User, r: Row) {
     if (!r.enabled || r.sv_harness !== 't3code' || !r.sv_model) return
+    const shared = r.sv_shared_model_id && sharedModels.selection(user, r.sv_shared_model_id)
+    if (shared && !shared.projectOnly) return
     const key = `${r.sv_profile}:${r.sv_model}`
     const prev = warmedSupervisorAt.get(user.id)
     if (prev && prev.key === key && now() - prev.at < 3 * 60_000) return
@@ -211,7 +214,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       team: teamProjects(user.id),
       supervisor: {
         harness: r.sv_harness, profile: r.sv_profile, model: r.sv_model, effort: r.sv_effort, dailyCap: r.sv_daily_cap,
-        modelCallsToday: svModelCallsToday(user.id, r),
+        modelCallsToday: svModelCallsToday(user.id, r), sharedModelId: r.sv_shared_model_id,
       },
     }
   }
@@ -327,8 +330,21 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
     })
   }
 
+  function supervisorShare(user: User, r: Row, projectId: number | null) {
+    const selected = r.sv_shared_model_id ? sharedModels.selection(user, r.sv_shared_model_id) : null
+    if (selected?.projectOnly && (selected.projectId === null || selected.projectId !== projectId)) return null
+    return selected
+  }
+
+  function completeSupervisor(user: User, r: Row, projectId: number | null, shareId: string | null, system: string, prompt: string) {
+    if (shareId) return sharedModels.complete(user, shareId, projectId, [system, prompt].join('\n\n'))
+    return claude.complete(user.username, prompt, {
+      system, own: true, model: r.sv_model, profile: r.sv_profile, harness: harnessOf(r.sv_harness), effort: r.sv_effort,
+    })
+  }
+
   /** The supervisor model's read of one session: its conversation's end, what it waits for, and the member's rules. */
-  async function decide(user: User, r: Row, s: SessionRow, pending: Pending[], stillCurrent: () => boolean) {
+  async function decide(user: User, r: Row, s: SessionRow, shareId: string | null, pending: Pending[], stillCurrent: () => boolean) {
     const page = await claude.history(user, s.id)
     if (!stillCurrent()) return null
     const convo = condense(page.messages as Parameters<typeof condense>[0], 24)
@@ -343,11 +359,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       dec.length ? `Decisions already made for ${user.name.split(' ')[0]} on autopilot in this project lately (yellow), newest first: build on these, not on what they replaced.\n${dec.join('\n')}` : '',
       `Conversation, oldest first:\n\n${clip(convo, 30_000)}`,
     ].filter(Boolean).join('\n\n')
-    const sv = settingsOf(r)
-    const text = await claude.complete(user.username, prompt, {
-      system: supervisorSystem(user.name) + renderRules(r.rules, user.name), own: true,
-      model: sv.svModel, profile: sv.svProfile, harness: harnessOf(sv.svHarness), ...(sv.svEffort ? { effort: sv.svEffort } : {}),
-    })
+    const text = await completeSupervisor(user, r, s.project_id, shareId, supervisorSystem(user.name) + renderRules(r.rules, user.name), prompt)
     return parseDecision(text)
   }
 
@@ -431,10 +443,10 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
     }
   }
 
-  /** Before each model call: for non-Claude agents, checks and increments the daily cap. Returns 'stop' to halt the sweep. */
-  function checkSvCap(user: User, r: Row): 'stop' | null {
+  /** Accounts without a visible usage window are covered by the daily model-call cap. */
+  function checkSvCap(user: User, r: Row, shared: boolean): 'stop' | null {
     const sv = settingsOf(r)
-    if (sv.svHarness === 'claude') return null
+    if (!shared && sv.svHarness === 'claude') return null
     if (!svDailyCapCheck(user.id, r)) {
       const morning = nightStart(now(), r.tz, r.ping_at) + 86_400
       pause(user, morning, `Supervisor daily cap reached (${sv.svDailyCap} model calls): the rest waits for the morning`)
@@ -488,6 +500,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       pause(user, nowS + 3600, 'A session hit the Claude usage limit')
       return 'stop'
     }
+    const shared = supervisorShare(user, r, s.project_id)
     busy.add(s.id)
     try {
       const pending = s.status === 'waiting' ? ((await claude.get(user, s.id)).pending as Pending[]) : []
@@ -513,7 +526,8 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
         done.push({ user: user.id, session: s.id, what: 'decline' })
         return
       }
-      if (!room.checked) {
+      if (shared && !shared.available) throw new AppError(404, 'share_not_found', 'The shared model is unavailable.')
+      if (!shared && !room.checked) {
         room.checked = true
         if (!(await hasRoom(user, r))) return 'stop'
       }
@@ -527,16 +541,18 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       }
       // A settings change or teammate turn can happen during either the history read or the model call.
       const stillCurrent = () => {
-        if (s.harness !== 't3code' && r.sv_harness !== 't3code') return true
+        if (!shared && s.harness !== 't3code' && r.sv_harness !== 't3code') return true
         if (!sameSettings(user.id, r)) return false
+        if (shared && !sharedModels.selection(user, shared.id)?.available) return false
         const current = candidates(user, r, s.id)[0]
         return current?.verdict.act === true && current.c.goal === c.goal && current.c.lastActivity === c.lastActivity && current.c.status === c.status
+          && (!shared || current.s.project_id === s.project_id)
       }
       if (!stillCurrent()) return
-      const cap = checkSvCap(user, r)
+      const cap = checkSvCap(user, r, !!shared)
       if (cap) return cap
       // One prompt at a time: the question or permission it's blocked on now.
-      const d = await decide(user, r, s, prompt ? [prompt] : pending, stillCurrent)
+      const d = await decide(user, r, s, shared?.id ?? null, prompt ? [prompt] : pending, stillCurrent)
       if (!stillCurrent()) return
       if (!d) {
         q.remember.run(s.id, c.goal, c.memory.goal === c.goal ? c.memory.nudges : 0, c.memory.lastError, c.lastActivity)
@@ -546,6 +562,13 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       done.push({ user: user.id, session: s.id, what: d.action })
     } catch (err) {
       console.error(`autopilot: ${s.id.slice(0, 8)}:`, (err as Error).message)
+      if (shared) {
+        if (!sameSettings(user.id, r)) return
+        toInbox(user.id, { sessionId: s.id, kind: 'stuck', title: `Supervisor could not review ${s.title}`,
+          detail: 'The shared model is unavailable. Check your supervisor selection, then dismiss this item to retry.' })
+        done.push({ user: user.id, session: s.id, what: 'needs_you' })
+        return
+      }
       if (r.sv_harness === 't3code') {
         if (USAGE_LIMIT_RE.test((err as Error).message)) {
           pause(user, nowS + 3600, 'The T3 Code supervisor reached its provider usage limit')
@@ -650,6 +673,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
     for (const projectId of projects) {
       const stillEnabled = () => sameSettings(user.id, r) && !!q.projectOn.get(user.id, projectId)
       if (!stillEnabled()) continue
+      const shared = supervisorShare(user, r, projectId)
       const w = t.waiting(projectId)
       const items = [
         ...w.proposals.map((x) => ({ of: 'proposal' as const, key: `proposal:${x.id}`, at: x.createdAt, x })),
@@ -682,24 +706,26 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
           if (claim()) leave(red)
           continue
         }
-        if (!room.checked) {
+        if (shared && !shared.available) {
+          if (claim()) leave('The shared model is unavailable.')
+          continue
+        }
+        if (!shared && !room.checked) {
           room.checked = true
           if (!(await hasRoom(user, r))) return
         }
         if (!stillPending()) continue
-        if (checkSvCap(user, r)) return
+        if (checkSvCap(user, r, !!shared)) return
         let claimed = false
         try {
-          const sv = settingsOf(r)
           const prompt = it.of === 'proposal'
             ? `Proposal from the ${x.role} role in ${x.project} (${(x as { kind: string }).kind}): ${x.title}\n\nWhy: ${clip((x as { why: string }).why, 4000)}`
             : `Question from the ${x.role} role in ${x.project}, thread "${x.title}":\n${(x as { ask: string }).ask}\n\nThe thread so far:\n${(x as { recent: string[] }).recent.join('\n\n')}`
-          const d = parseTeamDecision(await claude.complete(user.username, prompt, {
-            system: teamSystem(user.name) + renderRules(r.rules, user.name), own: true,
-            model: sv.svModel, profile: sv.svProfile, harness: harnessOf(sv.svHarness), ...(sv.svEffort ? { effort: sv.svEffort } : {}),
-          }), it.of)
+          const d = parseTeamDecision(await completeSupervisor(
+            user, r, projectId, shared?.id ?? null, teamSystem(user.name) + renderRules(r.rules, user.name), prompt,
+          ), it.of)
           // A teammate can answer, the member can opt out, or the review settings can change during inference.
-          if (!stillPending() || !claim()) continue
+          if (!stillPending() || (shared && !sharedModels.selection(user, shared.id)?.available) || !claim()) continue
           claimed = true
           if (!d || d.action === 'needs_you') {
             leave(d?.why || "autopilot couldn't tell what you'd want", d?.message)
@@ -843,6 +869,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       const model = p.svModel?.trim() ?? (harness === r.sv_harness ? r.sv_model : harness === 'claude' ? DEFAULTS.svModel : '')
       const sameModel = harness === r.sv_harness && profile === r.sv_profile && model === r.sv_model
       const effort = p.svEffort !== undefined ? p.svEffort : sameModel ? r.sv_effort : null
+      const shareId = p.svSharedModelId === undefined ? r.sv_shared_model_id : p.svSharedModelId
       if (harness === 'opencode' && /^account-pool(?:-[0-9]+)?$/.test(profile) && (p.svProfile !== undefined || p.svHarness !== undefined)) {
         const { agents } = await claude.profiles(user)
         if (agents.find(a => a.harness === harness)?.profiles.some(entry => entry.name === profile && entry.pool)) {
@@ -860,12 +887,14 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
         if (effort && !picked.supportedEffortLevels?.includes(effort)) throw new AppError(400, 'bad_effort', 'This thinking level is unavailable for the supervisor model.')
         if (JSON.stringify(settingsOf(r)) !== JSON.stringify(settingsOf(row(user.id)))) throw new AppError(409, 'settings_changed', 'Autopilot settings changed while checking the model. Try again.')
       }
+      const selectedShare = shareId ? sharedModels.selection(user, shareId) : null
+      if (p.svSharedModelId && !selectedShare?.available) throw new AppError(404, 'share_not_found', 'The shared model is unavailable.')
       db.prepare(`update autopilot set tz = ?, ping_at = ?, quiet_min = ?, night_cap = ?, max_nudges = ?, approvals = ?, prompt_wait_min = ?,
-        t3_sessions = ?, sv_effort = ?, sv_harness = ?, sv_profile = ?, sv_model = ?, sv_daily_cap = ?, updated_at = unixepoch() where user_id = ?`).run(
+        t3_sessions = ?, sv_effort = ?, sv_harness = ?, sv_profile = ?, sv_model = ?, sv_daily_cap = ?, sv_shared_model_id = ?, updated_at = unixepoch() where user_id = ?`).run(
         p.tz ?? r.tz, p.pingAt ?? r.ping_at, int(p.quietMin, r.quiet_min, 5, 24 * 60), int(p.nightCap, r.night_cap, 0, 200), int(p.maxNudges, r.max_nudges, 1, 10),
         p.approvals === undefined ? r.approvals : p.approvals ? 1 : 0, int(p.promptWaitMin, r.prompt_wait_min, 1, 5),
         p.t3Sessions === undefined ? r.t3_sessions : Number(p.t3Sessions), effort, harness, profile, model,
-        int(p.svDailyCap, r.sv_daily_cap, 1, 10_000), user.id)
+        int(p.svDailyCap, r.sv_daily_cap, 1, 10_000), shareId, user.id)
       if (p.t3Sessions !== undefined && p.t3Sessions !== !!r.t3_sessions) {
         log(user.id, { tier: 'system', source: 'system', what: `Autopilot for full-access T3 Code sessions: ${p.t3Sessions ? 'on' : 'off'}` })
       }
@@ -873,8 +902,11 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
         log(user.id, { tier: 'system', source: 'system', what: `Autopilot handles approvals: ${p.approvals ? 'on' : 'off'}` })
       }
       const svChanged = (p.svHarness !== undefined && p.svHarness !== r.sv_harness) || (p.svProfile !== undefined && p.svProfile !== r.sv_profile) || (p.svModel !== undefined && p.svModel !== r.sv_model)
-      if (svChanged || effort !== r.sv_effort) {
-        log(user.id, { tier: 'system', source: 'system', what: `Supervisor: ${harness === 'claude' ? 'Claude Code' : agentName(harness)}, ${model || 'default'}${effort ? `, ${effort}` : ''}` })
+      if (svChanged || effort !== r.sv_effort || shareId !== r.sv_shared_model_id) {
+        const label = selectedShare
+          ? `${selectedShare.name} (shared${selectedShare.project ? ` in ${selectedShare.project.name}` : ''})`
+          : `${harness === 'claude' ? 'Claude Code' : agentName(harness)}, ${model || 'default'}${effort ? `, ${effort}` : ''}`
+        log(user.id, { tier: 'system', source: 'system', what: `Supervisor: ${label}` })
       }
       changed(user.id)
       return state(user)

@@ -17,6 +17,13 @@ export function sharedModelsRoutes(service: SharedModelsService, mw: ReturnType<
   return new Hono<AuthEnv>()
     .use(mw.requireUser)
     .get('/', (c) => c.json(service.list(c.get('user'))))
+    .get('/options', (c) => c.json({ models: service.options(c.get('user')) }))
+    .get('/hamasa', query(z.object({ project: Project.optional() })), (c) =>
+      c.json(service.hamasa(c.get('user'), c.req.valid('query').project)))
+    .put('/hamasa', json(z.object({ shareId: z.uuid().nullable(), project: Project.optional() })), (c) => {
+      const { shareId, project } = c.req.valid('json')
+      return c.json(service.selectHamasa(c.get('user'), shareId, project))
+    })
     .get('/projects/:slug', (c) => c.json(service.listProject(c.get('user'), c.req.param('slug'))))
     .get('/catalog', mw.requireAdmin, query(z.object({ model: ModelId.optional() })), async (c) =>
       c.json({ models: await service.catalog(c.get('user'), c.req.valid('query').model) }))

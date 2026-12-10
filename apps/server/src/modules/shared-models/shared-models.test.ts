@@ -211,6 +211,41 @@ test('project access is checked again for existing chats and purged grants stay 
   assert.equal((await request(`/chats/${id}`, member)).status, 404)
 })
 
+test('Hamasa resumes the member’s shared chat and keeps project models in their own context', async (t) => {
+  const { db, admin, member, other, request, service, calls } = fixture(t)
+  db.prepare("insert into projects(id, slug, name, created_by, visibility) values (1, 'app', 'App', ?, 'private')").run(admin.id)
+  db.prepare("insert into projects(id, slug, name, created_by, visibility) values (2, 'docs', 'Docs', ?, 'team')").run(admin.id)
+  db.prepare('insert into project_members values (1, ?)').run(member.id)
+  const project = await service.share(admin, { model, effort: 'high', recipientId: member.id, project: 'app' })
+  const personal = await service.share(admin, { model: secondModel, effort: 'low', recipientId: member.id })
+  const choose = (shareId: string | null, project?: string) => request('/hamasa', member, 'PUT', { shareId, project })
+  assert.equal((await request('/hamasa')).status, 401)
+  assert.equal((await choose(project.id)).status, 404)
+  assert.equal((await choose(project.id, 'docs')).status, 404)
+  assert.equal((await request('/hamasa?project=app', other)).status, 404)
+  const home = await (await choose(personal.id)).json() as ReturnType<typeof service.hamasa>
+  const work = await (await choose(project.id, 'app')).json() as ReturnType<typeof service.hamasa>
+  assert.ok(home.chatId && work.chatId && home.chatId !== work.chatId)
+  assert.equal(service.hamasa(member).chatId, home.chatId)
+  assert.equal(service.hamasa(member, 'docs').chatId, home.chatId)
+  assert.equal(service.hamasa(member, 'app').chatId, work.chatId)
+  assert.deepEqual(home.models.map(m => m.id), [personal.id])
+  assert.deepEqual(work.models.map(m => m.id), [personal.id, project.id])
+  assert.equal(service.getChat(member, work.chatId).chat.project?.slug, 'app')
+  service.post(member, work.chatId, randomUUID(), 'Hello from Hamasa')
+  assert.equal(calls[0]?.username, admin.username)
+  assert.deepEqual(calls[0]?.input, { op: 'sharedModels.complete', model, effort: 'high', prompt: 'Hello from Hamasa' })
+  calls[0]!.reply.resolve({ text: 'Hello!', usage: { totalTokens: 30, estimatedCostUsd: 0.001 } })
+  await new Promise(setImmediate)
+  assert.equal(service.getChat(member, work.chatId).usage.totalTokens, 30)
+  const resumed = await (await choose(project.id, 'app')).json() as ReturnType<typeof service.hamasa>
+  assert.equal(resumed.chatId, work.chatId)
+  service.revoke(admin, project.id)
+  assert.equal(service.hamasa(member, 'app').chatId, home.chatId)
+  assert.equal((await choose(project.id, 'app')).status, 404)
+  assert.equal(service.selectHamasa(member, null).chatId, null)
+})
+
 test('only the sharing admin can edit a grant and later replies use the updated model', async (t) => {
   const { db, admin, member, other, request, service, calls } = fixture(t)
   db.prepare("insert into projects(id, slug, name, created_by) values (1, 'app', 'App', ?)").run(admin.id)

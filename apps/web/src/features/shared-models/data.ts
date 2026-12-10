@@ -12,7 +12,22 @@ export const projectModelsQuery = (slug: string) => queryOptions({
   queryFn: () => unwrap(modelsApi.projects[':slug'].$get({ param: { slug } })),
   refetchInterval: 15_000,
 })
+export const sharedModelOptionsQuery = queryOptions({
+  queryKey: ['shared-models', 'options'],
+  queryFn: () => unwrap(modelsApi.options.$get()),
+  refetchInterval: 15_000,
+})
+export const hamasaSharedModelsQuery = (project?: string) => queryOptions({
+  queryKey: ['shared-models', 'hamasa', project ?? null],
+  queryFn: () => unwrap(modelsApi.hamasa.$get({ query: { project } })),
+  refetchInterval: 15_000,
+})
+export const sharedModelChatQuery = (id: string) => queryOptions({
+  queryKey: ['shared-model-chat', id],
+  queryFn: () => unwrap(modelsApi.chats[':id'].$get({ param: { id } })),
+})
 export type SharedModel = InferResponseType<typeof modelsApi.$get>['received'][number]
+export type SharedModelOption = InferResponseType<typeof modelsApi.options.$get>['models'][number]
 export type SentModel = InferResponseType<typeof modelsApi.$get>['sent'][number]
 export type SharedChat = InferResponseType<typeof modelsApi.$get>['chats'][number]
 export type ProjectModels = InferResponseType<typeof modelsApi.projects[':slug']['$get']>

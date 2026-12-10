@@ -6,6 +6,7 @@ import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import { claudeService } from '../claude/service.ts'
 import type { ProjectsService } from '../projects/service.ts'
+import { sharedModelsService } from '../shared-models/service.ts'
 import { registerAutopilotMcp } from './mcp.ts'
 import { convertPrototypeRules, isDuplicate, localToUnix, parsePrototypeLog } from './migrate.ts'
 import { autopilotService, type TeamPort } from './service.ts'
@@ -83,13 +84,21 @@ function setup(o: { team?: TeamPort } = {}) {
   add.run(1, 'y@x.io', 'yo', 'Yara Haddad')
   add.run(2, 'b@x.io', 'bob', 'Bob')
   const sent: Record<string, unknown>[] = []
+  const sharedCalls: { username: string; input: Record<string, unknown> }[] = []
   const reply = { decision: '{"action":"continue","tier":"green","message":"Carry on with step 2.","why":"next step of the agreed plan"}', utilization: 10, pending: [] as unknown[], error: null as string | null }
   const rpcs = new Map<string, (username: string, params: unknown) => unknown>()
   const agents = {
     onEvent: () => {},
     onRpc: (m: string, fn: (username: string, params: unknown) => unknown) => void rpcs.set(m, fn),
-    request: async (_u: string, req: Record<string, unknown>) => {
+    request: async (username: string, req: Record<string, unknown>) => {
       sent.push(req)
+      if (req.op === 'sharedModels.catalog') return { models: [
+        { value: 'codex/gpt-chat', displayName: 'Shared Reasoner', group: 'Codex', supportedEffortLevels: ['high'] },
+      ] }
+      if (req.op === 'sharedModels.complete') {
+        sharedCalls.push({ username, input: req })
+        return { text: reply.decision }
+      }
       if (req.op === 'claude.commands') return { commands: [], models: [
         { value: 'opencode/test/model', supportsSupervisor: true, supportedEffortLevels: ['low', 'ultra'] },
         { value: 'antigravity/gemini-4-neon', supportsSupervisor: true, supportedEffortLevels: ['low', 'high'] },
@@ -108,7 +117,8 @@ function setup(o: { team?: TeamPort } = {}) {
   const notify = async (userId: number, _k: string, n: { title: string }) => void notified.push({ userId, title: n.title })
   const claude = claudeService({ db, agents, hub, notify, projects: { forPath: () => null } as unknown as ProjectsService })
   let clock = NOW
-  const autopilot = autopilotService({ db, hub, claude, notify, now: () => clock, team: () => o.team })
+  const sharedModels = sharedModelsService(db, agents)
+  const autopilot = autopilotService({ db, hub, claude, sharedModels, notify, now: () => clock, team: () => o.team })
   registerAutopilotMcp({ agents, autopilot })
   const user = (id: number, name: string, username: string): User => ({ id, name, username, email: '', role: 'member' })
   const yo = user(1, 'Yara Haddad', 'yo'), bob = user(2, 'Bob', 'bob')
@@ -122,7 +132,7 @@ function setup(o: { team?: TeamPort } = {}) {
   const rpc = (method: string, username: string, sessionId: string, args: Record<string, unknown> = {}) =>
     Promise.resolve().then(() => rpcs.get(`mcp.${method}`)!(username, { sessionId, args }))
   const sends = () => sent.filter((r) => r.op === 'claude.send') as { content: { type: string; text?: string }[]; uuid: string }[]
-  return { db, hub, sent, sends, reply, notified, autopilot, claude, yo, bob, session, quiet, rpc, tick: (ms: number) => (clock += ms) }
+  return { db, hub, sent, sends, reply, notified, autopilot, claude, sharedModels, sharedCalls, yo, bob, session, quiet, rpc, tick: (ms: number) => (clock += ms) }
 }
 
 test('rules ride on the owner\'s own messages only: in full once, then a line; off says so once', async () => {
@@ -598,7 +608,7 @@ test("the AI team's asks: only in projects turned on, after 30 minutes, approved
 test('supervisor settings: saved, returned in state, and logged', async () => {
   const t = setup()
   const s = t.autopilot.state(t.yo)
-  assert.deepEqual(s.supervisor, { harness: 'claude', profile: 'default', model: 'sonnet', effort: null, dailyCap: 100, modelCallsToday: 0 })
+  assert.deepEqual(s.supervisor, { harness: 'claude', profile: 'default', model: 'sonnet', effort: null, dailyCap: 100, modelCallsToday: 0, sharedModelId: null })
   await t.autopilot.setSettings(t.yo, { svHarness: 'opencode', svProfile: 'default', svModel: 'anthropic/claude-sonnet-4-5', svDailyCap: 50 })
   const s2 = t.autopilot.state(t.yo)
   assert.equal(s2.supervisor.harness, 'opencode')
@@ -607,6 +617,41 @@ test('supervisor settings: saved, returned in state, and logged', async () => {
   assert.ok(t.autopilot.entries(t.yo, { limit: 100 }).entries.some((e) => /Supervisor: OpenCode/.test(e.what)))
   await assert.rejects(() => t.autopilot.setSettings(t.yo, { svHarness: 'unknown' as string }), /Unknown agent/)
   await assert.rejects(() => t.autopilot.setSettings(t.yo, { svProfile: '!!!bad' }), /Unknown profile/)
+})
+
+test('a project supervisor uses the admin’s model and thinking level only for that project', async () => {
+  const t = setup()
+  const admin = { ...t.bob, role: 'admin' as const }
+  t.db.prepare("update users set role = 'admin' where id = ?").run(admin.id)
+  t.db.prepare("insert into projects(id, slug, name, created_by, visibility) values (1, 'app', 'App', ?, 'private')").run(admin.id)
+  t.db.prepare('insert into project_members values (1, ?)').run(t.yo.id)
+  const grant = await t.sharedModels.share(admin, { model: 'codex/gpt-chat', effort: 'high', recipientId: t.yo.id, project: 'app' })
+  await assert.rejects(t.autopilot.setSettings(admin, { svSharedModelId: grant.id }), /unavailable/)
+  const chosen = await t.autopilot.setSettings(t.yo, { svSharedModelId: grant.id, svDailyCap: 1 })
+  assert.equal(chosen.supervisor.sharedModelId, grant.id)
+  assert.equal(t.sent.some(r => r.op === 'claude.commands'), false)
+  t.session('in-project')
+  t.session('outside-project')
+  t.db.prepare("update claude_sessions set project_id = 1 where id = 'in-project'").run()
+  t.autopilot.setEnabled(t.yo, true)
+  const done = await t.autopilot.sweep()
+  assert.deepEqual(done.map(d => d.session).sort(), ['in-project', 'outside-project'])
+  assert.equal(t.sharedCalls.length, 1)
+  assert.equal(t.sharedCalls[0]!.username, admin.username)
+  assert.equal(t.sharedCalls[0]!.input.model, 'codex/gpt-chat')
+  assert.equal(t.sharedCalls[0]!.input.effort, 'high')
+  assert.match(String(t.sharedCalls[0]!.input.prompt), /Session "Session in-project" in app/)
+  const personal = t.sent.filter((r) => r.op === 'claude.complete')
+  assert.equal(personal.length, 1)
+  assert.match(String(personal[0]!.prompt), /Session "Session outside-project"/)
+  assert.equal(t.autopilot.state(t.yo).supervisor.modelCallsToday, 1)
+
+  t.sharedModels.revoke(admin, grant.id)
+  t.session('after-revocation')
+  t.db.prepare("update claude_sessions set project_id = 1 where id = 'after-revocation'").run()
+  assert.ok((await t.autopilot.sweep()).some(d => d.session === 'after-revocation' && d.what === 'needs_you'))
+  assert.equal(t.sharedCalls.length, 1)
+  assert.equal(t.sent.filter(r => r.op === 'claude.complete').length, 1)
 })
 
 test('T3 supervisor uses the member’s selected tool-free model, effort and daily cap', async () => {

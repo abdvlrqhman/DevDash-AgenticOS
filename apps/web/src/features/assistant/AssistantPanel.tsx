@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, ArrowLeftRight, Bot, CalendarClock, Ellipsis, Eraser, ExternalLink, History, Maximize2, Minimize2, Minus, Pencil, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { Link, useMatch, useNavigate, useRouterState } from '@tanstack/react-router'
+import { ArrowLeft, ArrowLeftRight, Bot, CalendarClock, Ellipsis, Eraser, ExternalLink, History, Maximize2, Minimize2, Minus, Pencil, Settings2, Share2, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { confirmAction } from '@/components/app/confirm'
 import { NativeSelect } from '@/components/app/native-select'
 import { ResponsiveDialog } from '@/components/app/responsive-dialog'
@@ -20,6 +20,9 @@ import { ErrorAlert } from '../auth/LoginPage'
 import { modeLabel, profilesQuery, relativeTime, sessionQuery, STATUS_LABEL, type Session } from '../claude/data'
 import { agentCapabilities, HARNESS, HARNESSES, harnessOf, type Harness } from '../claude/harness'
 import { ModelMenu, SessionView, type Updater } from '../claude/SessionPage'
+import { hamasaSharedModelsQuery, modelsApi, sharedModelChatQuery, sharedModelsQuery, type SharedModelOption } from '../shared-models/data'
+import { ProjectModelSummary } from '../shared-models/ModelSummary'
+import { SharedModelChat } from '../shared-models/SharedModelChatPage'
 import { AgentGlyph, assistantQuery, statusDot } from './AssistantDock'
 import { AGENT_NAME, pageTag, panelCoversPage, setAssistantOpen, showingSession, toggleBig, useBig } from './store'
 import { openVoiceSettings, useVoice, VoiceBar, VoiceButton, voiceQuery } from '../voice/VoiceMode'
@@ -28,24 +31,89 @@ import { ActiveSubagentsStrip } from '../subagents/data'
 
 type State = Awaited<ReturnType<typeof assistantQuery.queryFn & {}>>
 type Schedule = State['schedules'][number]
-type View = 'chat' | 'history' | 'schedules' | 'settings'
+type View = 'chat' | 'history' | 'schedules' | 'settings' | 'models'
 type AgentInfo = { harness: string; installed: boolean; profiles: { name: string; providers?: string[] }[] }
 
 /** The heading of the page the person is on (not the panel's own), for the agent's sense of "this". */
 const pageHeading = () => [...document.querySelectorAll('h1')].find((h) => !h.closest('[data-assistant]'))?.textContent?.trim() || document.title
 const closeOnPhones = () => { if (panelCoversPage()) setAssistantOpen(false) }
 
+function useProjectContext() {
+  const project = useRouterState({ select: ({ location }) =>
+    /^\/(?:projects|tasks|approvals)\/([a-z0-9][a-z0-9-]{0,39})(?:\/|$)/.exec(location.pathname)?.[1],
+  })
+  const sessionId = useMatch({ from: '/app/sessions/$id', shouldThrow: false })?.params.id
+  const sharedId = useMatch({ from: '/app/sessions/shared-models/$id', shouldThrow: false })?.params.id
+  const session = useQuery({ ...sessionQuery(sessionId ?? ''), enabled: !!sessionId })
+  const shared = useQuery({ ...sharedModelChatQuery(sharedId ?? ''), enabled: !!sharedId })
+  return project ?? (!session.error ? session.data?.session.project?.slug : undefined)
+    ?? (!shared.error ? shared.data?.chat.project?.slug : undefined)
+}
+
 export function AssistantPanel() {
   const q = useQuery(assistantQuery)
+  const project = useProjectContext()
+  const shared = useQuery(hamasaSharedModelsQuery(project))
   const [view, setView] = useState<View>('chat')
   const back = () => setView('chat')
   if (q.error) return <><Bar title={AGENT_NAME} /><div className="p-3"><ErrorAlert error={q.error} /></div></>
   if (!q.data) return <><Bar title={AGENT_NAME} /><div className="flex flex-col gap-3 p-3">{[0, 1].map((i) => <Skeleton key={i} className="h-14" />)}</div></>
   const st = q.data
-  if (!st.agent || view === 'settings') return <Setup st={st} onDone={back} onBack={st.agent ? back : undefined} />
+  const chatId = shared.error ? null : shared.data?.chatId
+  const models = shared.error ? [] : shared.data?.models ?? []
+  const openModels = () => setView('models')
+  if (view === 'models') return <SharedModelPicker models={models} project={project} active={!!chatId} onBack={back} />
+  if (chatId && view === 'chat') return (
+    <SharedModelChat key={chatId} id={chatId} header={(usage) => (
+      <Bar title={AGENT_NAME}>
+        {usage}
+        <Button size="icon" variant="ghost" aria-label="Shared models" title="Shared models" onClick={openModels}><Share2 /></Button>
+        <Button size="icon" variant="ghost" asChild>
+          <Link to="/sessions/shared-models/$id" params={{ id: chatId }} aria-label="Open as a full page" onClick={() => setAssistantOpen(false)}><ExternalLink /></Link>
+        </Button>
+      </Bar>
+    )} />
+  )
+  const showModels = models.length > 0 ? openModels : undefined
+  if (!st.agent || view === 'settings') return <Setup st={st} onDone={back} onBack={st.agent ? back : undefined} onModels={showModels} />
   if (view === 'history') return <ConversationHistory onBack={back} />
   if (view === 'schedules') return <Schedules list={st.schedules} onBack={back} />
-  return <Chat st={st} onView={setView} />
+  return <Chat st={st} onView={setView} onModels={showModels} />
+}
+
+function SharedModelPicker({ models, project, active, onBack }: {
+  models: SharedModelOption[]; project?: string; active: boolean; onBack: () => void
+}) {
+  const qc = useQueryClient()
+  const pick = useMutation({
+    mutationFn: (shareId: string | null) => unwrap(modelsApi.hamasa.$put({ json: { shareId, project } })),
+    onSuccess: (result) => {
+      qc.setQueryData(hamasaSharedModelsQuery(project).queryKey, result)
+      void qc.invalidateQueries(sharedModelsQuery)
+      onBack()
+    },
+  })
+  return (
+    <>
+      <Bar title="Shared models" onBack={onBack} />
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+        <p className="text-sm text-muted-foreground">Choose a shared model for a text conversation in Hamasa.</p>
+        <ErrorAlert error={pick.error} />
+        {!models.length && <p className="text-sm text-muted-foreground">No shared models are available here.</p>}
+        {models.map((model) => (
+          <div key={model.id} className="space-y-2">
+            <ProjectModelSummary model={model} />
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-xs text-muted-foreground">{model.project?.name ?? 'Personal share'}</span>
+              <Button size="sm" variant="outline" disabled={pick.isPending} aria-label={`Use ${model.name}`}
+                onClick={() => pick.mutate(model.id)}>Use in Hamasa</Button>
+            </div>
+          </div>
+        ))}
+        {active && <Button size="sm" variant="ghost" disabled={pick.isPending} onClick={() => pick.mutate(null)}>Use my agent</Button>}
+      </div>
+    </>
+  )
 }
 
 /** Expand (not on phones, where the chat is the whole screen already) and minimize, at the end of every top bar. */
@@ -73,7 +141,7 @@ function Bar({ title, onBack, children }: { title: ReactNode; onBack?: () => voi
   )
 }
 
-function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
+function Chat({ st, onView, onModels }: { st: State; onView: (v: View) => void; onModels?: () => void }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const id = st.sessionId
@@ -124,6 +192,7 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-52">
+          {onModels && <DropdownMenuItem onSelect={onModels}><Share2 />Shared models…</DropdownMenuItem>}
           {other && (
             <DropdownMenuItem disabled={other.switching} onSelect={other.switchTo}>
               <ArrowLeftRight />
@@ -314,7 +383,7 @@ function Starters({ send, fullAccess }: { send: (text: string) => void; fullAcce
  * Picking the agent to talk in (Claude Code or OpenCode) and the account it runs on. Each agent keeps its own chat:
  * picking the other one switches to it, and only another account for an agent starts its chat afresh.
  */
-function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?: () => void }) {
+function Setup({ st, onDone, onBack, onModels }: { st: State; onDone: () => void; onBack?: () => void; onModels?: () => void }) {
   const current = st.agent
   const qc = useQueryClient()
   const setup = useQuery(profilesQuery)
@@ -341,7 +410,9 @@ function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?:
   const restarts = !!chat && chat.profile !== chosen
   return (
     <>
-      <Bar title={current ? 'Settings and access' : `Meet ${AGENT_NAME}`} onBack={onBack} />
+      <Bar title={current ? 'Settings and access' : `Meet ${AGENT_NAME}`} onBack={onBack}>
+        {onModels && <Button size="sm" variant="ghost" onClick={onModels}><Share2 />Shared models</Button>}
+      </Bar>
       <form className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4" onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
         {!current && (
           <p className="text-sm text-pretty text-muted-foreground">

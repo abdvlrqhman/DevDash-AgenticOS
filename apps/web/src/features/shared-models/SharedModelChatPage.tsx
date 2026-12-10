@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useParams } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, Gauge, MessageSquare } from 'lucide-react'
@@ -12,7 +12,7 @@ import { ErrorAlert } from '../auth/LoginPage'
 import { Prose } from '../claude/Prose'
 import { SessionAside, SessionUsageSection } from '../claude/SessionAside'
 import { SessionUsage } from '../claude/SessionUsage'
-import { modelsApi, sharedModelsQuery } from './data'
+import { modelsApi, sharedModelChatQuery, sharedModelsQuery } from './data'
 import { SharedFromAdmin, thinkingLabel } from './ModelSummary'
 
 export function SharedModelChatPage() {
@@ -20,15 +20,14 @@ export function SharedModelChatPage() {
   return <SharedModelChat key={id} id={id} />
 }
 
-function SharedModelChat({ id }: { id: string }) {
+export function SharedModelChat({ id, header }: { id: string; header?: (usageButton: ReactNode) => ReactNode }) {
   const qc = useQueryClient()
   const [text, setText] = useState('')
   const [usageOpen, setUsageOpen] = useState(false)
   const request = useRef<{ id: string; text: string } | null>(null)
   const end = useRef<HTMLDivElement>(null)
   const thread = useQuery({
-    queryKey: ['shared-model-chat', id],
-    queryFn: () => unwrap(modelsApi.chats[':id'].$get({ param: { id } })),
+    ...sharedModelChatQuery(id),
     refetchInterval: (q) => q.state.data?.turns.at(-1)?.status === 'working' ? 1000 : 10_000,
   })
   const inaccessible = thread.error instanceof ApiError && thread.error.status === 404
@@ -41,7 +40,7 @@ function SharedModelChat({ id }: { id: string }) {
     onSuccess: async () => {
       request.current = null
       setText('')
-      await qc.invalidateQueries({ queryKey: ['shared-model-chat', id] })
+      await qc.invalidateQueries(sharedModelChatQuery(id))
       void qc.invalidateQueries(sharedModelsQuery)
     },
   })
@@ -60,14 +59,15 @@ function SharedModelChat({ id }: { id: string }) {
     <SessionUsage turns={usage.completedReplies} tokens={{ total: usage.totalTokens, meteredTurns: usage.meteredReplies }}
       cost={usage.estimatedCostUsd} estimated pricedTurns={usage.pricedReplies} />
   )
+  const usageButton = usageSummary && (
+    <Button variant="ghost" size="icon" className={header ? undefined : 'xl:hidden'} aria-label="Usage" title="Usage" onClick={() => setUsageOpen(true)}><Gauge /></Button>
+  )
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title={chat?.title ?? 'Shared model chat'} back={chat?.project ? `/projects/${chat.project.slug}` : '/sessions/shared-models'}
+      {header ? header(usageButton) : <PageHeader title={chat?.title ?? 'Shared model chat'} back={chat?.project ? `/projects/${chat.project.slug}` : '/sessions/shared-models'}
         description={chat?.project ? `${chat.project.name} · ${chat.share.name}` : chat?.share.name}
-        actions={usageSummary && (
-          <Button variant="ghost" size="icon" className="xl:hidden" aria-label="Usage" onClick={() => setUsageOpen(true)}><Gauge /></Button>
-        )} />
+        actions={usageButton} />}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1 overflow-y-auto">
           <PageBody className="min-h-full max-w-3xl gap-5">
@@ -76,6 +76,7 @@ function SharedModelChat({ id }: { id: string }) {
             {chat && turns && (
               <>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b pb-4">
+                  {header && <p className="w-full font-semibold [overflow-wrap:anywhere]">{chat.share.name}</p>}
                   <SharedFromAdmin name={chat.share.adminName} />
                   <p className="text-sm text-muted-foreground">{chat.share.provider} · {thinkingLabel(chat.share.effort)} thinking · Private text chat</p>
                 </div>
@@ -113,7 +114,7 @@ function SharedModelChat({ id }: { id: string }) {
             )}
           </PageBody>
         </div>
-        {usageSummary && <SessionAside><SessionUsageSection>{usageSummary}</SessionUsageSection></SessionAside>}
+        {!header && usageSummary && <SessionAside><SessionUsageSection>{usageSummary}</SessionUsageSection></SessionAside>}
       </div>
       {usageSummary && (
         <ResponsiveDialog open={usageOpen} onOpenChange={setUsageOpen} title="Usage" description="Usage for completed replies in this session.">

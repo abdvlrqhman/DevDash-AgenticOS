@@ -8,6 +8,7 @@ import type { User } from '../auth/repo.ts'
 import { autopilotService } from '../autopilot/service.ts'
 import { claudeService } from '../claude/service.ts'
 import type { ProjectsService } from '../projects/service.ts'
+import { sharedModelsService } from '../shared-models/service.ts'
 import { due, followService, hash, MAX_REPLIES, mayReply, reminder, STALE_S, type Item, type SessionSeen } from './follow.ts'
 import { registerAssistantMcp } from './mcp.ts'
 import { assistantService } from './service.ts'
@@ -98,7 +99,7 @@ function setup(shared?: { db: Db }) {
   const notify = async (userId: number, kind: string, n: { title: string; body?: string; tag?: string }) => void notified.push({ userId, kind, ...n })
   const claude = claudeService({ db, agents, hub, notify, projects: { forPath: () => null, rescan: () => {} } as unknown as ProjectsService })
   const assistant = assistantService({ db, hub, claude, notify })
-  const autopilot = autopilotService({ db, hub, claude, notify })
+  const autopilot = autopilotService({ db, hub, claude, sharedModels: sharedModelsService(db, agents), notify })
   let clock = Date.now()
   const follow = followService({ db, hub, agents, claude, assistant, autopilot, notify, now: () => clock })
   registerAssistantMcp({ agents, claude, assistant, projects: {} as ProjectsService, notify, follow })
