@@ -29,7 +29,7 @@ import { effortLevels, type ModelInfo } from './models'
 import { byFolder, commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, useOfferedModels, type PermissionMode, type Session } from './data'
 import { HARNESS, HARNESSES, harnessOf, type Harness } from './harness'
 import { modelsApi, projectModelsQuery, sharedModelsQuery } from '../shared-models/data'
-import { ProjectModelSummary } from '../shared-models/ModelSummary'
+import { ProjectModelSummary, thinkingLabel } from '../shared-models/ModelSummary'
 
 export function SessionsPage() {
   const me = useQuery(meQuery).data!
@@ -187,9 +187,10 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   const [project, setProject] = useState(initialProject ?? '')
   const [worktree, setWorktree] = useState(true)
   const [useOwnModel, setUseOwnModel] = useState(false)
+  const [pickedShare, setPickedShare] = useState<string>()
   const projectModels = useQuery({ ...projectModelsQuery(project), enabled: open && !!project })
-  const sharedOption = projectModels.data?.received[0]
-  const projectModel = useOwnModel ? undefined : sharedOption
+  const sharedOptions = projectModels.data?.received ?? []
+  const projectModel = useOwnModel ? undefined : sharedOptions.find((option) => option.id === pickedShare) ?? sharedOptions[0]
   const waitingForProject = !!project && projectModels.isLoading
   const setup = useQuery({ ...profilesQuery, enabled: !project || (open && !projectModel && !waitingForProject) })
   const waitingForSetup = !projectModel && setup.isLoading
@@ -223,6 +224,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
     setProject(initialProject ?? '')
     setSharing(null)
     setUseOwnModel(false)
+    setPickedShare(undefined)
   }, [open, initialPrompt, initialCwd, initialProject])
 
   const agent = HARNESS[harness]
@@ -299,19 +301,32 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
             <Field>
               <FieldLabel htmlFor="ns-project">Project</FieldLabel>
               <NativeSelect id="ns-project" value={project} disabled={create.isPending}
-                onChange={(e) => { setProject(e.target.value); setSharing(null); setUseOwnModel(false) }}>
+                onChange={(e) => { setProject(e.target.value); setSharing(null); setUseOwnModel(false); setPickedShare(undefined) }}>
                 <option value="">None, its own folder</option>
                 {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
               </NativeSelect>
             </Field>
           )}
-          {sharedOption && <Choice id="ns-model-source" label="Model access" value={useOwnModel ? 'my-models' : 'project-model'}
+          {!!sharedOptions.length && <Choice id="ns-model-source" label="Model access" value={useOwnModel ? 'my-models' : 'project-model'}
             onChange={(v) => setUseOwnModel(v === 'my-models')}
             options={[{ value: 'project-model', label: 'Project model' }, { value: 'my-models', label: 'My models' }]} />}
           {waitingForProject || waitingForSetup ? <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner />{waitingForProject ? 'Checking project model access…' : 'Loading agent settings…'}
           </p>
-            : projectModel ? <ProjectModelSummary model={projectModel} /> : <>
+            : projectModel ? <>
+              {sharedOptions.length > 1 && (
+                <Field>
+                  <FieldLabel htmlFor="ns-shared-model">Shared model</FieldLabel>
+                  <NativeSelect id="ns-shared-model" value={projectModel.id} disabled={create.isPending}
+                    onChange={(e) => setPickedShare(e.target.value)}>
+                    {sharedOptions.map((option) => (
+                      <option key={option.id} value={option.id}>{option.name} · {option.provider} · {thinkingLabel(option.effort)} thinking</option>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              )}
+              <ProjectModelSummary model={projectModel} />
+            </> : <>
               {project ? (
                 <Field orientation="horizontal">
                   <FieldContent>

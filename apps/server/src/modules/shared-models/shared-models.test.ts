@@ -10,6 +10,7 @@ import { sharedModelsService } from './service.ts'
 import { sharedModelsRoutes } from './routes.ts'
 
 const model = 'codex/custom-reasoner'
+const secondModel = 'antigravity/custom-chat'
 
 function fixture(t: TestContext) {
   const db = openDb(':memory:')
@@ -26,7 +27,10 @@ function fixture(t: TestContext) {
     async request<T>(username: string, message: object) {
       const input = message as Record<string, unknown>
       if (input.op === 'sharedModels.catalog') {
-        return { models: [{ value: model, displayName: 'Custom Reasoner', group: 'Codex', supportedEffortLevels: ['low', 'high'] }] } as T
+        return { models: [
+          { value: model, displayName: 'Custom Reasoner', group: 'Codex', supportedEffortLevels: ['low', 'high'] },
+          { value: secondModel, displayName: 'Custom Chat', group: 'Antigravity', supportedEffortLevels: ['low'] },
+        ] } as T
       }
       const reply = Promise.withResolvers<{ text: string }>()
       calls.push({ username, input, reply })
@@ -108,7 +112,7 @@ test('disablement invalidates grants and restart clears interrupted replies', as
   assert.equal(restarted.getChat(member, id).turns[0]?.reply, null)
 })
 
-test('a project model is offered in that project only, and each member gets one share there', async (t) => {
+test('a teammate can receive several model selections in one project and use each only there', async (t) => {
   const { db, admin, member, other, request, service, calls } = fixture(t)
   const addProject = db.prepare("insert into projects(id, slug, name, created_by, visibility) values (?, ?, ?, ?, ?)")
   addProject.run(1, 'app', 'App', admin.id, 'private')
@@ -119,25 +123,33 @@ test('a project model is offered in that project only, and each member gets one 
   db.prepare('insert into project_members values (1, ?)').run(member.id)
 
   const projectShare = await service.share(admin, selection)
+  const secondShare = await service.share(admin, { ...selection, model: secondModel })
+  const highShare = await service.share(admin, { ...selection, effort: 'high' })
   const personalShare = await service.share(admin, { model, effort: 'low', recipientId: member.id })
   const docsShare = await service.share(admin, { ...selection, project: 'docs' })
   assert.deepEqual(service.list(member).received, [personalShare])
-  assert.deepEqual(service.listProject(member, 'app').received, [projectShare])
+  assert.deepEqual(service.listProject(member, 'app').received, [projectShare, secondShare, highShare])
   assert.deepEqual(service.listProject(member, 'docs').received, [docsShare])
   assert.equal((await request('/projects/app', other)).status, 404)
-  assert.equal((await request('/grants', admin, 'POST', { ...selection, effort: 'high' })).status, 409)
-  assert.deepEqual(service.listProject(admin, 'app').recipients, [])
-  for (const [shareId, project] of [[projectShare.id, undefined], [projectShare.id, 'docs'], [personalShare.id, 'app']]) {
+  assert.equal((await request('/grants', admin, 'POST', selection)).status, 409)
+  const projectSettings = await (await request('/projects/app', admin)).json() as ReturnType<typeof service.listProject>
+  assert.deepEqual(projectSettings.recipients, [{ id: member.id, username: member.username, name: member.name }])
+  for (const [shareId, project] of [[projectShare.id, undefined], [secondShare.id, 'docs'], [personalShare.id, 'app']]) {
     assert.equal((await request('/chats', member, 'POST', { shareId, project })).status, 404)
   }
-  const response = await request('/chats', member, 'POST', { shareId: projectShare.id, project: 'app', firstMessage: 'Help with App.' })
+  const response = await request('/chats', member, 'POST', { shareId: secondShare.id, project: 'app', firstMessage: 'Help with App.' })
   assert.equal(response.status, 200)
   const { id } = await response.json() as { id: string }
   assert.deepEqual(service.getChat(member, id).chat.project, { slug: 'app', name: 'App' })
+  assert.deepEqual(service.getChat(member, id).chat.share, secondShare)
   assert.equal(service.getChat(member, id).turns[0]?.prompt, 'Help with App.')
+  assert.deepEqual(calls[0]!.input, { op: 'sharedModels.complete', model: secondModel, effort: 'low', prompt: 'Help with App.' })
   assert.throws(() => service.createChat(member, projectShare.id, 'app', 'Another prompt'), /finish replying/)
   assert.deepEqual(service.list(member).chats, [])
   assert.deepEqual(service.listProject(member, 'app').chats.map((chat) => chat.id), [id])
+  service.revoke(admin, projectShare.id)
+  assert.deepEqual(service.listProject(member, 'app').received, [secondShare, highShare])
+  assert.throws(() => service.createChat(member, projectShare.id, 'app'), /unavailable/)
   calls[0]!.reply.resolve({ text: 'Ready to help.' })
   await new Promise(setImmediate)
 })

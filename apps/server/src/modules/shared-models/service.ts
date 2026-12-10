@@ -52,7 +52,9 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
   const chats = `select ${fields}, c.id as chat_id, c.title, c.updated_at from shared_model_chats c join shared_models s on s.id = c.share_id ${joins}`
   const scope = '((?2 is null and s.project_only = 0) or s.project_id = ?2)'
   const q = {
-    received: db.prepare(`${shares} where s.recipient_id = ?1 and ${scope} and ${available} order by s.created_at desc, s.name`),
+    // Keep the first project share selected by default as more models are added.
+    received: db.prepare(`${shares} where s.recipient_id = ?1 and ${scope} and ${available}
+      order by case when ?2 is null then -s.created_at else s.rowid end, s.name`),
     sent: db.prepare(`${shares} where s.admin_id = ?1 and ${scope} and s.revoked_at is null and r.disabled_at is null order by s.created_at desc, r.name`),
     owned: db.prepare(`${chats} where s.recipient_id = ?1 and ${scope} order by c.updated_at desc, c.rowid desc`),
     chat: db.prepare(`${chats} where c.id = ? and s.recipient_id = ?`),
@@ -148,9 +150,8 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     listProject(user: User, slug: string) {
       const project = requireProject(user, slug)
       const shares = list(user, project.id)
-      const alreadyShared = new Set(shares.sent.map((s) => s.recipientId))
       const recipients = user.role === 'admin'
-        ? (q.projectRecipients.all(project.id, user.id) as Pick<User, 'id' | 'username' | 'name'>[]).filter((u) => !alreadyShared.has(u.id))
+        ? q.projectRecipients.all(project.id, user.id) as Pick<User, 'id' | 'username' | 'name'>[]
         : []
       return { ...shares, recipients, archived: Boolean(project.archived) }
     },
@@ -171,7 +172,7 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
       const { changes } = q.insert.run(id, admin.id, selection.recipientId, offered.value,
         selection.name || offered.displayName, offered.group, selection.effort, project?.id ?? null, project ? 1 : 0)
       if (!changes) throw new AppError(409, 'already_shared', project
-        ? 'This member already has a shared model for this project.'
+        ? 'This model and thinking level are already shared with this member in this project.'
         : 'This model and thinking level are already shared with this member.')
       return shareDto(q.share.get(id, selection.recipientId) as ShareRow)
     },

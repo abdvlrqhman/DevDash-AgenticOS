@@ -11,11 +11,10 @@ import type { ProjectModels } from './data'
 export function ProjectModelAccess({ slug, name, models }: { slug: string; name: string; models: ProjectModels }) {
   const me = useQuery(meQuery).data
   const [sharing, setSharing] = useState(false)
-  const model = models.received[0]
   return (
     <>
       {me?.role === 'admin' && (
-        <Section title="Project model access" description="Give a member access to one model in this project."
+        <Section title="Project model access" description="Share models for sessions in this project."
           action={<Button size="sm" variant="outline" disabled={models.archived || !models.recipients.length} onClick={() => setSharing(true)}>
             <Share2 />Share a model
           </Button>}>
@@ -25,7 +24,13 @@ export function ProjectModelAccess({ slug, name, models }: { slug: string; name:
           )}
         </Section>
       )}
-      {model && <Section title="Your project model"><ProjectModelSummary model={model} /></Section>}
+      {!!models.received.length && (
+        <Section title={models.received.length === 1 ? 'Your project model' : 'Your project models'}>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {models.received.map((model) => <li key={model.id}><ProjectModelSummary model={model} /></li>)}
+          </ul>
+        </Section>
+      )}
       {sharing && me && (
         <ShareModelDialog adminId={me.id} close={() => setSharing(false)} project={{ slug, name, recipients: models.recipients }} />
       )}

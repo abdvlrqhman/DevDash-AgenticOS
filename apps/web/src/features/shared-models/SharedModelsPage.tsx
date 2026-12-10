@@ -109,7 +109,7 @@ export function ModelGrants({ grants }: { grants: SentModel[] }) {
               <p className="truncate text-sm font-medium">{model.name} <span className="font-normal text-muted-foreground">· {model.recipientName}</span></p>
               <p className="mt-0.5 truncate text-xs text-muted-foreground">{model.provider} · {thinkingLabel(model.effort)} thinking · {model.model}{!model.available && ' · Paused'}</p>
             </div>
-            <Button size="icon-sm" variant="ghost" title="Revoke access" aria-label={`Revoke ${model.name} for ${model.recipientName}`}
+            <Button size="icon-sm" variant="ghost" title="Revoke access" aria-label={`Revoke ${model.name} for ${model.recipientName} (${thinkingLabel(model.effort)} thinking)`}
               disabled={revoke.isPending} onClick={() => void revokeShare(model)}><X /></Button>
           </li>
         ))}
