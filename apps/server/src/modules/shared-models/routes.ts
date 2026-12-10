@@ -7,6 +7,11 @@ import type { SharedModelsService } from './service.ts'
 const ModelId = z.string().trim().max(160).regex(/^[^/\s]+\/.+$/, 'Choose a T3 Code provider/model ID.')
 const Project = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/)
 const MessageText = z.string().trim().min(1).max(16_000)
+const ModelSettings = z.object({
+  model: ModelId,
+  name: z.string().trim().max(80).optional(),
+  effort: z.string().trim().min(1).max(160).nullable(),
+})
 
 export function sharedModelsRoutes(service: SharedModelsService, mw: ReturnType<typeof authMiddleware>) {
   return new Hono<AuthEnv>()
@@ -15,11 +20,12 @@ export function sharedModelsRoutes(service: SharedModelsService, mw: ReturnType<
     .get('/projects/:slug', (c) => c.json(service.listProject(c.get('user'), c.req.param('slug'))))
     .get('/catalog', mw.requireAdmin, query(z.object({ model: ModelId.optional() })), async (c) =>
       c.json({ models: await service.catalog(c.get('user'), c.req.valid('query').model) }))
-    .post('/grants', mw.requireAdmin, json(z.object({
-      recipientId: z.number().int().positive(), model: ModelId, name: z.string().trim().max(80).optional(),
-      effort: z.string().trim().min(1).max(160).nullable(),
+    .post('/grants', mw.requireAdmin, json(ModelSettings.extend({
+      recipientId: z.number().int().positive(),
       project: Project.optional(),
     })), async (c) => c.json({ share: await service.share(c.get('user'), c.req.valid('json')) }))
+    .patch('/grants/:id', mw.requireAdmin, json(ModelSettings.partial().strict()), async (c) =>
+      c.json({ share: await service.edit(c.get('user'), c.req.param('id'), c.req.valid('json')) }))
     .delete('/grants/:id', mw.requireAdmin, (c) => c.json(service.revoke(c.get('user'), c.req.param('id'))))
     .post('/chats', json(z.object({ shareId: z.uuid(), project: Project.optional(), firstMessage: MessageText.optional() })), (c) => {
       const { shareId, project, firstMessage } = c.req.valid('json')

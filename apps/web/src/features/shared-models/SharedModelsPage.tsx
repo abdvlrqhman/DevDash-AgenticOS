@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRight, MessageSquare, Plus, Share2, X } from 'lucide-react'
+import { ArrowUpRight, MessageSquare, Pencil, Plus, Share2, X } from 'lucide-react'
 import { confirmAction } from '@/components/app/confirm'
 import { NativeSelect } from '@/components/app/native-select'
 import { PageBody, PageHeader, Section } from '@/components/app/page'
@@ -79,13 +79,14 @@ export function SharedModelsPage() {
           <p className="rounded-2xl bg-surface p-4 text-sm text-muted-foreground">Models shared with you by an admin will appear here.</p>
         )}
       </PageBody>
-      {sharing && <ShareModelDialog adminId={me.id} close={() => setSharing(false)} />}
+      {sharing && <ShareModelDialog close={() => setSharing(false)} />}
     </>
   )
 }
 
 export function ModelGrants({ grants }: { grants: SentModel[] }) {
   const qc = useQueryClient()
+  const [editing, setEditing] = useState<SentModel>()
   const revoke = useMutation({
     mutationFn: (id: string) => unwrap(modelsApi.grants[':id'].$delete({ param: { id } })),
     onSuccess: () => {
@@ -109,12 +110,17 @@ export function ModelGrants({ grants }: { grants: SentModel[] }) {
               <p className="truncate text-sm font-medium">{model.name} <span className="font-normal text-muted-foreground">· {model.recipientName}</span></p>
               <p className="mt-0.5 truncate text-xs text-muted-foreground">{model.provider} · {thinkingLabel(model.effort)} thinking · {model.model}{!model.available && ' · Paused'}</p>
             </div>
-            <Button size="icon-sm" variant="ghost" title="Revoke access" aria-label={`Revoke ${model.name} for ${model.recipientName} (${thinkingLabel(model.effort)} thinking)`}
-              disabled={revoke.isPending} onClick={() => void revokeShare(model)}><X /></Button>
+            <div className="flex shrink-0 gap-1">
+              <Button size="icon-sm" variant="ghost" title="Edit shared model" aria-label={`Edit ${model.name} for ${model.recipientName} (${thinkingLabel(model.effort)} thinking)`}
+                disabled={!model.available || revoke.isPending} onClick={() => setEditing(model)}><Pencil /></Button>
+              <Button size="icon-sm" variant="ghost" title="Revoke access" aria-label={`Revoke ${model.name} for ${model.recipientName} (${thinkingLabel(model.effort)} thinking)`}
+                disabled={revoke.isPending} onClick={() => void revokeShare(model)}><X /></Button>
+            </div>
           </li>
         ))}
       </ul>
       <ErrorAlert error={revoke.error} />
+      {editing && <ShareModelDialog editing={editing} close={() => setEditing(undefined)} />}
     </>
   )
 }
@@ -139,18 +145,21 @@ export function SharedChats({ chats }: { chats: SharedChat[] }) {
   )
 }
 
-export function ShareModelDialog({ adminId, close, project }: {
-  adminId: number; close: () => void; project?: { slug: string; name: string; recipients: ProjectModels['recipients'] }
+export function ShareModelDialog({ close, project, editing }: {
+  close: () => void
+  project?: { slug: string; name: string; recipients: ProjectModels['recipients'] }
+  editing?: SentModel
 }) {
   const qc = useQueryClient()
+  const adminId = useQuery(meQuery).data?.id
   const [recipient, setRecipient] = useState('')
-  const [name, setName] = useState('')
-  const [model, setModel] = useState('')
-  const [effort, setEffort] = useState<string | null>(null)
+  const [name, setName] = useState(editing?.name ?? '')
+  const [model, setModel] = useState(editing?.model ?? '')
+  const [effort, setEffort] = useState<string | null>(editing?.effort ?? null)
   const [custom, setCustom] = useState(false)
-  const [lookup, setLookup] = useState('')
+  const [lookup, setLookup] = useState(editing?.model ?? '')
   const id = model.trim()
-  const members = useQuery({ queryKey: ['members'], queryFn: () => unwrap(api.api.members.$get()), enabled: !project })
+  const members = useQuery({ queryKey: ['members'], queryFn: () => unwrap(api.api.members.$get()), enabled: !project && !editing })
   const catalog = useQuery({
     queryKey: ['shared-models', 'catalog', lookup],
     queryFn: () => unwrap(modelsApi.catalog.$get({ query: { model: lookup || undefined } })),
@@ -160,37 +169,50 @@ export function ShareModelDialog({ adminId, close, project }: {
   const myDefault = profiles.data?.defaults
   const models = catalog.data?.models ?? []
   const selected = models.find((entry) => entry.value === id)
+  const provider = selected?.group ?? (editing?.model === id ? editing.provider : undefined)
   const defaultModel = myDefault?.harness === 't3code' ? models.find((entry) => entry.value === myDefault.model) : undefined
   const recipients = project?.recipients ?? members.data?.users.filter((user) => user.id !== adminId) ?? []
-  const share = useMutation({
-    mutationFn: () => unwrap(modelsApi.grants.$post({ json: {
-      recipientId: Number(recipient), model: id, effort, name: name.trim(), project: project?.slug,
-    } })),
+  const selectionChanged = !editing || id !== editing.model || effort !== editing.effort
+  const nameChanged = !!editing && name.trim() !== editing.name
+  const save = useMutation({
+    mutationFn: () => {
+      if (editing) {
+        return unwrap(modelsApi.grants[':id'].$patch({ param: { id: editing.id }, json: {
+          ...(selectionChanged && { model: id, effort }),
+          ...(nameChanged && { name: name.trim() }),
+        } }))
+      }
+      return unwrap(modelsApi.grants.$post({ json: {
+        recipientId: Number(recipient), model: id, effort, name: name.trim(), project: project?.slug,
+      } }))
+    },
     onSuccess: () => {
       void qc.invalidateQueries(sharedModelsQuery)
-      toast.success('Model shared')
+      toast.success(editing ? 'Shared model updated' : 'Model shared')
       close()
     },
   })
-  const canShare = !!recipient && !!selected && !share.isPending
+  const canSave = !save.isPending && (!!selected || !selectionChanged) && (editing ? selectionChanged || nameChanged : !!recipient)
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (canShare) share.mutate()
+    if (canSave) save.mutate()
   }
 
   return (
-    <ResponsiveDialog open onOpenChange={(value) => !value && close()} title={project ? `Share a model in ${project.name}` : 'Share a model'}
-      description={project ? 'This member can use the model in private text sessions started in this project.'
+    <ResponsiveDialog open onOpenChange={(value) => !value && close()}
+      title={editing ? 'Edit shared model' : project ? `Share a model in ${project.name}` : 'Share a model'}
+      description={editing ? `Future messages in ${editing.recipientName}’s shared chats use these settings.`
+        : project ? 'This member can use the model in private text sessions started in this project.'
         : 'Choose one of your T3 Code models and who can use it in a private text chat.'}>
       <form onSubmit={submit}>
         <FieldGroup className="gap-4">
-          <Field>
+          {!editing && <Field>
             <FieldLabel htmlFor="share-recipient">Share with</FieldLabel>
             <NativeSelect id="share-recipient" value={recipient} onChange={(e) => setRecipient(e.target.value)} required>
               <option value="">{!project && members.isPending ? 'Loading members…' : project ? 'Choose a project member' : 'Choose a team member'}</option>
               {recipients.map((user) => <option key={user.id} value={user.id}>{user.name} (@{user.username})</option>)}
             </NativeSelect>
-          </Field>
+          </Field>}
           <Field>
             <div className="flex items-center justify-between gap-2">
               <FieldLabel htmlFor="share-model">Model</FieldLabel>
@@ -202,13 +224,13 @@ export function ShareModelDialog({ adminId, close, project }: {
                 }}>Use my default</Button>
               )}
             </div>
-            {catalog.isPending && !custom ? (
+            {catalog.isPending && !custom && !editing ? (
               <p className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />Loading your connected models…</p>
             ) : (
               <ModelField id="share-model" harness="t3code" models={models} value={model} custom={custom} onCustom={setCustom} hideDefault
-                onChange={(value) => { setModel(value); setEffort(null) }} note={selected?.group ?? ''} />
+                onChange={(value) => { setModel(value); if (value !== model) setEffort(null) }} note={selected?.group ?? ''} />
             )}
-            {selected && <FieldDescription>Provider · {selected.group}</FieldDescription>}
+            {provider && <FieldDescription>Provider · {provider}</FieldDescription>}
             {custom && !selected && (
               <Button type="button" variant="outline" size="sm" className="self-start" disabled={!/^[^/\s]+\/.+/.test(id) || id.length > 160 || catalog.isFetching}
                 onClick={() => { if (lookup === id) void catalog.refetch(); else setLookup(id) }}>
@@ -225,9 +247,9 @@ export function ShareModelDialog({ adminId, close, project }: {
             <FieldLabel htmlFor="share-name">Display name <span className="font-normal text-muted-foreground">(optional)</span></FieldLabel>
             <Input id="share-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={selected?.displayName || 'Use the model name'} maxLength={80} />
           </Field>
-          <ErrorAlert error={members.error || catalog.error || share.error} />
-          <Button type="submit" className="h-9" disabled={!canShare}>
-            {share.isPending ? <Spinner /> : <Share2 />}Share model
+          <ErrorAlert error={members.error || catalog.error || save.error} />
+          <Button type="submit" className="h-9" disabled={!canSave}>
+            {save.isPending ? <Spinner /> : editing ? <Pencil /> : <Share2 />}{editing ? 'Save changes' : 'Share model'}
           </Button>
         </FieldGroup>
       </form>

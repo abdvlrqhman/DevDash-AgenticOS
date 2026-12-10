@@ -32,7 +32,7 @@ export function ProjectModelAccess({ slug, name, models }: { slug: string; name:
         </Section>
       )}
       {sharing && me && (
-        <ShareModelDialog adminId={me.id} close={() => setSharing(false)} project={{ slug, name, recipients: models.recipients }} />
+        <ShareModelDialog close={() => setSharing(false)} project={{ slug, name, recipients: models.recipients }} />
       )}
     </>
   )

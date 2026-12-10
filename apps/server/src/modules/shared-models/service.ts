@@ -15,7 +15,8 @@ type ShareRow = {
 type ProjectRow = { id: number; slug: string; name: string; archived: 0 | 1 }
 type ChatRow = { chat_id: string; title: string | null; updated_at: number }
 type Turn = { id: string; prompt: string; reply: string | null; status: 'working' | 'completed' | 'failed' }
-type Selection = { model: string; name?: string; effort: string | null; recipientId: number; project?: string }
+type ModelSettings = { model: string; name?: string; effort: string | null }
+type Selection = ModelSettings & { recipientId: number; project?: string }
 
 const shareDto = (s: ShareRow) => ({
   id: s.id, name: s.name, model: s.model, provider: s.provider, effort: s.effort, available: Boolean(s.available),
@@ -27,6 +28,9 @@ const chatDto = (s: ShareRow & ChatRow) => ({
 })
 
 const shareMissing = () => new AppError(404, 'share_not_found', 'This shared model is unavailable.')
+const duplicateShare = (project: boolean) => new AppError(409, 'already_shared', project
+  ? 'This model and thinking level are already shared with this member in this project.'
+  : 'This model and thinking level are already shared with this member.')
 
 function transcript(prompt: string, turns: Pick<Turn, 'prompt' | 'reply'>[]) {
   const history: { role: string; content: string }[] = []
@@ -59,6 +63,7 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     owned: db.prepare(`${chats} where s.recipient_id = ?1 and ${scope} order by c.updated_at desc, c.rowid desc`),
     chat: db.prepare(`${chats} where c.id = ? and s.recipient_id = ?`),
     share: db.prepare(`${shares} where s.id = ? and s.recipient_id = ? and ${available}`),
+    editable: db.prepare(`${shares} where s.id = ? and s.admin_id = ? and ${available}`),
     recipient: db.prepare('select 1 from users where id = ? and disabled_at is null'),
     project: db.prepare(`select p.id, p.slug, p.name, p.archived from projects p where p.slug = ?1 and p.deleted_at is null and ${worksInSql('p', '?2')}`),
     projectRecipients: db.prepare(`select u.id, u.username, u.name from users u join projects p on p.id = ? and p.deleted_at is null and p.archived = 0
@@ -66,6 +71,7 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     admin: db.prepare("select 1 from users where id = ? and role = 'admin' and disabled_at is null"),
     insert: db.prepare(`insert into shared_models(id, admin_id, recipient_id, model, name, provider, effort, project_id, project_only)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing`),
+    edit: db.prepare('update or ignore shared_models set model = ?, name = ?, provider = ?, effort = ? where id = ? and admin_id = ? and revoked_at is null'),
     revoke: db.prepare('update shared_models set revoked_at = unixepoch() where id = ? and admin_id = ? and revoked_at is null'),
     createChat: db.prepare('insert into shared_model_chats(id, share_id) values (?, ?)'),
     discardChat: db.prepare('delete from shared_model_chats where id = ?'),
@@ -99,6 +105,20 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     return models.map(({ value, displayName, group, supportedEffortLevels }) => ({
       value, displayName, group, supportedEffortLevels,
     }))
+  }
+  const validateModel = async (admin: User, model: string, effort: string | null) => {
+    const offered = (await catalog(admin, model)).find((entry) => entry.value === model)
+    if (!offered) throw new AppError(400, 'bad_model', 'Choose a shareable model from your connected T3 Code providers.')
+    if (effort && !offered.supportedEffortLevels.includes(effort)) {
+      throw new AppError(400, 'bad_effort', 'Choose a thinking level offered by this model.')
+    }
+    return offered
+  }
+  const editable = (admin: User, id: string) => {
+    requireAdmin(admin)
+    const share = q.editable.get(id, admin.id) as ShareRow | undefined
+    if (!share) throw shareMissing()
+    return share
   }
   const findChat = (user: User, id: string) => {
     const chat = q.chat.get(id, user.id) as (ShareRow & ChatRow) | undefined
@@ -159,11 +179,7 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
       requireAdmin(admin)
       const project = selection.project ? requireProject(admin, selection.project) : null
       requireRecipient(selection.recipientId, admin, project)
-      const offered = (await catalog(admin, selection.model)).find((model) => model.value === selection.model)
-      if (!offered) throw new AppError(400, 'bad_model', 'Choose a shareable model from your connected T3 Code providers.')
-      if (selection.effort && !offered.supportedEffortLevels.includes(selection.effort)) {
-        throw new AppError(400, 'bad_effort', 'Choose a thinking level offered by this model.')
-      }
+      const offered = await validateModel(admin, selection.model, selection.effort)
       requireAdmin(admin)
       const current = project ? requireProject(admin, project.slug) : null
       if (current?.id !== project?.id) throw new AppError(404, 'not_found', 'There is no such project.')
@@ -171,10 +187,23 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
       const id = randomUUID()
       const { changes } = q.insert.run(id, admin.id, selection.recipientId, offered.value,
         selection.name || offered.displayName, offered.group, selection.effort, project?.id ?? null, project ? 1 : 0)
-      if (!changes) throw new AppError(409, 'already_shared', project
-        ? 'This model and thinking level are already shared with this member in this project.'
-        : 'This model and thinking level are already shared with this member.')
+      if (!changes) throw duplicateShare(!!project)
       return shareDto(q.share.get(id, selection.recipientId) as ShareRow)
+    },
+    async edit(admin: User, id: string, updates: Partial<ModelSettings>) {
+      const previous = editable(admin, id)
+      const model = updates.model ?? previous.model
+      const effort = updates.effort === undefined ? (model === previous.model ? previous.effort : null) : updates.effort
+      const selectionChanged = model !== previous.model || effort !== previous.effort
+      const offered = selectionChanged || updates.name === '' ? await validateModel(admin, model, effort) : null
+      const current = editable(admin, id)
+      if (current.model !== previous.model || current.effort !== previous.effort || current.name !== previous.name || current.provider !== previous.provider) {
+        throw new AppError(409, 'share_changed', 'This shared model changed while you were editing. Open it again to see the latest settings.')
+      }
+      const name = updates.name === '' ? offered?.displayName ?? previous.name : updates.name ?? previous.name
+      const { changes } = q.edit.run(model, name, offered?.group ?? previous.provider, effort, id, admin.id)
+      if (!changes) throw duplicateShare(!!previous.project_only)
+      return shareDto(editable(admin, id))
     },
     revoke(admin: User, id: string) {
       requireAdmin(admin)

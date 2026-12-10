@@ -176,3 +176,46 @@ test('project access is checked again for existing chats and purged grants stay 
   assert.throws(() => service.createChat(member, grant.id), /unavailable/)
   assert.equal((await request(`/chats/${id}`, member)).status, 404)
 })
+
+test('only the sharing admin can edit a grant and later replies use the updated model', async (t) => {
+  const { db, admin, member, other, request, service, calls } = fixture(t)
+  db.prepare("insert into projects(id, slug, name, created_by) values (1, 'app', 'App', ?)").run(admin.id)
+  const settings = { model, effort: 'low', recipientId: member.id, project: 'app' }
+  const grant = await service.share(admin, settings)
+  const alternative = await service.share(admin, { ...settings, effort: 'high' })
+  const { id } = service.createChat(member, grant.id, 'app', 'First message')
+  const url = `/grants/${grant.id}`
+  assert.equal((await request(url, member, 'PATCH', { name: 'Member edit' })).status, 403)
+  assert.equal((await request(url, other, 'PATCH', { name: 'Other admin edit' })).status, 404)
+  assert.equal((await request(url, admin, 'PATCH', { project: 'docs' })).status, 400)
+  assert.equal((await request(url, admin, 'PATCH', { recipientId: other.id })).status, 400)
+  assert.equal((await request(url, admin, 'PATCH', { effort: 'high' })).status, 409)
+  assert.equal((await request(url, admin, 'PATCH', { model: secondModel, effort: 'high' })).status, 400)
+
+  const changed = await request(url, admin, 'PATCH', { model: secondModel, effort: 'low', name: 'App Assistant' })
+  assert.equal(changed.status, 200)
+  const expected = { ...grant, model: secondModel, effort: 'low', provider: 'Antigravity', name: 'App Assistant' }
+  assert.deepEqual(await changed.json(), { share: expected })
+  assert.deepEqual(service.listProject(member, 'app').received, [expected, alternative])
+  assert.deepEqual(service.list(member).received, [])
+  assert.equal(calls[0]!.input.model, model)
+  calls[0]!.reply.resolve({ text: 'First reply' })
+  await new Promise(setImmediate)
+  assert.equal(service.getChat(member, id).turns[0]?.reply, 'First reply')
+  assert.deepEqual(service.getChat(member, id).chat.share, expected)
+
+  service.post(member, id, randomUUID(), 'Follow-up')
+  assert.equal(calls[1]!.input.model, secondModel)
+  assert.equal(calls[1]!.input.effort, 'low')
+  calls[1]!.reply.resolve({ text: 'Second reply' })
+  await new Promise(setImmediate)
+})
+
+test('a concurrent revocation wins over a model edit waiting for validation', async (t) => {
+  const { admin, member, service } = fixture(t)
+  const grant = await service.share(admin, { model, effort: null, recipientId: member.id })
+  const pending = assert.rejects(service.edit(admin, grant.id, { model: secondModel }), /unavailable/)
+  service.revoke(admin, grant.id)
+  await pending
+  assert.deepEqual(service.list(member).received, [])
+})
