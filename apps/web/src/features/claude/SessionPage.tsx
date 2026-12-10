@@ -38,7 +38,7 @@ import { createLiveText, type LiveTextStore } from './live-text'
 import { useArchiveSession } from './ArchiveSession'
 import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
-import { SessionAside, SessionUsageSection } from './SessionAside'
+import { SessionAside, SessionDetailsSection, SessionUsageSection } from './SessionAside'
 import { PlanUsage, sessionUsageQuery } from './Usage'
 import { agentCapabilities, agentName, HARNESS, harnessOf } from './harness'
 import { servicesQuery, stateOf } from '../services/data'
@@ -503,18 +503,15 @@ function CodingSessionAside({ s, blocks, isOwner, working }: { s: Session; block
           <PlanUsage profile={s.profile} sessionId={s.id} limits={HARNESS[harnessOf(s)].planLimits} harness={harnessOf(s)} model={s.model} working={working} />
         </SessionUsageSection>
       )}
-      <section className="flex flex-col gap-2">
-        <h2 className="font-medium">Details</h2>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-          <dt className="text-muted-foreground">Folder</dt><dd className="truncate font-mono" title={s.cwd}>{shortPath(s.cwd, s.owner.username)}</dd>
-          <dt className="text-muted-foreground">Agent</dt><dd>{HARNESS[harnessOf(s)].label}</dd>
-          <dt className="text-muted-foreground">Profile</dt><dd>{s.profile}</dd>
-          <dt className="text-muted-foreground">Model</dt><dd>{s.model ?? `${HARNESS[harnessOf(s)].label}'s default`}</dd>
-          <dt className="text-muted-foreground">Permissions</dt><dd>{modeLabel(s.permissionMode)}</dd>
-          <dt className="text-muted-foreground">Owner</dt><dd>{s.owner.name}</dd>
-          <dt className="text-muted-foreground">Started</dt><dd>{new Date(s.createdAt * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
-        </dl>
-      </section>
+      <SessionDetailsSection>
+        <dt className="text-muted-foreground">Folder</dt><dd className="truncate font-mono" title={s.cwd}>{shortPath(s.cwd, s.owner.username)}</dd>
+        <dt className="text-muted-foreground">Agent</dt><dd>{HARNESS[harnessOf(s)].label}</dd>
+        <dt className="text-muted-foreground">Profile</dt><dd>{s.profile}</dd>
+        <dt className="text-muted-foreground">Model</dt><dd>{s.model ?? `${HARNESS[harnessOf(s)].label}'s default`}</dd>
+        <dt className="text-muted-foreground">Permissions</dt><dd>{modeLabel(s.permissionMode)}</dd>
+        <dt className="text-muted-foreground">Owner</dt><dd>{s.owner.name}</dd>
+        <dt className="text-muted-foreground">Started</dt><dd>{new Date(s.createdAt * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
+      </SessionDetailsSection>
     </SessionAside>
   )
 }

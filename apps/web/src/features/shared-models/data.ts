@@ -26,6 +26,13 @@ export const sharedModelChatQuery = (id: string) => queryOptions({
   queryKey: ['shared-model-chat', id],
   queryFn: () => unwrap(modelsApi.chats[':id'].$get({ param: { id } })),
 })
+export const sharedModelLimitsQuery = (id: string, model: string) => queryOptions({
+  queryKey: ['shared-model-chat-limits', id, model],
+  queryFn: () => unwrap(modelsApi.chats[':id'].limits.$get({ param: { id } })),
+  staleTime: 10_000,
+  refetchInterval: 20_000,
+  retry: false,
+})
 export type SharedModel = InferResponseType<typeof modelsApi.$get>['received'][number]
 export type SharedModelOption = InferResponseType<typeof modelsApi.options.$get>['models'][number]
 export type SentModel = InferResponseType<typeof modelsApi.$get>['sent'][number]

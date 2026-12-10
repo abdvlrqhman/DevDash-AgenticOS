@@ -10,10 +10,11 @@ import { Textarea } from '@/components/ui/textarea'
 import { ApiError, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
 import { Prose } from '../claude/Prose'
-import { SessionAside, SessionUsageSection } from '../claude/SessionAside'
+import { SessionAside, SessionDetailsSection, SessionUsageSection } from '../claude/SessionAside'
 import { SessionUsage } from '../claude/SessionUsage'
 import { modelsApi, sharedModelChatQuery, sharedModelsQuery } from './data'
 import { SharedFromAdmin, thinkingLabel } from './ModelSummary'
+import { SharedModelLimits } from './SharedModelLimits'
 
 export function SharedModelChatPage() {
   const { id } = useParams({ from: '/app/sessions/shared-models/$id' })
@@ -56,8 +57,22 @@ export function SharedModelChat({ id, header }: { id: string; header?: (usageBut
   }, [latest?.id, latest?.status])
 
   const usageSummary = usage && (
-    <SessionUsage turns={usage.completedReplies} tokens={{ total: usage.totalTokens, meteredTurns: usage.meteredReplies }}
-      cost={usage.estimatedCostUsd} estimated pricedTurns={usage.pricedReplies} />
+    <div className="flex min-w-0 flex-col gap-4">
+      <SessionUsage turns={usage.completedReplies} tokens={{ total: usage.totalTokens, meteredTurns: usage.meteredReplies }}
+        cost={usage.estimatedCostUsd} estimated pricedTurns={usage.pricedReplies} />
+      {chat?.share.available && <SharedModelLimits id={id} model={chat.share.model} />}
+    </div>
+  )
+  const details = chat && (
+    <SessionDetailsSection>
+      {chat.project && <><dt className="text-muted-foreground">Project</dt><dd className="break-words">{chat.project.name}</dd></>}
+      <dt className="text-muted-foreground">Agent</dt><dd>T3 Code</dd>
+      <dt className="text-muted-foreground">Provider</dt><dd className="break-words">{chat.share.provider}</dd>
+      <dt className="text-muted-foreground">Model</dt><dd className="font-mono [overflow-wrap:anywhere]">{chat.share.model}</dd>
+      <dt className="text-muted-foreground">Thinking level</dt><dd>{thinkingLabel(chat.share.effort)}</dd>
+      <dt className="text-muted-foreground">Last activity</dt>
+      <dd>{new Date(chat.updatedAt * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
+    </SessionDetailsSection>
   )
   const usageButton = usageSummary && (
     <Button variant="ghost" size="icon" className={header ? undefined : 'xl:hidden'} aria-label="Usage" title="Usage" onClick={() => setUsageOpen(true)}><Gauge /></Button>
@@ -114,11 +129,16 @@ export function SharedModelChat({ id, header }: { id: string; header?: (usageBut
             )}
           </PageBody>
         </div>
-        {!header && usageSummary && <SessionAside><SessionUsageSection>{usageSummary}</SessionUsageSection></SessionAside>}
+        {!header && chat && (
+          <SessionAside>
+            {usageSummary && <SessionUsageSection>{usageSummary}</SessionUsageSection>}
+            {details}
+          </SessionAside>
+        )}
       </div>
       {usageSummary && (
-        <ResponsiveDialog open={usageOpen} onOpenChange={setUsageOpen} title="Usage" description="Usage for completed replies in this session.">
-          <div className="text-sm">{usageSummary}</div>
+        <ResponsiveDialog open={usageOpen} onOpenChange={setUsageOpen} title="Usage" description="This session and the shared model’s remaining limits.">
+          <div className="flex flex-col gap-6 text-sm">{usageSummary}{details}</div>
         </ResponsiveDialog>
       )}
     </div>

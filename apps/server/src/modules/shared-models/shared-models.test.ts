@@ -11,6 +11,7 @@ import { sharedModelsRoutes } from './routes.ts'
 
 const model = 'codex/custom-reasoner'
 const secondModel = 'antigravity/custom-chat'
+const geminiModel = 'antigravity/gemini-4-neon'
 type ModelReply = { text: string; usage?: { totalTokens: number; estimatedCostUsd: number | null } }
 
 function fixture(t: TestContext) {
@@ -24,6 +25,7 @@ function fixture(t: TestContext) {
   })
   const [admin, member, other] = users as [User, User, User]
   const calls: { username: string; input: Record<string, unknown>; reply: ReturnType<typeof Promise.withResolvers<ModelReply>> }[] = []
+  const limitCalls: { username: string; reply: ReturnType<typeof Promise.withResolvers<unknown>> }[] = []
   const service = sharedModelsService(db, {
     async request<T>(username: string, message: object) {
       const input = message as Record<string, unknown>
@@ -31,7 +33,13 @@ function fixture(t: TestContext) {
         return { models: [
           { value: model, displayName: 'Custom Reasoner', group: 'Codex', supportedEffortLevels: ['low', 'high'] },
           { value: secondModel, displayName: 'Custom Chat', group: 'Antigravity', supportedEffortLevels: ['low'] },
+          { value: geminiModel, displayName: 'Gemini 4 Neon', group: 'Antigravity', supportedEffortLevels: ['low'] },
         ] } as T
+      }
+      if (input.op === 't3.usage.limits') {
+        const reply = Promise.withResolvers<unknown>()
+        limitCalls.push({ username, reply })
+        return await reply.promise as T
       }
       const reply = Promise.withResolvers<ModelReply>()
       calls.push({ username, input, reply })
@@ -48,7 +56,7 @@ function fixture(t: TestContext) {
     method, headers: { 'content-type': 'application/json', cookie: user ? `__Host-devdash=${user.username}` : '' },
     ...(body && { body: JSON.stringify(body) }),
   })
-  return { admin, member, other, calls, service, request, db }
+  return { admin, member, other, calls, limitCalls, service, request, db }
 }
 
 test('admins can share an exact model and effort with one member, who owns their conversations', async (t) => {
@@ -144,6 +152,62 @@ test('only the chat owner sees that chat’s recorded token and cost totals', as
   assert.deepEqual({ ...restarted.getChat(member, second).usage }, {
     totalTokens: 740, estimatedCostUsd: 0.5, completedReplies: 1, meteredReplies: 1, pricedReplies: 1,
   })
+})
+
+test('shared-chat limit responses contain only the current provider’s permitted window figures', async (t) => {
+  const { db, admin, member, other, service, request, limitCalls } = fixture(t)
+  db.prepare("insert into projects(id, slug, name, created_by, visibility) values (1, 'app', 'App', ?, 'private')").run(admin.id)
+  db.prepare('insert into project_members values (1, ?)').run(member.id)
+  const share = await service.share(admin, { model: geminiModel, effort: 'low', recipientId: member.id, project: 'app' })
+  const { id } = service.createChat(member, share.id, 'app')
+  const path = `/chats/${id}/limits`
+  assert.equal((await request(path)).status, 401)
+  assert.equal((await request(path, admin)).status, 404)
+  assert.equal((await request(path, other)).status, 404)
+  assert.equal(limitCalls.length, 0)
+
+  const privateLabel = 'billing-account@gmail.invalid'
+  const reset = '2026-12-12T10:00:00Z'
+  const window = (kind: string, remainingPercent: number, group?: string) => ({
+    id: privateLabel, kind, label: privateLabel, group, groupDetail: privateLabel,
+    remainingPercent, usedPercent: 100 - remainingPercent, resetsAt: reset, windowDurationMins: kind === 'session' ? 300 : 10080,
+  })
+  const account = (id: string, instanceId: string, windows: ReturnType<typeof window>[]) => ({
+    id, instanceId, driver: instanceId, email: privateLabel, plan: privateLabel, displayName: privateLabel,
+    externalUsage: { url: 'https://provider.test/' + privateLabel }, resetCredits: { availableCount: 2 },
+    windows,
+  })
+  const snapshot = {
+    connected: true, notices: [privateLabel], error: privateLabel,
+    accounts: [
+      account('quota:attached:other-account', 'antigravity', [window('session', 3), window('weekly', 4)]),
+      account('provider:codex', 'codex', [window('session', 81), window('weekly', 52)]),
+      account('provider:antigravity', 'antigravity', [
+        window('session', 97), window('session', 75, 'Claude & GPT models'), window('weekly', 6, 'Claude & GPT models'),
+        window('session', 37, 'Gemini models'), window('weekly', 0, 'Gemini models'), window('monthly', 55, 'Gemini models'),
+      ]),
+    ],
+  }
+  const pending = request(path, member)
+  await new Promise(setImmediate)
+  assert.equal(limitCalls[0]?.username, admin.username)
+  limitCalls[0]!.reply.resolve(snapshot)
+  const response = await pending
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store')
+  assert.deepEqual(await response.json(), { windows: [
+    { kind: 'session', remainingPercent: 37, resetsAt: '2026-12-12T10:00:00.000Z', windowDurationMins: 300 },
+    { kind: 'weekly', remainingPercent: 0, resetsAt: '2026-12-12T10:00:00.000Z', windowDurationMins: 10080 },
+  ] })
+  assert.equal(service.getChat(member, id).usage.completedReplies, 0)
+
+  const duringRevocation = request(path, member)
+  await new Promise(setImmediate)
+  service.revoke(admin, share.id)
+  limitCalls[1]!.reply.resolve(snapshot)
+  assert.deepEqual(await (await duringRevocation).json(), { windows: [] })
+  assert.deepEqual(await (await request(path, member)).json(), { windows: [] })
+  assert.equal(limitCalls.length, 2)
 })
 
 test('a teammate can receive several model selections in one project and use each only there', async (t) => {

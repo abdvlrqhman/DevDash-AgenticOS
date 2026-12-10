@@ -39,6 +39,10 @@ export function sharedModelsRoutes(service: SharedModelsService, mw: ReturnType<
       return c.json(service.createChat(c.get('user'), shareId, project, firstMessage))
     })
     .get('/chats/:id', (c) => c.json(service.getChat(c.get('user'), c.req.param('id'))))
+    .get('/chats/:id/limits', async (c) => {
+      c.header('Cache-Control', 'private, no-store')
+      return c.json(await service.limits(c.get('user'), c.req.param('id')))
+    })
     .post('/chats/:id/messages', json(z.object({ id: z.uuid(), text: MessageText })), (c) => {
       const { id, text } = c.req.valid('json')
       return c.json(service.post(c.get('user'), c.req.param('id'), id, text))

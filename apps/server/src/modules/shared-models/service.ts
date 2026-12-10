@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import type { T3LimitsResponse } from '../../../../agent/src/t3-usage.ts'
 import { transaction, type Db } from '../../core/db.ts'
 import { AppError, rateLimit } from '../../core/http.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import { promptTitle } from '../claude/service.ts'
 import { worksInSql } from '../projects/access.ts'
+import { sharedLimitWindows, type SharedLimitWindow } from './limits.ts'
 
 type CatalogModel = { value: string; displayName: string; group: string; supportedEffortLevels: string[] }
 type ShareRow = {
@@ -303,6 +305,16 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     getChat(user: User, id: string) {
       const chat = findChat(user, id)
       return { chat: chatDto(chat), turns: q.turns.all(id) as Turn[], usage: q.usage.get(id) as SessionUsage }
+    },
+    async limits(user: User, id: string): Promise<{ windows: SharedLimitWindow[] }> {
+      const chat = findChat(user, id)
+      if (!chat.available) return { windows: [] }
+      const snapshot = await agents.request<T3LimitsResponse>(chat.admin_username, { op: 't3.usage.limits' }, 35_000).catch(() => null)
+      const current = findChat(user, id)
+      const windows = current.available && current.model === chat.model && snapshot?.connected && Array.isArray(snapshot.accounts)
+        ? sharedLimitWindows(snapshot.accounts, chat.model)
+        : []
+      return { windows }
     },
     post,
   }

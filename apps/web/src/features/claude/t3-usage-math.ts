@@ -1,3 +1,5 @@
+import { matchAntigravityPoolGroup } from '../../../../../packages/agents/t3-limits.ts'
+
 export type T3UsageMetric = 'limits' | 'tokens' | 'price'
 export type T3UsagePeriod = 'day' | 'week' | 'month' | 'quarter'
 
@@ -216,7 +218,10 @@ export type WindowPace = {
   state: 'ahead' | 'even' | 'fast'
 }
 
-export function computeWindowPace(w: T3LimitWindowShape, nowMs = Date.now()): WindowPace | null {
+export function computeWindowPace<W extends Pick<T3LimitWindowShape, 'remainingPercent' | 'resetsAt' | 'windowDurationMins'>>(
+  w: W,
+  nowMs = Date.now(),
+): WindowPace | null {
   if (!w.resetsAt || !w.windowDurationMins || w.windowDurationMins <= 0) return null
   const resetMs = Date.parse(w.resetsAt)
   if (!Number.isFinite(resetMs)) return null
@@ -639,15 +644,6 @@ export function parseT3SessionModel(
     driver,
     modelSlug: effective,
   }
-}
-
-export function matchAntigravityPoolGroup(modelSlug: string | null | undefined): string | null {
-  if (!modelSlug) return null
-  const bare = modelSlug.slice(modelSlug.lastIndexOf('/') + 1).trim().toLowerCase()
-  if (!bare) return null
-  if (bare.startsWith('gemini') || bare === 'antigravity-default') return 'Gemini models'
-  if (bare.startsWith('claude') || bare.startsWith('gpt') || /^o[134](?:$|-)/.test(bare)) return 'Claude & GPT models'
-  return null
 }
 
 function matchGenericWindowGroup<W extends T3LimitWindowShape>(

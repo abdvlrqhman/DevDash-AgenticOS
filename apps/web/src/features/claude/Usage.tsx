@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
 import type { Harness } from './harness'
 import { SessionUsage } from './SessionUsage'
-import { LimitWindowRow } from './T3UsagePage'
+import { LimitWindowRow } from './LimitWindowRow'
 import {
   groupLimitWindows,
   providerColor,

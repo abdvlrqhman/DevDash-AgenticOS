@@ -16,3 +16,12 @@ export function SessionUsageSection({ children }: { children: ReactNode }) {
     </section>
   )
 }
+
+export function SessionDetailsSection({ children }: { children: ReactNode }) {
+  return (
+    <section aria-label="Details" className="flex flex-col gap-2">
+      <h2 className="font-medium">Details</h2>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">{children}</dl>
+    </section>
+  )
+}
