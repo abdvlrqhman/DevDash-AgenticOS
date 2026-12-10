@@ -15,6 +15,13 @@ type ShareRow = {
 type ProjectRow = { id: number; slug: string; name: string; archived: 0 | 1 }
 type ChatRow = { chat_id: string; title: string | null; updated_at: number }
 type Turn = { id: string; prompt: string; reply: string | null; status: 'working' | 'completed' | 'failed' }
+type SessionUsage = {
+  totalTokens: number | null
+  estimatedCostUsd: number | null
+  completedReplies: number
+  meteredReplies: number
+  pricedReplies: number
+}
 type ModelSettings = { model: string; name?: string; effort: string | null }
 type Selection = ModelSettings & { recipientId: number; project?: string }
 
@@ -77,12 +84,16 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     discardChat: db.prepare('delete from shared_model_chats where id = ?'),
     touch: db.prepare('update shared_model_chats set title = coalesce(title, ?), updated_at = unixepoch() where id = ?'),
     turns: db.prepare('select id, prompt, reply, status from shared_model_turns where chat_id = ? order by rowid'),
+    usage: db.prepare(`select sum(total_tokens) as totalTokens, sum(estimated_cost_usd) as estimatedCostUsd,
+      count(*) as completedReplies, count(total_tokens) as meteredReplies, count(estimated_cost_usd) as pricedReplies
+      from shared_model_turns where chat_id = ? and status = 'completed'`),
     context: db.prepare(`select prompt, reply from shared_model_turns where chat_id = ? and status = 'completed' order by rowid desc limit 16`),
     existingTurn: db.prepare('select prompt, chat_id from shared_model_turns where id = ?'),
     working: db.prepare(`select 1 from shared_model_turns t join shared_model_chats c on c.id = t.chat_id
       join shared_models s on s.id = c.share_id where s.recipient_id = ? and t.status = 'working' limit 1`),
     addTurn: db.prepare("insert into shared_model_turns(id, chat_id, prompt, status) values (?, ?, ?, 'working')"),
-    finishTurn: db.prepare("update shared_model_turns set status = ?, reply = ? where id = ? and status = 'working'"),
+    finishTurn: db.prepare(`update shared_model_turns set status = ?, reply = ?, total_tokens = ?, estimated_cost_usd = ?
+      where id = ? and status = 'working'`),
   }
   db.exec("update shared_model_turns set status = 'failed' where status = 'working'")
 
@@ -129,16 +140,27 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
   }
   const run = async (chat: ShareRow & ChatRow, id: string, prompt: string) => {
     let reply: string | null = null
+    let tokens: number | null = null
+    let cost: number | null = null
     try {
-      const { text } = await agents.request<{ text: string }>(chat.admin_username, {
+      const { text, usage } = await agents.request<{
+        text: string
+        usage?: { totalTokens?: number | null; estimatedCostUsd?: number | null } | null
+      }>(chat.admin_username, {
         op: 'sharedModels.complete', model: chat.model, effort: chat.effort, prompt,
       }, 180_000)
-      if (q.share.get(chat.id, chat.recipient_id)) reply = text.trim().slice(0, 40_000) || null
+      if (q.share.get(chat.id, chat.recipient_id)) {
+        reply = text.trim().slice(0, 40_000) || null
+        const total = usage?.totalTokens
+        const estimate = usage?.estimatedCostUsd
+        if (reply && typeof total === 'number' && total >= 0 && Number.isSafeInteger(total)) tokens = total
+        if (reply && typeof estimate === 'number' && estimate >= 0 && Number.isFinite(estimate)) cost = estimate
+      }
     } catch (err) {
       // Provider diagnostics can contain details about the admin's connection.
       console.error('Shared model completion failed', { share: chat.id, error: err instanceof AppError ? err.code : 'internal' })
     }
-    q.finishTurn.run(reply ? 'completed' : 'failed', reply, id)
+    q.finishTurn.run(reply ? 'completed' : 'failed', reply, tokens, cost, id)
   }
 
   const list = (user: User, projectId: number | null) => ({
@@ -226,7 +248,7 @@ export function sharedModelsService(db: Db, agents: Pick<AgentsService, 'request
     },
     getChat(user: User, id: string) {
       const chat = findChat(user, id)
-      return { chat: chatDto(chat), turns: q.turns.all(id) as Turn[] }
+      return { chat: chatDto(chat), turns: q.turns.all(id) as Turn[], usage: q.usage.get(id) as SessionUsage }
     },
     post,
   }

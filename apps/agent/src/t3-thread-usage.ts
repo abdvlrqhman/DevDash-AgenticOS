@@ -258,7 +258,7 @@ function selectRatesAt(
   return chosen
 }
 
-export function priceTurnTokens(opts: {
+type TurnPricing = {
   driver: string
   model: string | null
   speed?: 'standard' | 'fast' | 'ultrafast'
@@ -270,9 +270,15 @@ export function priceTurnTokens(opts: {
   table: Map<string, SpeedRates>
   overrides?: Map<string, SpeedRates>
   aliases?: Map<string, string>
-}): number {
+}
+
+export function priceTurnTokens(opts: TurnPricing): number {
+  return estimateTurnCost(opts) ?? 0
+}
+
+function estimateTurnCost(opts: TurnPricing): number | null {
   const rawModel = opts.model?.trim()
-  if (!rawModel) return 0
+  if (!rawModel) return null
   if (opts.driver === 'opencode') {
     const slash = rawModel.indexOf('/')
     const gw = slash !== -1 ? rawModel.slice(0, slash) : ''
@@ -293,7 +299,7 @@ export function priceTurnTokens(opts: {
     const prefix = OPENCODE_LITELLM_PREFIXES.get(prov)
     rate = (prefix ? lookupRate(opts.table, `${prefix}/${rest}`) : null) ?? lookupRate(opts.table, rest)
   }
-  if (!rate) return 0
+  if (!rate) return null
   const r = selectRatesAt(rate, opts.speed ?? 'standard', opts.contextTokens ?? 0)
   return (
     opts.uncachedInputTokens * r.inputCostPerToken
@@ -392,6 +398,43 @@ export function readT3DefaultModel(explicitBaseDir?: string): string | null {
   } catch {
     return null
   }
+}
+
+export type T3ReplyTokens = {
+  totalTokens?: number
+  inputTokens?: number
+  outputTokens?: number
+  cachedReadTokens?: number
+  cachedWriteTokens?: number
+}
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === 'number' && value >= 0 && Number.isSafeInteger(value)
+}
+
+export function sharedReplyUsage(driver: 'codex' | 'antigravity', model: string, usage?: T3ReplyTokens) {
+  if (!usage || !tokenCount(usage.totalTokens)) return null
+  const { totalTokens, inputTokens, outputTokens, cachedReadTokens = 0, cachedWriteTokens = 0 } = usage
+  let estimatedCostUsd: number | null = null
+  if (tokenCount(inputTokens) && tokenCount(outputTokens) && tokenCount(cachedReadTokens) && tokenCount(cachedWriteTokens)) {
+    // Both providers include thinking in output. The total reconciles whether input already includes cache tokens.
+    const billedInput = totalTokens - outputTokens
+    const cacheTokens = cachedReadTokens + cachedWriteTokens
+    if (billedInput >= cacheTokens && (billedInput === inputTokens || billedInput === inputTokens + cacheTokens)) {
+      try {
+        const { baseDir, uid } = resolveVerifiedBaseDir()
+        const pricing = loadCachedPricingAndSettings(baseDir, uid)
+        estimatedCostUsd = estimateTurnCost({
+          driver, model, contextTokens: billedInput, uncachedInputTokens: billedInput - cacheTokens,
+          cachedInputTokens: cachedReadTokens, cacheCreationTokens: cachedWriteTokens, outputTokens,
+          table: pricing.table, overrides: pricing.overrides, aliases: pricing.aliases,
+        })
+      } catch {
+        // Pricing cache availability never determines whether a model reply is delivered.
+      }
+    }
+  }
+  return { totalTokens, estimatedCostUsd }
 }
 
 function codexSpeedFromOptions(options: unknown): 'standard' | 'fast' | 'ultrafast' {

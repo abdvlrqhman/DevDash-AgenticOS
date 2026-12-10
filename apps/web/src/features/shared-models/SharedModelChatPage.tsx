@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useParams } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { InferResponseType } from 'hono/client'
 import { ArrowUp, MessageSquare } from 'lucide-react'
 import { PageBody, PageHeader } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
@@ -9,8 +10,41 @@ import { Textarea } from '@/components/ui/textarea'
 import { ApiError, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
 import { Prose } from '../claude/Prose'
+import { formatUsd } from '../claude/t3-usage-math'
 import { modelsApi, sharedModelsQuery } from './data'
 import { SharedFromAdmin, thinkingLabel } from './ModelSummary'
+
+type Usage = InferResponseType<typeof modelsApi.chats[':id']['$get']>['usage']
+const formatTokens = new Intl.NumberFormat()
+
+function SessionUsage({ usage }: { usage: Usage }) {
+  const { totalTokens, estimatedCostUsd, completedReplies, meteredReplies, pricedReplies } = usage
+  return (
+    <section aria-label="Session usage" className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 rounded-xl border bg-surface px-4 py-3">
+      <h2 className="text-sm font-medium">Session usage</h2>
+      <dl className="grid grow grid-cols-2 gap-4 sm:grow-0 sm:gap-8">
+        <div>
+          <dt className="text-xs text-muted-foreground">Total tokens</dt>
+          <dd className="text-sm font-semibold tabular-nums">
+            {totalTokens !== null ? formatTokens.format(totalTokens) : completedReplies ? 'Unavailable' : '—'}
+          </dd>
+          {meteredReplies > 0 && meteredReplies < completedReplies && (
+            <dd className="text-xs text-muted-foreground">{meteredReplies} of {completedReplies} replies</dd>
+          )}
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">Estimated cost</dt>
+          <dd className="text-sm font-semibold tabular-nums">
+            {estimatedCostUsd !== null ? formatUsd(estimatedCostUsd) : completedReplies ? 'Unavailable' : '—'}
+          </dd>
+          {pricedReplies > 0 && pricedReplies < completedReplies && (
+            <dd className="text-xs text-muted-foreground">{pricedReplies} of {completedReplies} replies</dd>
+          )}
+        </div>
+      </dl>
+    </section>
+  )
+}
 
 export function SharedModelChatPage() {
   const { id } = useParams({ from: '/app/sessions/shared-models/$id' })
@@ -30,6 +64,7 @@ function SharedModelChat({ id }: { id: string }) {
   const inaccessible = thread.error instanceof ApiError && thread.error.status === 404
   const chat = inaccessible ? undefined : thread.data?.chat
   const turns = inaccessible ? undefined : thread.data?.turns
+  const usage = inaccessible ? undefined : thread.data?.usage
   const latest = turns?.at(-1)
   const send = useMutation({
     mutationFn: (message: { id: string; text: string }) => unwrap(modelsApi.chats[':id'].messages.$post({ param: { id }, json: message })),
@@ -64,6 +99,7 @@ function SharedModelChat({ id }: { id: string }) {
               <SharedFromAdmin name={chat.share.adminName} />
               <p className="text-sm text-muted-foreground">{chat.share.provider} · {thinkingLabel(chat.share.effort)} thinking · Private text chat</p>
             </div>
+            {usage && <SessionUsage usage={usage} />}
             {!turns.length && <div className="flex flex-1 flex-col items-center justify-center gap-3 py-12 text-center">
               <MessageSquare className="size-6 text-muted-foreground" />
               <p className="text-lg font-semibold">{chat.share.name}</p>

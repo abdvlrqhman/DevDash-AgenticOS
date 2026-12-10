@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { notFound, PROTOCOL_VERSION, Rpc } from './acp.ts'
 import { assertRegularMemberUid, openCodeMemberFetch } from './t3-local.ts'
+import type { T3ReplyTokens } from './t3-thread-usage.ts'
 
 export type OpenCodeProvider = { kind: 'opencode'; key: string; bin: string }
 export type AntigravityProvider = {
@@ -659,7 +660,13 @@ export async function supervisorModels(provider: SupervisorProvider, timeouts?: 
   }, { ...timeouts, idleMs: timeouts?.idleMs ?? 30_000 })
 }
 
-export function supervisorText(target: SupervisorTarget, prompt: string, timeouts?: SupervisorTimeouts): Promise<string> {
+export async function supervisorText(target: SupervisorTarget, prompt: string, timeouts?: SupervisorTimeouts): Promise<string> {
+  return (await supervisorCompletion(target, prompt, timeouts)).text
+}
+
+export function supervisorCompletion(
+  target: SupervisorTarget, prompt: string, timeouts?: SupervisorTimeouts,
+): Promise<{ text: string; tokens?: T3ReplyTokens }> {
   if (target.kind === 'opencode') {
     return withOpenCode(target.bin, async (request, models, markPoisoned) => {
       const selected = models.find((m) => m.providerID === target.providerID && m.id === target.id)
@@ -676,7 +683,7 @@ export function supervisorText(target: SupervisorTarget, prompt: string, timeout
       }
       const result = await response.json() as { data: { text: string } }
       if (typeof result.data?.text !== 'string' || !result.data.text.trim()) throw new Error('The T3 OpenCode supervisor returned no text.')
-      return result.data.text
+      return { text: result.data.text }
     }, timeouts, { verifyAuth: true })
   }
 
@@ -713,9 +720,9 @@ export function supervisorText(target: SupervisorTarget, prompt: string, timeout
       }
     }
 
-    let result: { stopReason?: string; usage?: { used?: number } }
+    let result: { stopReason?: string; usage?: T3ReplyTokens & { used?: number } }
     try {
-      result = await call<{ stopReason?: string; usage?: { used?: number } }>(
+      result = await call<typeof result>(
         'session/prompt',
         { sessionId, prompt: [{ type: 'text', text: prompt }] },
         promptSignal,
@@ -749,6 +756,6 @@ export function supervisorText(target: SupervisorTarget, prompt: string, timeout
       throw new Error('The T3 Antigravity supervisor could not generate text.')
     }
     if (!trimmed) throw new Error('The T3 Antigravity supervisor returned no text.')
-    return text
+    return { text, tokens: result.usage }
   }, timeouts)
 }

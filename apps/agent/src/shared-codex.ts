@@ -4,8 +4,10 @@ import { dirname, join } from 'node:path'
 import { Rpc, notFound } from './acp.ts'
 import { assertMemberOwnedRegularFile } from './t3-supervisor.ts'
 import { assertRegularMemberUid } from './t3-local.ts'
+import type { T3ReplyTokens } from './t3-thread-usage.ts'
 
 export type SharedCodex = { bin: string; home: string }
+type CodexUsage = T3ReplyTokens & { cachedInputTokens?: number; cacheWriteInputTokens?: number }
 
 const CODEX = '/opt/devdash/codex/current/bin/codex'
 const BWRAP = '/usr/bin/bwrap'
@@ -94,6 +96,7 @@ export async function sharedCodexText(provider: SharedCodex, model: string, effo
   child.once('close', () => completed.resolve(false))
   const answer = new Map<string, string>()
   let threadId: string | undefined
+  let tokens: T3ReplyTokens | undefined
   const rpc = new Rpc(child, {
     async request(method) {
       if (method !== 'account/chatgptAuthTokens/refresh' || login.type !== 'chatgptAuthTokens') throw notFound(method)
@@ -107,6 +110,15 @@ export async function sharedCodexText(provider: SharedCodex, model: string, effo
     },
     notify(method, params) {
       if (!threadId || params.threadId !== threadId) return
+      if (method === 'thread/tokenUsage/updated') {
+        const total = (params.tokenUsage as { total?: CodexUsage } | undefined)?.total
+        if (total) {
+          tokens = {
+            totalTokens: total.totalTokens, inputTokens: total.inputTokens, outputTokens: total.outputTokens,
+            cachedReadTokens: total.cachedInputTokens, cachedWriteTokens: total.cacheWriteInputTokens,
+          }
+        }
+      }
       if (method === 'item/completed') {
         const item = params.item as { id: string; type: string; text?: string; phase?: string | null } | undefined
         if (item?.type === 'agentMessage' && item.phase !== 'commentary' && typeof item.text === 'string') answer.set(item.id, item.text)
@@ -140,7 +152,7 @@ export async function sharedCodexText(provider: SharedCodex, model: string, effo
       return completed.promise
     }
     if (!(await Promise.race([run(), completed.promise])) || !answer.size) throw new Error('The shared Codex model did not return a reply.')
-    return [...answer.values()].join('\n\n').trim()
+    return { text: [...answer.values()].join('\n\n').trim(), tokens }
   } finally {
     clearTimeout(timer)
     child.kill('SIGKILL')

@@ -11,6 +11,7 @@ import { sharedModelsRoutes } from './routes.ts'
 
 const model = 'codex/custom-reasoner'
 const secondModel = 'antigravity/custom-chat'
+type ModelReply = { text: string; usage?: { totalTokens: number; estimatedCostUsd: number | null } }
 
 function fixture(t: TestContext) {
   const db = openDb(':memory:')
@@ -22,7 +23,7 @@ function fixture(t: TestContext) {
     return user
   })
   const [admin, member, other] = users as [User, User, User]
-  const calls: { username: string; input: Record<string, unknown>; reply: ReturnType<typeof Promise.withResolvers<{ text: string }>> }[] = []
+  const calls: { username: string; input: Record<string, unknown>; reply: ReturnType<typeof Promise.withResolvers<ModelReply>> }[] = []
   const service = sharedModelsService(db, {
     async request<T>(username: string, message: object) {
       const input = message as Record<string, unknown>
@@ -32,7 +33,7 @@ function fixture(t: TestContext) {
           { value: secondModel, displayName: 'Custom Chat', group: 'Antigravity', supportedEffortLevels: ['low'] },
         ] } as T
       }
-      const reply = Promise.withResolvers<{ text: string }>()
+      const reply = Promise.withResolvers<ModelReply>()
       calls.push({ username, input, reply })
       return await reply.promise as T
     },
@@ -110,6 +111,39 @@ test('disablement invalidates grants and restart clears interrupted replies', as
   calls[0]!.reply.resolve({ text: 'A stale reply' })
   await new Promise(setImmediate)
   assert.equal(restarted.getChat(member, id).turns[0]?.reply, null)
+})
+
+test('only the chat owner sees that chat’s recorded token and cost totals', async (t) => {
+  const { db, admin, member, other, request, service, calls } = fixture(t)
+  const share = await service.share(admin, { model, effort: null, recipientId: member.id })
+  const first = service.createChat(member, share.id).id
+  const second = service.createChat(member, share.id).id
+  const send = async (chatId: string, reply: ModelReply) => {
+    const id = randomUUID()
+    service.post(member, chatId, id, 'A message')
+    service.post(member, chatId, id, 'A message')
+    calls.at(-1)!.reply.resolve(reply)
+    await new Promise(setImmediate)
+  }
+  await send(first, { text: 'Counted', usage: { totalTokens: 132, estimatedCostUsd: 0.125 } })
+  await send(second, { text: 'Separate chat', usage: { totalTokens: 740, estimatedCostUsd: 0.5 } })
+  await send(first, { text: 'Counted without a rate', usage: { totalTokens: 49, estimatedCostUsd: null } })
+  await send(first, { text: 'Usage missing from an older agent' })
+  const response = await request(`/chats/${first}`, member)
+  assert.equal(response.status, 200)
+  const saved = await response.json() as ReturnType<typeof service.getChat>
+  assert.deepEqual(saved.usage, {
+    totalTokens: 181, estimatedCostUsd: 0.125, completedReplies: 3, meteredReplies: 2, pricedReplies: 1,
+  })
+  assert.equal(saved.turns.length, 3)
+  assert.equal(calls.length, 4)
+  assert.equal((await request(`/chats/${first}`, admin)).status, 404)
+  assert.equal((await request(`/chats/${first}`, other)).status, 404)
+  assert.equal((await request(`/chats/${first}`)).status, 401)
+  const restarted = sharedModelsService(db, { request: async () => { throw new Error('unexpected provider call') } })
+  assert.deepEqual({ ...restarted.getChat(member, second).usage }, {
+    totalTokens: 740, estimatedCostUsd: 0.5, completedReplies: 1, meteredReplies: 1, pricedReplies: 1,
+  })
 })
 
 test('a teammate can receive several model selections in one project and use each only there', async (t) => {

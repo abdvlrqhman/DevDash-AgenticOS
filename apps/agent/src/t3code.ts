@@ -13,7 +13,7 @@ import {
   disposeSupervisorWorkers,
   isAntigravityCliBinary,
   supervisorModels,
-  supervisorText,
+  supervisorCompletion,
   validateAntigravitySettingsFile,
   type SupervisorModel,
   type SupervisorProvider,
@@ -21,6 +21,7 @@ import {
 } from './t3-supervisor.ts'
 import { T3Client, configPath, readConfig, type T3CallOptions } from './t3-client.ts'
 import { sharedCodexProvider, sharedCodexText } from './shared-codex.ts'
+import { sharedReplyUsage } from './t3-thread-usage.ts'
 import { closeUsageClient, consumeResetCredit, getUsageLimits, getUsageSummary, nudgeUsageRefresh, readT3ThreadUsage, refreshUsageRates, revokeUsageSession, saveUsagePricing, setUsageEmitter } from './t3-usage.ts'
 export { consumeResetCredit, getUsageLimits, getUsageSummary, nudgeUsageRefresh, readT3ThreadUsage, refreshUsageRates, saveUsagePricing, setUsageEmitter }
 
@@ -607,9 +608,12 @@ export async function completeSharedModel(value: string, effort: string | null, 
     if (!choice || (effort && !effortOption(choice)?.levels.includes(effort))) {
       throw new Error('The shared Codex model or thinking level is unavailable.')
     }
-    return sharedCodexText(codex, model, effort, prompt)
+    const { text, tokens } = await sharedCodexText(codex, model, effort, prompt)
+    return { text, usage: sharedReplyUsage('codex', model, tokens) }
   }
-  return supervisorText(await supervisorTarget(value, effort ?? undefined), prompt)
+  const target = await supervisorTarget(value, effort ?? undefined)
+  const { text, tokens } = await supervisorCompletion(target, prompt)
+  return { text, usage: target.kind === 'antigravity' ? sharedReplyUsage('antigravity', target.id, tokens) : null }
 }
 
 export async function modelChoices(search?: string, supervisor: boolean | 'shared' = false) {
