@@ -703,6 +703,43 @@ test('T3 discovers a project default outside the short list and restores its lev
   } finally { defaultModel = 'one' }
 })
 
+test('setup and sessions offer the member provider catalog before an omitted model is selected', async () => {
+  const original = readFileSync(config, 'utf8')
+  const baseDir = mkdtempSync(join(home, 'catalog-'))
+  mkdirSync(join(baseDir, 'caches'))
+  const provider = caps.providers[0]!
+  defaultModel = 'outside-short-list'
+  const snapshot = { instanceId: provider.providerInstanceId, models: [
+    ...provider.models.map(m => ({ slug: m.id, name: m.id })),
+    { slug: defaultModel, name: 'Pooled Sol', capabilities: { optionDescriptors: [
+      { id: 'thinking_level', type: 'select', options: [{ id: 't3:default' }, { id: 'low' }, { id: 'adaptive' }] },
+    ] } },
+  ] }
+  writeFileSync(join(baseDir, 'caches', 'fake.json'), JSON.stringify(snapshot))
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(original), baseDir }))
+  const l = { ...launch(), model: 'fake/' + defaultModel, effort: 'adaptive' }
+  try {
+    H.refreshT3()
+    const before = calls.length
+    const { models } = await H.commandsAndModels('t3code', 'default')
+    const row = models.find(m => m.value === l.model)
+    assert.equal(row?.group, provider.displayName)
+    assert.equal(row?.displayName, 'Pooled Sol')
+    assert.deepEqual(row?.supportedEffortLevels, ['low', 'adaptive'])
+    assert.ok(!calls.slice(before).some(c => c.args.search), 'listing does not fan out into per-model searches')
+    await turn(l, 'quick')
+    assert.deepEqual(calls.filter(c => c.name === 't3_thread_launch').at(-1)?.args.modelSelection,
+      { instanceId: 'fake', model: defaultModel, options: [{ id: 'thinking_level', value: 'adaptive' }] })
+    assert.ok(calls.slice(before).some(c => c.args.search === defaultModel), 'verify the selected omitted model with live T3')
+    await assert.rejects(H.setSelection(l.id, l.model, 'ultra'), /effort level/)
+  } finally {
+    await H.stop(l.id)
+    defaultModel = 'one'
+    writeFileSync(config, original)
+    H.refreshT3()
+  }
+})
+
 test('T3 explicit connection refresh invalidates its cached models', async () => {
   const before = (await H.commandsAndModels('t3code', 'default')).models
   caps.providers[0]!.models.push({ id: 'newly-connected', options: [] })

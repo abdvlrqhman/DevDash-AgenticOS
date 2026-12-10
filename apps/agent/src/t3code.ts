@@ -25,10 +25,10 @@ import { sharedReplyUsage } from './t3-thread-usage.ts'
 import { closeUsageClient, consumeResetCredit, getUsageLimits, getUsageSummary, nudgeUsageRefresh, readT3ThreadUsage, refreshUsageRates, revokeUsageSession, saveUsagePricing, setUsageEmitter } from './t3-usage.ts'
 export { consumeResetCredit, getUsageLimits, getUsageSummary, nudgeUsageRefresh, readT3ThreadUsage, refreshUsageRates, saveUsagePricing, setUsageEmitter }
 
-type Model = { id: string; label?: string | null; options?: { id: string; values: (string | boolean)[] }[] | null }
+type Model = { fromSnapshotOnly?: boolean; id: string; label?: string | null; options?: { id: string; values: (string | boolean)[] }[] | null }
 export type Capabilities = {
   runtimeMode: string
-  providers: { providerInstanceId: string; driverKind?: string; canRunChildTask: boolean; displayName: string | null; runtimeModes?: string[]; models: Model[]; omittedModels?: number }[]
+  providers: { hasProviderCatalog?: boolean; providerInstanceId: string; driverKind?: string; canRunChildTask: boolean; displayName: string | null; runtimeModes?: string[]; models: Model[]; omittedModels?: number }[]
 }
 export const installed = () => existsSync(configPath())
 export const modelId = (instance: string, model: string) => `${instance}/${model}`
@@ -122,9 +122,13 @@ process.once('exit', () => {
   sharedClient = undefined
 })
 
-export async function connectedCapabilities(client: T3Client, search?: string, options?: T3CallOptions): Promise<Capabilities> {
+export async function connectedCapabilities(client: T3Client, search?: string, options?: T3CallOptions & { full?: boolean }): Promise<Capabilities> {
   const capabilities = await client.call<Capabilities>('orchestrator_capabilities', search ? { search } : {}, options)
-  return { ...capabilities, providers: capabilities.providers.filter((p) => p.canRunChildTask === true) }
+  const connected = { ...capabilities, providers: capabilities.providers.filter((p) => p.canRunChildTask === true) }
+  if (options?.full && !search) {
+    await expandShortlists(client, connected, options)
+  }
+  return connected
 }
 
 const CAPS_FRESH_MS = 2 * 60_000
@@ -158,10 +162,10 @@ function readFullCapsDiskCache(expectedDiskKey: string): Omit<FullCapsEntry, 'ke
     const st = lstatSync(file)
     if (!st.isFile() || st.isSymbolicLink() || st.uid !== uid || (st.mode & 0o077) !== 0) return undefined
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
-      diskKey?: string; cachesSig?: string; at?: number; version?: unknown; capabilities?: unknown
+      schema?: number; diskKey?: string; cachesSig?: string; at?: number; version?: unknown; capabilities?: unknown
     }
     const now = Date.now()
-    if (parsed.diskKey !== expectedDiskKey || typeof parsed.at !== 'number' || parsed.at > now + 5_000 || now - parsed.at >= CAPS_STALE_MS) return undefined
+    if (parsed.schema !== 2 || parsed.diskKey !== expectedDiskKey || typeof parsed.at !== 'number' || parsed.at > now + 5_000 || now - parsed.at >= CAPS_STALE_MS) return undefined
     if (parsed.version !== null && typeof parsed.version !== 'string') return undefined
     if (!isValidCapabilities(parsed.capabilities)) return undefined
     return {
@@ -185,6 +189,7 @@ function writeFullCapsDiskCache(entry: Omit<FullCapsEntry, 'key'>): void {
     const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     try {
       writeFileSync(tmp, JSON.stringify({
+        schema: 2,
         diskKey: entry.diskKey,
         cachesSig: entry.cachesSig,
         at: entry.at,
@@ -214,8 +219,7 @@ async function fetchInspectLive(budgetMs: number, search: string | undefined, fu
     const remaining = Math.max(1, deadline - Date.now())
     const opts: T3CallOptions = { timeoutMs: remaining, signal: AbortSignal.timeout(remaining) }
     await entry.client.connect(opts)
-    const capabilities = await connectedCapabilities(entry.client, search, opts)
-    if (full && !search) await expandShortlists(entry.client, capabilities, opts)
+    const capabilities = await connectedCapabilities(entry.client, search, { ...opts, full })
     entry.ready = true
     touchSharedClient(entry)
     return { version: entry.client.serverVersion, capabilities }
@@ -409,18 +413,46 @@ function supervisorProviders(providers: Capabilities['providers']): Map<string, 
   return result
 }
 
-// The MCP response is a shortlist. The member's T3 discovery snapshot supplies omitted IDs;
-// exact live lookup confirms each before it can enter a picker.
+// T3 persists the catalog used by its picker for each provider instance. MCP summarizes
+// that catalog for agents. Accept a snapshot only when it agrees with the live shortlist.
+function applyProviderCatalog(provider: Capabilities['providers'][number], rows: unknown[]) {
+  const live = new Map(provider.models.map(m => [m.id, m]))
+  const catalog = new Map<string, Model>()
+  for (const row of rows) {
+    if (!isPlainObject(row) || typeof row.slug !== 'string' || !row.slug) return false
+    const short = live.get(row.slug)
+    const descriptors = isPlainObject(row.capabilities) ? row.capabilities.optionDescriptors : undefined
+    const options = Array.isArray(descriptors) ? descriptors.flatMap((d: unknown) => {
+      if (!isPlainObject(d) || typeof d.id !== 'string' || !Array.isArray(d.options)) return []
+      const values = d.options.flatMap((o: unknown) =>
+        isPlainObject(o) && (typeof o.id === 'string' || typeof o.id === 'boolean') ? [o.id] : [])
+      return [{ id: d.id, values }]
+    }) : short?.options
+    catalog.set(row.slug, { id: row.slug, label: typeof row.name === 'string' ? row.name : short?.label,
+      options, ...(!short && { fromSnapshotOnly: true }) })
+  }
+  if (catalog.size !== live.size + (provider.omittedModels ?? 0) || provider.models.some(m => !catalog.has(m.id))) return false
+  provider.models = [...catalog.values()]
+  provider.hasProviderCatalog = true
+  provider.omittedModels = 0
+  return true
+}
+
 async function expandShortlists(client: T3Client, caps: Capabilities, options?: T3CallOptions) {
   const { baseDir } = readConfig()
   if (!baseDir) return
+  const uid = assertRegularMemberUid(process.getuid?.())
   const groups: { provider: Capabilities['providers'][number]; ids: string[]; found: (Model | undefined)[] }[] = []
   const queue: { groupIdx: number; itemIdx: number; providerInstanceId: string; id: string }[] = []
   for (const provider of caps.providers) {
-    if (!provider.omittedModels || !/^[\w.-]+$/.test(provider.providerInstanceId)) continue
+    if (!/^[\w.-]+$/.test(provider.providerInstanceId)) continue
     try {
-      const snapshot = JSON.parse(readFileSync(join(baseDir, 'caches', provider.providerInstanceId + '.json'), 'utf8'))
-      if (snapshot.instanceId !== provider.providerInstanceId || snapshot.driver !== provider.driverKind) continue
+      const file = join(baseDir, 'caches', provider.providerInstanceId + '.json')
+      assertMemberOwnedRegularFile(file, uid)
+      const snapshot = JSON.parse(readFileSync(file, 'utf8'))
+      if (snapshot.instanceId !== provider.providerInstanceId || snapshot.driver !== provider.driverKind || !Array.isArray(snapshot.models)) continue
+      if (applyProviderCatalog(provider, snapshot.models) || !provider.omittedModels) continue
+      // An older snapshot can still supply candidate IDs for exact MCP lookup.
       const ids = snapshot.models.map((m: { slug: string }) => m.slug).filter((id: string) => typeof id === 'string' && !provider.models.some((m) => m.id === id))
       if (!ids.length) continue
       const groupIdx = groups.length
@@ -603,7 +635,7 @@ export async function completeSharedModel(value: string, effort: string | null, 
   if (provider?.driverKind === 'codex') {
     const codex = sharedCodex(instanceId)
     if (!codex) throw new Error('The shared Codex provider is unavailable.')
-    const choice = provider.models.find((m) => m.id === model) ??
+    const choice = provider.models.find((m) => m.id === model && !m.fromSnapshotOnly) ??
       (await inspect(15_000, model, true)).capabilities.providers.find((p) => p.providerInstanceId === instanceId)?.models.find((m) => m.id === model)
     if (!choice || (effort && !effortOption(choice)?.levels.includes(effort))) {
       throw new Error('The shared Codex model or thinking level is unavailable.')
@@ -620,7 +652,8 @@ export async function modelChoices(search?: string, supervisor: boolean | 'share
   const { capabilities } = await inspect(15_000, search, true)
   const providers = supervisorProviders(capabilities.providers)
   const unique = new Map<string, SupervisorProvider>()
-  for (const provider of providers.values()) {
+  for (const [instanceId, provider] of providers) {
+    if (!supervisor && capabilities.providers.find(p => p.providerInstanceId === instanceId)?.hasProviderCatalog) continue
     // Only probe Antigravity when building supervisor pickers so chat pickers avoid .par startup overhead.
     if (!supervisor && provider.kind !== 'opencode') continue
     if (!unique.has(provider.key)) unique.set(provider.key, provider)
@@ -629,18 +662,21 @@ export async function modelChoices(search?: string, supervisor: boolean | 'share
   await Promise.allSettled([...unique.values()].map(async (provider) => catalogs.set(provider.key, await nativeCatalog(provider, !supervisor))))
   const rows = capabilities.providers.flatMap((p) => {
     const provider = providers.get(p.providerInstanceId)
-    const native = provider ? catalogs.get(provider.key) : undefined
+    const native = provider && (supervisor || !p.hasProviderCatalog) ? catalogs.get(provider.key) : undefined
     const codex = supervisor === 'shared' && p.driverKind === 'codex' && sharedCodex(p.providerInstanceId)
     const models = new Map(p.models.map((m) => [m.id, m]))
     if (supervisor) for (const n of native ?? []) {
       if (!models.has(n.id)) models.set(n.id, { id: n.id, label: n.displayName })
     }
+    const sharedName = codex ? 'Codex' : provider?.kind === 'antigravity' ? 'Antigravity' : 'OpenCode'
+    const providerName = p.displayName || (supervisor === 'shared' ? sharedName : p.providerInstanceId)
+    const group = capabilities.providers.some(other => other !== p && other.displayName === providerName)
+      ? providerName + ' (' + p.providerInstanceId + ')' : providerName
     return [...models.values()].flatMap((m) => {
       const value = modelId(p.providerInstanceId, m.id)
       const match = native?.find((n) => n.id === m.id)
       if (supervisor === 'shared' && !codex && !match) return []
-      const providerName = p.displayName || (codex ? 'Codex' : provider?.kind === 'antigravity' ? 'Antigravity' : 'OpenCode')
-      return [{ value, displayName: m.label || m.id, description: value, group: supervisor === 'shared' ? providerName : p.providerInstanceId,
+      return [{ value, displayName: m.label || m.id, description: supervisor ? value : group, group,
         ...(supervisor === true && { supportsSupervisor: !!match }), supportedEffortLevels: match?.variants ?? effortOption(m)?.levels ?? [] }]
     })
   })

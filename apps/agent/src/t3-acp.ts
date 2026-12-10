@@ -79,12 +79,16 @@ async function findModel(picked: Selection) {
   const provider = caps.providers.find((p) => p.providerInstanceId === picked.instanceId)
   if (!provider) return
   let model = provider.models.find((m) => m.id === picked.model)
-  if (!model && provider.omittedModels) {
+  if (model?.fromSnapshotOnly || (!model && provider.omittedModels)) {
     const result = await connectedCapabilities(client, picked.model)
     model = result.providers.find((p) => p.providerInstanceId === picked.instanceId)?.models.find((m) => m.id === picked.model)
-    if (model) provider.models.push(model)
+    if (model) {
+      const index = provider.models.findIndex(m => m.id === picked.model)
+      if (index < 0) provider.models.push(model)
+      else provider.models[index] = { ...model, label: provider.models[index]?.label || model.label }
+    }
   }
-  if (model && provider.driverKind === 'opencode') {
+  if (model && !provider.hasProviderCatalog && provider.driverKind === 'opencode') {
     const levels = await nativeVariants(caps, picked.instanceId, picked.model)
     if (levels) model.options = [...(model.options ?? []).filter((o) => o.id !== 'variant'), { id: 'variant', values: levels }]
   }
@@ -211,7 +215,7 @@ async function setSelection(model: string | null, requestedEffort: string | null
   if (unresolvedSend || ((running || activePrompt) && stopped)) {
     throw new Error('Wait for T3 Code to finish before changing its model or effort.')
   }
-  const [freshCaps, current] = await Promise.all([connectedCapabilities(client), pendingSelection ? Promise.resolve(pendingSelection) : readSelection()])
+  const [freshCaps, current] = await Promise.all([connectedCapabilities(client, undefined, { full: true }), pendingSelection ? Promise.resolve(pendingSelection) : readSelection()])
   caps = freshCaps
   // Keep unrelated options such as service tier when only the reasoning level changes.
   const picked = !model || model === modelId(current.instanceId, current.model) ? current : selection(model)
@@ -316,7 +320,7 @@ async function askHostQuestion(requestId: string, questions: PendingQuestion[]) 
 const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
   initialize: async () => {
     await client.connect()
-    caps = await connectedCapabilities(client)
+    caps = await connectedCapabilities(client, undefined, { full: true })
     return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: false, embeddedContext: false } }, agentInfo: { name: 't3code', version: client.serverVersion ?? 'unknown' } }
   },
   'session/new': async (p) => {
