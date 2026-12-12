@@ -17,6 +17,7 @@ import { ErrorAlert } from '../auth/LoginPage'
 import { commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, type PermissionMode } from './data'
 import { describeMemory, memoryQuery } from './memory'
 import { HARNESS, HARNESSES, harnessOf } from './harness'
+import { AGENT_NAME } from '../assistant/store'
 import { ModelField } from './ModelChoices'
 import type { ModelInfo } from './models'
 
@@ -83,6 +84,8 @@ export function SetupPage() {
         </Group>
         {!q.isPending && profiles.length > 0 && <MemorySection profiles={profiles} />}
         {q.data && <OpenCodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'opencode')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `oc-${kind}-${p}` } })} />}
+        {q.data && <CodexSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'codex')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `cx-${kind}-${p}` } })} />}
+        {q.data && <AntigravitySection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'antigravity')} onSignIn={() => navigate({ to: '/terminal', search: { open: 'agy-login-default' } })} />}
         {q.data && <DefaultsCard profiles={profiles} agents={q.data.agents as Agent[]} initial={q.data.defaults} />}
       </PageBody>
     </>
@@ -164,11 +167,123 @@ function OpenCodeSection({ agent, onConnect }: { agent: Agent | undefined; onCon
   )
 }
 
+/** Codex's sign-ins (agent codex.ts SIGN_INS): a ChatGPT account by a code or in a browser, or an API key. */
+const CODEX_SIGN_INS = [
+  { kind: 'device', label: 'ChatGPT account', hint: 'Your ChatGPT plan: enter a code on any device' },
+  { kind: 'chatgpt', label: 'ChatGPT in a browser', hint: 'If codes are off for your account: sign in, then paste the last address below' },
+  { kind: 'key', label: 'OpenAI API key', hint: 'Paste a key; it stays hidden and goes straight to Codex' },
+] as const
+
+/** Codex: whether it's installed, and per profile whether it's signed in (its login stays in the member's account). */
+function CodexSection({ agent, onConnect }: { agent: Agent | undefined; onConnect: (profile: string, kind: string) => void }) {
+  const qc = useQueryClient()
+  const [name, setName] = useState('')
+  const create = useMutation({
+    mutationFn: () => unwrap(api.api.claude.profiles.$post({ json: { name, harness: 'codex' } })),
+    onSuccess: () => {
+      toast.success(`Codex profile ${name} added`)
+      setName('')
+      void qc.invalidateQueries({ queryKey: profilesQuery.queryKey })
+    },
+  })
+  return (
+    <Group title="Codex profiles" description="Codex is OpenAI's coding agent, on your ChatGPT plan or an OpenAI API key. Each profile is its own Codex home: its own sign-in, settings and sessions. Pick Codex as the agent when you start a session.">
+      {!agent?.installed ? (
+        <div className="flex items-center gap-3 rounded-2xl bg-surface px-4 py-3.5 text-sm">
+          <span className="flex size-5 shrink-0 items-center justify-center"><StatusLight state="idle" /></span>
+          <span className="min-w-0 flex-1"><span className="block font-medium">Not installed</span><span className="block text-muted-foreground">An admin can install it from the Server page.</span></span>
+        </div>
+      ) : (
+        <>
+          <ul className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">
+            {agent.profiles.map((p) => (
+              <li key={p.name} className="flex items-center gap-3 rounded-xl px-3 py-3">
+                <span className="flex size-5 shrink-0 items-center justify-center"><StatusLight state={p.providers.length ? 'live' : 'idle'} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{p.name === 'default' ? 'Default' : p.name}</span>
+                  <span className="block text-sm text-pretty text-muted-foreground">{p.providers.length ? `Signed in with ${p.providers.join(', ')}` : 'Not signed in. Sessions can’t start with it yet.'}</span>
+                </span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="sm" variant={p.providers.length ? 'ghost' : 'default'} className={p.providers.length ? 'hover:bg-surface-2 dark:hover:bg-surface-2' : undefined}>
+                      <LogIn />{p.providers.length ? 'Sign in again' : 'Sign in'}<ChevronDown />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-72">
+                    {CODEX_SIGN_INS.map((x) => (
+                      <DropdownMenuItem key={x.kind} className="flex-col items-start gap-0" onSelect={() => onConnect(p.name, x.kind)}>
+                        <span>{x.label}</span><span className="text-xs text-muted-foreground">{x.hint}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </li>
+            ))}
+          </ul>
+          <form onSubmit={(e: FormEvent) => { e.preventDefault(); if (name) create.mutate() }} className="flex items-end gap-2">
+            <Field className="flex-1">
+              <FieldLabel htmlFor="new-cx-profile">New Codex profile</FieldLabel>
+              <Input id="new-cx-profile" placeholder="work" value={name} maxLength={21} className="h-9"
+                onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))} />
+            </Field>
+            <Button type="submit" variant="outline" className="h-9" disabled={!name || create.isPending}><Plus />Add</Button>
+          </form>
+          <ErrorAlert error={create.error} />
+          <p className="text-sm text-pretty text-muted-foreground">
+            Signing in opens a terminal running Codex's own sign-in. Its login is saved in your account only, never in DevDash. Codex {agent.version}.
+          </p>
+          <p className="text-sm text-pretty text-muted-foreground">
+            Codex asks before every edit and before a command leaves its sandbox, except in Bypass. Teammates can watch its sessions; only you and people you give full access send, and team roles and {AGENT_NAME} run on Claude Code or OpenCode. Your ~/.codex settings, AGENTS.md and Codex skills apply as they are (a repository's own .codex/ settings don't); the Skills page manages Claude Code's and OpenCode's.
+          </p>
+          <FinishSignIn id="cx-callback" />
+        </>
+      )}
+    </Group>
+  )
+}
+
+/**
+ * Antigravity (Google's agy): installed or not, and whether the member signed in (one Google account each: its sign-in
+ * has no profiles). Its tokens stay in their account; DevDash only asks `agy login --status`.
+ */
+function AntigravitySection({ agent, onSignIn }: { agent: Agent | undefined; onSignIn: () => void }) {
+  const signedIn = !!agent?.profiles[0]?.providers.length
+  return (
+    <Group title="Antigravity" description="Google's coding agent (its CLI, agy), on your own Google account. Pick Antigravity as the agent when you start a session. Its sessions run in Chat, and only you send in them: teammates can watch. Team roles, your personal agent and autopilot don't use it.">
+      {!agent?.installed ? (
+        <div className="flex items-center gap-3 rounded-2xl bg-surface px-4 py-3.5 text-sm">
+          <span className="flex size-5 shrink-0 items-center justify-center"><StatusLight state="idle" /></span>
+          <span className="min-w-0 flex-1"><span className="block font-medium">Not installed</span><span className="block text-muted-foreground">An admin can install it from the Server page.</span></span>
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center gap-3 rounded-2xl bg-surface px-4 py-3.5">
+            <span className="flex size-5 shrink-0 items-center justify-center"><StatusLight state={signedIn ? 'live' : 'idle'} /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{signedIn ? 'Signed in' : 'Not signed in'}</span>
+              <span className="block text-sm text-pretty text-muted-foreground">{signedIn ? 'With your Google account.' : 'Sessions can’t start with it yet.'}</span>
+            </span>
+            <Button size="sm" variant={signedIn ? 'ghost' : 'default'} className={signedIn ? 'hover:bg-surface-2 dark:hover:bg-surface-2' : undefined} onClick={onSignIn}>
+              <LogIn />{signedIn ? 'Sign in again' : 'Sign in'}
+            </Button>
+          </div>
+          <p className="text-sm text-pretty text-muted-foreground">
+            Signing in opens a terminal running Antigravity's own sign-in: open the link it prints on any device, approve, and paste the code back. Its tokens stay in your account (your keyring, or ~/.gemini), never in DevDash. Antigravity {agent.version}.
+          </p>
+          <p className="text-sm text-pretty text-muted-foreground">
+            DevDash never changes your Antigravity settings: your settings.json, rules, skills and MCP servers apply here as they are, and DevDash adds its own rules and tools to each session. Google's terms allow running it through a tool like DevDash on your own account, not sharing your plan with others.
+          </p>
+        </>
+      )}
+    </Group>
+  )
+}
+
 /**
  * Sign in with ChatGPT (and other browser sign-ins) returns the browser to an address on this server, which the person's
  * own device can't open: they paste it here and their agent delivers it to the sign-in waiting in the terminal.
  */
-function FinishSignIn() {
+function FinishSignIn({ id = 'oc-callback' }: { id?: string }) {
   const qc = useQueryClient()
   const [url, setUrl] = useState('')
   const finish = useMutation({
@@ -182,10 +297,10 @@ function FinishSignIn() {
   return (
     <form onSubmit={(e: FormEvent) => { e.preventDefault(); if (url.trim()) finish.mutate() }} className="flex flex-col gap-2 rounded-2xl bg-surface px-4 py-3.5">
       <Field>
-        <FieldLabel htmlFor="oc-callback">Signed in with a browser, and it ended on a page that won't open?</FieldLabel>
+        <FieldLabel htmlFor={id}>Signed in with a browser, and it ended on a page that won't open?</FieldLabel>
         <FieldDescription>Sign in with ChatGPT sends your browser back to this server (http://127.0.0.1:…). Copy that page's address from the address bar and paste it here.</FieldDescription>
         <div className="flex gap-2">
-          <Input id="oc-callback" placeholder="http://127.0.0.1:…/auth/callback?code=…" value={url} className="h-9 font-mono text-xs" spellCheck={false} autoCapitalize="none"
+          <Input id={id} placeholder="http://127.0.0.1:…/auth/callback?code=…" value={url} className="h-9 font-mono text-xs" spellCheck={false} autoCapitalize="none"
             onChange={(e) => setUrl(e.target.value)} />
           <Button type="submit" variant="outline" className="h-9" disabled={!url.trim() || finish.isPending}>{finish.isPending && <Spinner />}Finish</Button>
         </div>
@@ -318,7 +433,7 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
   // The same models a new session offers: Claude Code's with every version, OpenCode's from each provider you connected.
   const listed = useQuery({ ...commandsQuery(d.profile, harness), enabled: profiles.includes(d.profile) })
   const offered = listed.data?.models as ModelInfo[] | undefined
-  const models: ModelInfo[] = offered?.length ? offered : harness === 'claude' ? FALLBACK_MODELS : [{ value: '', displayName: 'Default', description: "OpenCode's own default" }]
+  const models: ModelInfo[] = offered?.length ? offered : harness === 'claude' ? FALLBACK_MODELS : [{ value: '', displayName: 'Default', description: `${HARNESS[harness].label}'s own default` }]
   const [customModel, setCustomModel] = useState(false)
   const Row = ({ id, label, value, options, onPick, description }: { id: string; label: string; value: string; options: { value: string; label: string }[]; onPick: (v: string) => void; description?: string }) => (
     <Field>
@@ -344,7 +459,7 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
           </Field>
           <Row id="d-perm" label="Permissions" value={d.permission_mode} onPick={(v) => set({ permission_mode: v })}
             options={PERMISSION_MODES.filter((p) => HARNESS[harness].modes.includes(p.value)).map((p) => ({ value: p.value, label: p.label }))} description={PERMISSION_MODES.find((p) => p.value === d.permission_mode)?.hint} />
-          <Row id="d-open" label="Open sessions in" value={d.open_in} onPick={(v) => set({ open_in: v as 'chat' | 'cli' })} options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]} />
+          {HARNESS[harness].cli && <Row id="d-open" label="Open sessions in" value={d.open_in} onPick={(v) => set({ open_in: v as 'chat' | 'cli' })} options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]} />}
           <ErrorAlert error={save.error} />
         </FieldGroup>
       </div>

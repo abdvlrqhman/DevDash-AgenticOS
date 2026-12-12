@@ -1,7 +1,8 @@
 // Coding agents other than Claude Code, driven over ACP (acp.ts). Each session runs in its own agent process, as the
 // member, and looks to the server exactly like a Claude Chat session (claude.ts): the same events, the same transcript
 // messages, the same permission cards and guest gate. CLI mode runs the agent's own terminal app in tmux, in the same
-// c-<id> session Claude's CLI uses. Today that is OpenCode (opencode.ts); another ACP agent is another entry in AGENTS.
+// c-<id> session Claude's CLI uses. Today those are OpenCode (opencode.ts), Codex (codex.ts) and Antigravity
+// (antigravity.ts); another ACP agent is another entry in AGENTS.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -16,6 +17,8 @@ import { guestMay } from './guest.ts'
 import type { PermissionResult } from './sdk.ts'
 import { hasSession, tmux } from './tmux.ts'
 import * as opencode from './opencode.ts'
+import * as codex from './codex.ts'
+import * as antigravity from './antigravity.ts'
 import { sessionSkills } from './skill-scope.ts'
 
 /** What DevDash needs to know about one ACP agent. */
@@ -28,12 +31,30 @@ type Agent = {
   createProfile: (name: string) => void
   profileEnv: (profile: string) => Record<string, string>
   providers: (profile: string) => Promise<string[]>
-  models: (profile: string) => Promise<string[]>
-  /** Env for one session: its rules and MCP servers. */
-  /** Env for one session: its rules and MCP servers, and in the CLI how it asks and which session the plugin reports. */
-  sessionEnv: (o: Parameters<typeof opencode.config>[0] & { nativeId?: string }) => Record<string, string>
+  /** Every model a profile can use; without it, the models its sessions reported over ACP. */
+  models?: (profile: string) => Promise<string[]>
+  /**
+   * Env for one session: its rules and MCP servers, its permission mode and folder, and in the CLI how it asks and which
+   * session the plugin reports.
+   */
+  sessionEnv: (o: SessionOptions & { nativeId?: string; permissionMode?: string }) => Record<string, string>
+  /** What session/new and session/load also carry, for an agent that takes DevDash's rules and MCP servers over ACP. */
+  sessionParams?: (o: { rules: string; mcp: SessionOptions['mcp'] }) => Record<string, unknown>
+  /**
+   * Its own mode is part of its gate (Codex, Antigravity): checked, and kept, so a session doesn't run in any other (its
+   * own default may ask less than the member chose), and in Plan nothing edits.
+   */
+  strictMode?: boolean
+  /**
+   * It asks only for what its mode doesn't already allow, not about every call (Codex: its sandbox decides the rest). So
+   * in Plan whatever it asks is refused, and it takes no teammate's turn: the guest gate wouldn't see most calls.
+   */
+  asksBeyondMode?: boolean
+  /** false: never used for DevDash's own one-off jobs (complete): Antigravity's terms; Codex can't be kept to no tools. */
+  oneOffs?: false
   acpArgs: string[]
-  cliArgs: (nativeId: string) => string[]
+  /** Its terminal app on the same session; `o`: the session's rules, tools, mode and folder, for an app that takes them as flags. None: no CLI mode. */
+  cliArgs?: (nativeId: string, o?: SessionOptions) => string[]
   loginArgs: (target: string | null) => string[]
   /** Its sign-ins by kind (login: any provider), as the integration each opens. */
   signIns: Record<string, string | null>
@@ -42,6 +63,7 @@ type Agent = {
   commands: Command[]
 }
 type Command = { name: string; description: string; argumentHint?: string }
+type SessionOptions = Parameters<typeof opencode.config>[0] & { cwd?: string }
 
 export const AGENTS: Record<string, Agent> = {
   opencode: {
@@ -50,6 +72,20 @@ export const AGENTS: Record<string, Agent> = {
     providers: opencode.providers, models: opencode.models,
     sessionEnv: ({ nativeId, ...o }) => ({ OPENCODE_CONFIG_CONTENT: JSON.stringify(opencode.config(o)), ...(nativeId ? { DEVDASH_OPENCODE_SESSION: nativeId } : {}) }),
     acpArgs: opencode.acpArgs, cliArgs: opencode.cliArgs, loginArgs: opencode.loginArgs, signIns: opencode.SIGN_INS, modeFor: opencode.modeFor, commands: opencode.COMMANDS,
+  },
+  codex: {
+    name: 'Codex', bin: codex.CODEX_BIN, installed: codex.installed, version: codex.version,
+    profileNames: codex.profileNames, createProfile: codex.createProfile, profileEnv: codex.profileEnv, providers: codex.providers,
+    sessionEnv: ({ rulesFile, mcp, permissionMode, cwd }) => ({ CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
+    strictMode: true, asksBeyondMode: true, oneOffs: false,
+    acpArgs: codex.acpArgs, cliArgs: codex.cliArgs, loginArgs: codex.loginArgs, signIns: codex.SIGN_INS, modeFor: codex.modeFor, commands: codex.COMMANDS,
+  },
+  // No CLI mode: its terminal app takes neither DevDash's rules and tools nor a mode that asks (`--mode default` isn't one).
+  antigravity: {
+    name: 'Antigravity', bin: antigravity.AGY_BIN, installed: antigravity.installed, version: antigravity.version,
+    profileNames: antigravity.profileNames, createProfile: antigravity.createProfile, profileEnv: antigravity.profileEnv,
+    providers: antigravity.providers, sessionEnv: () => ({}), sessionParams: antigravity.sessionParams, strictMode: true, oneOffs: false,
+    acpArgs: antigravity.acpArgs, loginArgs: antigravity.loginArgs, signIns: antigravity.SIGN_INS, modeFor: antigravity.modeFor, commands: antigravity.COMMANDS,
   },
 }
 export const isAcp = (harness: unknown): harness is string => typeof harness === 'string' && Object.hasOwn(AGENTS, harness)
@@ -64,6 +100,7 @@ let emit: (ev: Record<string, unknown>) => void = () => {}
 export const setEmitter = (fn: typeof emit) => { emit = fn }
 
 type Config = { id: string; category?: string; currentValue?: string; options?: { value: string; name?: string; description?: string }[] }
+type Modes = { currentModeId?: string; availableModes?: { id: string; name?: string }[] }
 type Chat = {
   launch: Launch; agent: Agent; child: ChildProcess; rpc: Rpc; sessionId: string; t: Transcriber
   /** A child session's (subagent's) own transcriber, nested under the Task step that started it. */
@@ -72,6 +109,8 @@ type Chat = {
   queue: { content: unknown[]; uuid: string; guest: boolean }[]; turn: boolean; lastTaken: number
   /** The session's total cost so far (the agent reports it), its context, and its config options (model, mode). */
   cost: number | null; model: string | null; config: Config[]; fresh: boolean; mcpNames: string[]
+  /** ACP's session modes, for an agent that reports its mode there rather than as a config option. */
+  modes: Modes | null
   replay: Record<string, unknown>[] | null
   /** Set while DevDash stops it: the turn it cuts short ends as stopped, not as an error. */
   stopping: boolean
@@ -221,15 +260,17 @@ async function startChat(l: Launch): Promise<Chat> {
   const dir = join(homedir(), '.cache', 'devdash', 'sessions', l.id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const rulesFile = join(dir, 'devdash-rules.md')
-  writeFileSync(rulesFile, systemAppend(l), { mode: 0o600 })
+  const rules = systemAppend(l)
+  writeFileSync(rulesFile, rules, { mode: 0o600 })
   const mcp: Parameters<Agent['sessionEnv']>[0]['mcp'] = {
     devdash: { type: 'local', command: [process.execPath, join(PLUGIN_DIR, 'mcp', 'devdash.mjs')], environment: { DEVDASH_AGENT_SOCKET: process.env.DEVDASH_AGENT_SOCKET ?? '', DEVDASH_SESSION_ID: l.id } },
   }
   for (const [name, s] of Object.entries(tn?.mcpServers ?? {})) mcp[name] = { type: 'remote', url: (s as { url: string }).url }
   const hideSkills = (await sessionSkills(l.cwd).catch(() => null))?.hide
+  const params = agent.sessionParams?.({ rules, mcp }) ?? { mcpServers: [] }
   const child = spawn(agent.bin, agent.acpArgs, {
     cwd: l.cwd,
-    env: { ...process.env, ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, hideSkills }) },
+    env: { ...process.env, ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, hideSkills, permissionMode: l.permissionMode, cwd: l.cwd }) },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   child.stderr!.on('data', (d: Buffer) => console.error(`[${l.id.slice(0, 8)}] ${d.toString().trimEnd().slice(0, 2000)}`))
@@ -269,16 +310,16 @@ async function startChat(l: Launch): Promise<Chat> {
   c = {
     launch: { ...l, started: true }, agent, child, rpc, sessionId: l.nativeId ?? '', t: t(l.nativeId ?? ''), children: new Map(),
     status: 'idle', pending: new Map(), guest: null, lastActive: Date.now(), queue: [], turn: false, lastTaken: 0,
-    cost: null, model: l.model ?? null, config: [], fresh: !l.started, mcpNames: Object.keys(mcp), replay: null, stopping: false, always: loadAlways(l.id), commands: agent.commands,
+    cost: null, model: l.model ?? null, config: [], fresh: !l.started, mcpNames: Object.keys(mcp), modes: null, replay: null, stopping: false, always: loadAlways(l.id), commands: agent.commands,
     childTranscriber: t, done: exited.then(() => {}),
   }
   const chat = c
 
   // An existing session: load it, which replays it. What the agent's terminal app added since is added to ours.
-  let opened: { sessionId?: string; configOptions?: Config[] } | null = null
+  let opened: { sessionId?: string; configOptions?: Config[]; modes?: Modes } | null = null
   if (l.nativeId && init.agentCapabilities?.loadSession) {
     chat.replay = []
-    opened = await rpc.request<{ configOptions?: Config[] }>('session/load', { sessionId: l.nativeId, cwd: l.cwd, mcpServers: [] }).catch((err: Error) => {
+    opened = await rpc.request<{ configOptions?: Config[]; modes?: Modes }>('session/load', { sessionId: l.nativeId, cwd: l.cwd, ...params }).catch((err: Error) => {
       console.error(`[${l.id.slice(0, 8)}] load:`, err.message)
       return null
     })
@@ -289,7 +330,7 @@ async function startChat(l: Launch): Promise<Chat> {
     chat.t = t(l.nativeId) // the live turns start from a clean slate, not the replay's
   }
   if (!opened) {
-    opened = await rpc.request<{ sessionId: string; configOptions?: Config[] }>('session/new', { cwd: l.cwd, mcpServers: [] }).catch(failed)
+    opened = await rpc.request<{ sessionId: string; configOptions?: Config[]; modes?: Modes }>('session/new', { cwd: l.cwd, ...params }).catch(failed)
     chat.sessionId = opened.sessionId!
     chat.t = t(chat.sessionId)
     emit({ ev: 'claude.native', id: l.id, nativeId: chat.sessionId })
@@ -300,9 +341,11 @@ async function startChat(l: Launch): Promise<Chat> {
     }
   }
   chat.config = opened.configOptions ?? []
+  chat.modes = opened.modes ?? null
+  remember(chat)
   await applyModel(chat, l.model ?? null)
   await applyEffort(chat, l.effort ?? null)
-  await applyMode(chat)
+  await applyMode(chat).catch(failed)
   reportEfforts(chat)
   chats.set(l.id, chat)
   void chat.done.then(() => closed(chat))
@@ -336,10 +379,40 @@ function reportEfforts(c: Chat) {
   c.effortsSent = key
   emit({ ev: 'claude.efforts', id: c.launch.id, efforts })
 }
+/** The agent's mode: a config option (OpenCode), else ACP's session modes. */
+const modeOf = (c: Chat) => option(c, 'mode')?.currentValue ?? c.modes?.currentModeId
 async function applyMode(c: Chat) {
   const o = option(c, 'mode')
   const want = c.agent.modeFor(c.launch.permissionMode)
-  if (o && o.currentValue !== want && o.options?.some((x) => x.value === want)) await setConfig(c, o.id, want).catch(() => {})
+  if (o) {
+    // Codex's adapter groups its options when the member has permission profiles of their own.
+    const offered = (o.options ?? []).flatMap((x) => (x as { options?: { value: string }[] }).options ?? [x])
+    if (o.currentValue !== want && offered.some((x) => x.value === want)) await setConfig(c, o.id, want).catch(() => {})
+  } else if (c.modes?.currentModeId !== want && (c.modes ? c.modes.availableModes?.some((m) => m.id === want) : c.agent.strictMode)) {
+    // A strict agent that said nothing of its modes (a reloaded session may not) is asked anyway: its yes is the answer.
+    await c.rpc.request('session/set_mode', { sessionId: c.sessionId, modeId: want }).then(() => { c.modes = { ...c.modes, currentModeId: want } }, () => {})
+  }
+  // Codex plans in its own Plan collaboration mode too.
+  const collab = option(c, 'collaboration_mode')
+  const plan = c.launch.permissionMode === 'plan' ? 'plan' : 'default'
+  if (collab && collab.currentValue !== plan) await setConfig(c, collab.id, plan).catch(() => {})
+  if (c.agent.strictMode && modeOf(c) !== want) {
+    throw new Error(`it couldn't be put in its ${want} mode, which this session's permissions need (it was in ${modeOf(c) ?? 'no mode it said'}).`)
+  }
+}
+/** A strict agent that changed its own mode (or was changed elsewhere) goes back to the session's, or stops. */
+function keepMode(c: Chat) {
+  if (!c.agent.strictMode || c.replay || modeOf(c) === c.agent.modeFor(c.launch.permissionMode)) return
+  void applyMode(c).catch((err: Error) => {
+    setStatus(c, c.launch.id, 'error', `${c.agent.name} stopped: ${err.message}`.slice(0, 300))
+    void stopChat(c)
+  })
+}
+/** The models a session of an agent without a model list reported, for its profile's model picker. */
+const reported = new Map<string, NonNullable<Config['options']>>()
+function remember(c: Chat) {
+  const models = option(c, 'model')?.options
+  if (!c.agent.models && models?.length) reported.set(`${c.launch.harness}:${c.launch.profile}`, models)
 }
 async function setConfig(c: Chat, configId: string, value: string) {
   const r = await c.rpc.request<{ configOptions?: Config[] }>('session/set_config_option', { sessionId: c.sessionId, configId, value })
@@ -395,6 +468,12 @@ function update(c: Chat, p: Record<string, unknown>) {
       if (Array.isArray(u.configOptions)) c.config = u.configOptions as Config[]
       if (option(c, 'model')?.currentValue) c.model = option(c, 'model')!.currentValue!
       reportEfforts(c)
+      remember(c)
+      keepMode(c)
+      return
+    case 'current_mode_update':
+      if (c.modes && typeof u.currentModeId === 'string') c.modes.currentModeId = u.currentModeId
+      keepMode(c)
       return
     case 'available_commands_update':
       // Built-in, the member's and the project's own commands; the composer offers them, a prompt naming one runs it.
@@ -491,26 +570,37 @@ export function allowedBy(rules: string[], tool: string, input: Record<string, u
 async function permission(c: Chat, p: Record<string, unknown>) {
   const tc = (p.toolCall ?? {}) as ToolCall
   const options = (p.options ?? []) as { optionId: string; kind: string }[]
-  const pick = (kind: string) => ({ outcome: { outcome: 'selected', optionId: options.find((o) => o.kind === kind)?.optionId ?? kind } })
-  const { name, input } = transcriberFor(c, tc as unknown as Record<string, unknown>).describe(tc)
+  const pick = (kind: string) => {
+    const o = options.find((x) => x.kind === kind)
+    // A refusal it didn't offer is a cancel: never an answer it could take for a yes.
+    if (!o && kind.startsWith('reject')) return { outcome: { outcome: 'cancelled' } }
+    return { outcome: { outcome: 'selected', optionId: o?.optionId ?? kind } }
+  }
+  const { name, input, known, kind } = transcriberFor(c, tc as unknown as Record<string, unknown>).describe(tc)
   // A question asks through its form right after (elicitation/create): letting the tool run is what lets it ask.
   if (name === 'AskUserQuestion') return pick('allow_once')
   const l = c.launch
   const policy = policyDecision(l.toolPolicy, name, input)
   if (policy === 'deny') return pick('reject_once')
+  // Plan reads and plans: a strict agent's edits (by name, or by ACP kind: edit, delete, move) are refused here too, and
+  // so is anything but a read from one that asks only beyond its mode (asksBeyondMode: its asks are to leave Read-only).
+  const edits = EDITS.has(name) || ['edit', 'delete', 'move'].includes(kind ?? '')
+  if (l.permissionMode === 'plan' && ((c.agent.strictMode && edits) || (c.agent.asksBeyondMode && !autoAllowed('plan', name)))) return pick('reject_once')
   if (c.guest && !guestMay(name, input, {
     cwd: l.cwd, tailnet: !!l.reachTailnet, caps: l.guestCaps, tailnetMcps: (l.tailnetMcps ?? []).map((m) => m.name), sessionId: l.id,
   })) {
     const r = await ask(c, name, input, { askedBy: c.guest })
     return pick(r.behavior === 'allow' ? 'allow_once' : 'reject_once')
   }
-  const key = alwaysKey(name, input)
+  // A strict agent's only from what the call says it does: from a title alone, "Always allow" could cover calls that
+  // only share a word.
+  const key = known || !c.agent.strictMode ? alwaysKey(name, input) : null
   if (policy === 'allow') return pick('allow_once')
   // "Don't ask" (a team role's shift, which nobody watches): what isn't allowed up front is denied, as in Claude Code.
   if (l.permissionMode === 'dontAsk') return pick('reject_once')
-  if (autoAllowed(l.permissionMode, name) || c.always.has(key)) return pick('allow_once')
-  const r = await ask(c, name, input, { always: key })
-  if (r.behavior === 'allow' && r.updatedPermissions?.length) saveAlways(c, key)
+  if (autoAllowed(l.permissionMode, name) || (key && c.always.has(key))) return pick('allow_once')
+  const r = await ask(c, name, input, key ? { always: key } : {})
+  if (key && r.behavior === 'allow' && r.updatedPermissions?.length) saveAlways(c, key)
   return pick(r.behavior === 'allow' ? 'allow_once' : 'reject_once')
 }
 
@@ -583,6 +673,8 @@ function serial<T>(id: string, fn: () => Promise<T>): Promise<T> {
 
 export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null) => serial(l.id, async () => {
   if (await hasSession(cliSession(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
+  // Its gate never sees every call, so a teammate's message can't run as the owner (the server doesn't send one either).
+  if (guest && AGENTS[l.harness ?? '']?.asksBeyondMode) throw new Error(`Only the owner, and people with full access, can send in a ${AGENTS[l.harness!]!.name} session.`)
   const c = chats.get(l.id) ?? (await startChat(l))
   c.launch = { ...c.launch, guestCaps: l.guestCaps ?? [] }
   if (guest) c.guest = guest
@@ -633,7 +725,11 @@ export async function setOption(id: string, key: string, value: string | boolean
   }
   else if (key === 'permissionMode' && typeof value === 'string') {
     c.launch = { ...c.launch, permissionMode: value as Launch['permissionMode'] }
-    await applyMode(c)
+    // A strict agent left in its old mode could do more than the new one allows: it stops, and starts in it next time.
+    await applyMode(c).catch(async (err: Error) => {
+      await stopChat(c)
+      throw new Error(`${c.agent.name} stopped: ${err.message}`)
+    })
   }
 }
 
@@ -655,6 +751,8 @@ export const stop = (id: string) => serial(id, async () => {
 export const openCli = (l: Launch, cols: number, rows: number) => serial(l.id, async () => {
   validate(l)
   const agent = agentOf(l.harness!)
+  const cliArgs = agent.cliArgs
+  if (!cliArgs) throw new Error(`${agent.name} sessions have no CLI mode in DevDash: they run in Chat.`)
   let c = chats.get(l.id)
   let nativeId = c?.sessionId || l.nativeId
   // A session that starts in the CLI is created over ACP first, so DevDash knows its id.
@@ -677,7 +775,7 @@ export const openCli = (l: Launch, cols: number, rows: number) => serial(l.id, a
   const env = { ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, cliMode: l.permissionMode, nativeId, hideSkills }) }
   try {
     await tmux('new-session', '-d', '-s', cliSession(l.id), '-c', l.cwd, '-x', String(cols), '-y', String(rows),
-      ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), agent.bin, ...agent.cliArgs(nativeId))
+      ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), agent.bin, ...cliArgs(nativeId, { rulesFile, mcp, cliMode: l.permissionMode, hideSkills, cwd: l.cwd }))
   } catch (err) {
     if (!/duplicate session/.test((err as Error).message)) throw new Error(`Could not start ${agent.name}'s terminal app. Try again in a moment.`)
   }
@@ -745,12 +843,15 @@ export async function commandsAndModels(harness: string, profile: string) {
   const agent = agentOf(harness)
   const key = `${harness}:${profile}`
   const hit = modelCache.get(key)
-  if (!hit || Date.now() - hit.at > 5 * 60_000) {
+  if (agent.models && (!hit || Date.now() - hit.at > 5 * 60_000)) {
     const ids = await agent.models(profile)
     const listed = ids.map((v) => ({ value: v, displayName: v.split('/').slice(1).join('/'), description: v, group: v.split('/')[0] }))
     modelCache.set(key, { at: Date.now(), models: [{ value: '', displayName: 'Default', description: `${agent.name}'s own default` }, ...listed] })
   }
-  return { commands: commandCache.get(key) ?? agent.commands, models: modelCache.get(key)!.models }
+  // An agent without a model list: the ones its last session offered (none before its first), as it named them.
+  const models = modelCache.get(key)?.models ?? [{ value: '', displayName: 'Default', description: `${agent.name}'s own default` },
+    ...(reported.get(key) ?? []).map((o) => ({ value: o.value, displayName: o.name ?? o.value, group: (o.name ?? o.value).split(/[\s-]/)[0], ...(o.description ? { description: o.description } : {}) }))]
+  return { commands: commandCache.get(key) ?? agent.commands, models }
 }
 
 /** Each ACP agent, whether it's installed, and its profiles with the providers each has connected. */
@@ -778,6 +879,7 @@ export async function agents() {
 export async function complete(harness: string, profile: string, prompt: string, o: { model?: string; system?: string } = {}) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
   const agent = agentOf(harness)
+  if (agent.oneOffs === false) throw new Error(`${agent.name} isn't used for DevDash's own small jobs: they run on Claude Code or OpenCode.`)
   const dir = join(homedir(), '.cache', 'devdash', 'complete')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const rulesFile = join(dir, `${randomUUID()}.md`)
@@ -822,7 +924,14 @@ export function loginCommand(harness: string, profile: string, kind = 'login') {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
   const a = agentOf(harness)
   if (!Object.hasOwn(a.signIns, kind)) throw new Error('unknown sign-in')
-  return { env: a.profileEnv(profile), args: [a.bin, ...a.loginArgs(a.signIns[kind]!)] }
+  const args = a.loginArgs(a.signIns[kind]!)
+  // A key read from its input (Codex's --with-api-key): asked for in the tab without showing it, and piped in, never
+  // put on a command line.
+  if (args.includes('--with-api-key')) {
+    const ask = 'read -rsp "Paste your OpenAI API key, then press Enter (it stays hidden): " k && echo && printf %s "$k" | "$0" "$@"'
+    return { env: a.profileEnv(profile), args: ['bash', '-c', ask, a.bin, ...args] }
+  }
+  return { env: a.profileEnv(profile), args: [a.bin, ...args] }
 }
 
 /**

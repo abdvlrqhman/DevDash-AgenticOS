@@ -93,7 +93,7 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
       c.json(claude.setProjectCaps(c.get('user'), c.req.param('slug'), c.req.valid('json').caps)))
     .get('/projects/:slug/sessions', query(z.object({ archived: z.enum(['0', '1']).default('0') })), (c) =>
       c.json(claude.inProject(c.get('user'), c.req.param('slug'), c.req.valid('query').archived === '1')))
-    .post('/sessions', json(CreateInput), async (c) => c.json({ session: await claude.create(c.get('user'), c.req.valid('json')) }))
+    .post('/sessions', json(CreateInput), async (c) => c.json({ session: await claude.create(c.get('user'), c.req.valid('json'), { byHand: true }) }))
     .get('/sessions/:id', async (c) => c.json(await claude.get(c.get('user'), c.req.param('id'))))
     .patch('/sessions/:id', json(PatchInput), async (c) => c.json({ session: await claude.update(c.get('user'), c.req.param('id'), c.req.valid('json')) }))
     .get('/sessions/:id/messages', query(z.object({ before: z.string().max(64).optional() })), async (c) =>

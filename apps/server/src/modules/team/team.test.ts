@@ -72,7 +72,12 @@ test('a role works a shift: its own unlisted session, read-only tools, a report,
   assert.throws(() => team.createRole(yara, 'shop', { name: 'CTO', summary: '', instructions: '', model: null }), /Team is off/)
   team.enable(yara, 'shop')
   team.saveBrief(omar, 'shop', 'Shop: an Android app in beta.')
+  // A role works for the team; Antigravity runs on one person's plan.
+  assert.throws(() => team.createRole(omar, 'shop', { name: 'QA', summary: '', instructions: '', model: null, harness: 'antigravity' }), /can't run on Antigravity/)
   const cto = team.createRole(omar, 'shop', { name: 'CTO', summary: 'Code health and releases', instructions: '## Mission\n- Ship v1', model: 'sonnet' })
+  // Not on Codex: its shifts and chat need every call asked, which Codex doesn't do.
+  assert.throws(() => team.createRole(omar, 'shop', { name: 'QA', summary: '', instructions: '', model: null, harness: 'codex' }), /can't run on Codex/)
+  assert.throws(() => team.updateRole(cto.id, { name: 'CTO', summary: '', instructions: '', model: null, harness: 'codex' }), /can't run on Codex/)
 
   await team.runShift(cto.id)
   const create = sent.find((r) => r.op === 'claude.send')!
@@ -161,6 +166,13 @@ test('the journal: a quiet session in a Team project gets a short summary, once 
   await team.digest(s.id)
   assert.equal(team.overview('shop').journal.filter((j) => j.kind === 'session').length, 1) // "nothing worth telling" isn't shown
   assert.equal((db.prepare('select max(upto) as n from team_journal').get() as { n: number }).n, 3)
+
+  // A member whose default agent is Codex gets the digest from Claude Code: Codex can't promise to use no tools.
+  claude.saveDefaults(yara, { harness: 'codex', profile: 'default', model: null, effort: null, permission_mode: 'default', open_in: 'chat' })
+  replies['claude.history'] = { messages: [...work, { type: 'user', message: { content: 'and the retry?' } }] }
+  await team.digest(s.id)
+  const last = sent.filter((r) => r.op === 'claude.complete').at(-1)!
+  assert.deepEqual([last.harness, last.model], [undefined, 'haiku'])
 })
 
 test('transcript text keeps what people said and what Claude did, not system reminders or tool output', () => {

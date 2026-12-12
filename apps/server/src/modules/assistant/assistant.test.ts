@@ -104,6 +104,9 @@ test('a chat per agent: switching keeps each conversation and its own settings, 
   await assistant.settings(ann, { model: 'opus', effort: 'high' })
 
   // The other agent's first chat: on its default account, with none of Claude Code's settings.
+  // Not Antigravity: Hamasa runs on its own, and Antigravity only by its owner's hand.
+  await assert.rejects(() => assistant.switchTo(ann, 'antigravity'), /doesn't run on Antigravity/)
+  await assert.rejects(() => assistant.setup(ann, { harness: 'antigravity', profile: 'default' }), /doesn't run on Antigravity/)
   const st = await assistant.switchTo(ann, 'opencode')
   const openChat = st.sessionId!
   assert.notEqual(openChat, claudeChat)
@@ -118,6 +121,8 @@ test('a chat per agent: switching keeps each conversation and its own settings, 
   await assistant.settings(ann, { drive: false })
   assert.deepEqual([session(claudeChat).drive, session(openChat).drive, session(openChat).model], [0, 0, 'anthropic/claude-opus-5-5'])
   await assert.rejects(assistant.switchTo(ann, 'nope'), /Unknown agent/)
+  await assert.rejects(assistant.switchTo(ann, 'codex'), /doesn't run on Codex/)
+  await assert.rejects(assistant.setup(ann, { harness: 'codex', profile: 'default' }), /doesn't run on Codex/)
 
   // Each chat has its own dot; the launchers' shows either. Seeing one clears only its own.
   emit({ ev: 'claude.msg', id: openChat, msg: { type: 'result', subtype: 'success', result: 'Done.' } })
@@ -247,6 +252,8 @@ test('a new project only on the member\'s own word: made like the Projects page 
   // Straight on: a session in the new project.
   const s = await rpc('ann', 'session_create', id, { prompt: 'Set up the repo with a README.', project: 'shop-app', worktree: false }) as { project: string; folder: string }
   assert.deepEqual([s.project, s.folder], ['shop-app', '/srv/devdash/projects/shop-app'])
+  // Codex and Antigravity run only by their owner's hand: Hamasa doesn't start them.
+  for (const agent of ['codex', 'antigravity']) await assert.rejects(rpc('ann', 'session_create', id, { prompt: 'Look around.', agent }), /agent is one of/)
 
   // Once her turn is over, the next one isn't hers until she writes again.
   quiet()

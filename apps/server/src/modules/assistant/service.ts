@@ -8,7 +8,7 @@ import type { Hub } from '../../core/hub.ts'
 import { AppError } from '../../core/http.ts'
 import { dueSlots, nextRun, slotKey, validSlots, validTz, type Slot } from '../../core/schedule.ts'
 import type { User } from '../auth/repo.ts'
-import { HARNESSES, type ClaudeService, type Harness } from '../claude/service.ts'
+import { agentName, HARNESSES, ownerOnly, soloAgent, type ClaudeService, type Harness } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { AGENT_NAME, instructions, READ_ONLY } from './prompt.ts'
 
@@ -34,6 +34,8 @@ type ScheduleRow = {
 type Notify = (userId: number, kind: NotificationKind, n: { title: string; body?: string; url?: string; tag?: string }) => Promise<void>
 
 const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
+/** Why the personal agent can't run on Antigravity (claude/service.ts soloAgent). */
+const SOLO = `${AGENT_NAME} doesn't run on Antigravity: it works on its own, on schedules, and Antigravity runs only by your hand.`
 const MAX_SCHEDULES = 50
 const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const DAY_WORDS: Record<string, number[]> = {
@@ -281,11 +283,21 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
   for (const m of q.everyone.all() as { user_id: number; tz: string; name: string; username: string }[]) configureAll({ ...m, id: m.user_id }, m.tz)
 
   /**
+   * Hamasa's agents: not one only its owner drives (claude/service.ts ownerOnly). Its tools that reach past its own chat
+   * (other sessions, schedules) must ask, which Codex doesn't do for every call, its scheduled runs nobody watches, and
+   * Antigravity runs only by its owner's hand.
+   */
+  const checkHarness = (h: string) => {
+    if (!(HARNESSES as readonly string[]).includes(h)) throw new AppError(400, 'bad_harness', 'Unknown agent.')
+    if (soloAgent(h)) throw new AppError(400, 'solo', SOLO)
+    if (ownerOnly(h)) throw new AppError(400, 'bad_harness', `${AGENT_NAME} doesn't run on ${agentName(h)}: pick Claude Code or OpenCode.`)
+  }
+  /**
    * Picks the agent (and its account) to talk in, and makes it the chat they're in. Its first chat, or another account
    * for it, starts a new conversation (the old one is archived, not deleted). The other agent's chat stays as it is.
    */
   async function setup(user: User, input: { harness: string; profile: string; tz?: string }) {
-    if (!(HARNESSES as readonly string[]).includes(input.harness)) throw new AppError(400, 'bad_harness', 'Unknown agent.')
+    checkHarness(input.harness)
     if (!PROFILE_RE.test(input.profile)) throw new AppError(400, 'bad_profile', 'Unknown profile.')
     const old = chatFor(user.id, input.harness)
     const tz = input.tz && validTz(input.tz) ? input.tz : member(user.id)?.tz ?? 'UTC'
@@ -309,7 +321,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     /** Switches to the other agent's chat (the panel's … menu). Its first one starts on its default account. */
     async switchTo(user: User, harness: string) {
       if (!member(user.id)) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
-      if (!(HARNESSES as readonly string[]).includes(harness)) throw new AppError(400, 'bad_harness', 'Unknown agent.')
+      checkHarness(harness)
       if (!chatFor(user.id, harness)) return setup(user, { harness, profile: 'default' })
       q.setActive.run(harness, user.id)
       changed(user.id)

@@ -86,7 +86,7 @@ export function ModelField({ id, harness, models, value, onChange, onCommit, cus
         </DropdownMenuContent>
       </DropdownMenu>
       {custom && (
-        <Input aria-label="Model ID" className="h-10 font-mono" placeholder={harness === 'claude' ? 'claude-opus-4-1' : 'anthropic/claude-sonnet-4-5'} value={value}
+        <Input aria-label="Model ID" className="h-10 font-mono" placeholder={harness === 'claude' ? 'claude-opus-4-1' : harness === 'antigravity' ? 'gemini-4-neon' : harness === 'codex' ? 'gpt-5.5' : 'anthropic/claude-sonnet-4-5'} value={value}
           onChange={(e) => onChange(e.target.value)} onBlur={onCommit && commit}
           onKeyDown={onCommit && ((e) => { if (e.key === 'Enter') { e.preventDefault(); commit() } })}
           spellCheck={false} autoCapitalize="none" autoFocus />

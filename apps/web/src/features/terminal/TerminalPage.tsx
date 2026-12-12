@@ -39,7 +39,7 @@ export function TerminalPage() {
   const onStatus = useCallback((s: Status) => setStatus(s), [])
   // A Claude sign-in tab finished: refresh the sign-in status shown on Claude setup.
   useEffect(() => {
-    if (status === 'ended' && active?.startsWith('login-')) void qc.invalidateQueries({ queryKey: ['claude', 'profiles'] })
+    if (status === 'ended' && (active?.startsWith('login-') || active?.startsWith('agy-login-') || active?.startsWith('cx-'))) void qc.invalidateQueries({ queryKey: ['claude', 'profiles'] })
     if (status === 'ended' && active === 'github-login') void qc.invalidateQueries({ queryKey: ['github'] })
   }, [status, active, qc])
 

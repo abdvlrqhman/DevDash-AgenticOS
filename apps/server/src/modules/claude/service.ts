@@ -12,12 +12,26 @@ import { claudeRepo, type Defaults, type Patch, type SessionRow, type SessionSta
 export const PERMISSION_MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto'] as const
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 /** The coding agents a session can run (the member's agent has a driver for each: apps/agent/src/harness.ts). */
-export const HARNESSES = ['claude', 'opencode'] as const
+export const HARNESSES = ['claude', 'opencode', 'codex', 'antigravity'] as const
 /** Models Claude Code's advisor tool can consult (it refuses one less capable than the session's own model). */
 export const ADVISORS = ['sonnet', 'opus', 'fable'] as const
 export type Harness = (typeof HARNESSES)[number]
 /** How notifications and messages name the agent of a session. */
-export const agentName = (harness: string) => (harness === 'opencode' ? 'OpenCode' : 'Claude')
+export const agentName = (harness: string) => ({ opencode: 'OpenCode', codex: 'Codex', antigravity: 'Antigravity' } as Record<string, string>)[harness] ?? 'Claude'
+/**
+ * Agents only their owner drives (the same in the member's agent, apps/agent/src/harness.ts). Teammates who'd send as
+ * guests only watch their sessions, and team roles, Hamasa and DevDash's one-off jobs (which fall back to Claude Code)
+ * don't run on them. Codex: its own approval modes are its gate, so the guest gate wouldn't see most of a teammate's
+ * turn; people with full access, whose messages run as the owner's anyway, still send.
+ * `solo` (Antigravity, apps/agent/src/antigravity.ts): by its owner's hand alone, in Chat. Google's terms don't let one
+ * person's plan serve others or be a model backend, and its gating is only verified with a person there: so nobody
+ * else sends, not even with full access, no CLI mode, and nothing starts or sends in it for them (schedules, autopilot,
+ * Hamasa, approved proposals).
+ */
+const OWNER_DRIVEN: Record<string, { solo: boolean }> = { codex: { solo: false }, antigravity: { solo: true } }
+export const ownerOnly = (harness: string | null | undefined) => Object.hasOwn(OWNER_DRIVEN, harness ?? '')
+export const soloAgent = (harness: string | null | undefined) => !!OWNER_DRIVEN[harness ?? '']?.solo
+const SOLO_SHARING = (harness: string) => `Teammates can watch ${agentName(harness)} sessions, not send in them: it runs on your own plan, which Google's terms don't let you share.`
 export const harnessOf = (v: string | null | undefined): Harness => ((HARNESSES as readonly string[]).includes(v ?? '') ? (v as Harness) : 'claude')
 /** Another agent as the member's agent sees it: installed or not, and its profiles with the providers each connected. */
 export type AgentInfo = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[] }
@@ -188,6 +202,8 @@ export type SessionExtras = {
   /** Where it came from when a person didn't start it themselves: a team role's approved code proposal, or the owner's
    *  personal agent (unlisted, but it tells its owner what needs them like any session of theirs). */
   origin?: { kind: 'proposal'; role: string } | { kind: 'assistant'; role?: 'schedule' }
+  /** The person started it themselves (the new-session dialog, Give to an agent): only then may it run a soloAgent. */
+  byHand?: boolean
 }
 
 /** Text blocks a feature puts before the owner's own message (see addPreamble); `role`: a team role's session. */
@@ -436,8 +452,10 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   const accessOf = (u: User, s: SessionRow): 'owner' | 'full' | 'ask' | 'watch' | 'none' => {
     if (s.owner_id === u.id) return 'owner'
     if (!seesProject(u.id, s.project_id) || (!canView(u, s) && !roleLabel(s))) return 'none'
+    if (soloAgent(s.harness)) return 'watch'
     const w = repo.writerAccess(s.id, u.id)
     if (w === 'full') return 'full'
+    if (ownerOnly(s.harness)) return 'watch'
     if (w === 'ask' || roleLabel(s) || (s.shared === 1 && s.shared_can_send === 1)) return 'ask'
     return 'watch'
   }
@@ -898,6 +916,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       shared?: boolean; sharedCanSend?: boolean
     }, extra: SessionExtras = {}) {
       if (!PROFILE_RE.test(input.profile)) throw new AppError(400, 'bad_profile', 'Unknown profile.')
+      if (soloAgent(input.harness) && input.mode === 'cli') throw new AppError(400, 'no_cli', `${agentName(input.harness!)} sessions run in Chat only.`)
+      if (soloAgent(input.harness) && !extra.byHand) throw new AppError(403, 'solo', `Only you start ${agentName(input.harness!)} sessions, yourself: no schedules, autopilot or agents.`)
       const home = `/home/${user.username}`
       // In a project: its shared checkout, or a fresh worktree on its own branch so parallel sessions don't collide.
       const wt = input.project && input.worktree ? await projects.worktree(user, input.project) : null
@@ -927,7 +947,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         // A role brings its own instructions; otherwise a session follows the project's instructions (like a Claude Project).
         instructions: extra.instructions ?? (project?.instructions?.trim() || undefined), tool_policy: extra.toolPolicy ? JSON.stringify(extra.toolPolicy) : undefined,
         listed: extra.listed === false ? 0 : undefined,
-        shared: sharing.shared ? 1 : undefined, shared_can_send: sharing.shared && sharing.canSend ? 1 : undefined,
+        shared: sharing.shared ? 1 : undefined, shared_can_send: sharing.shared && sharing.canSend && !soloAgent(input.harness) ? 1 : undefined,
         origin_kind: extra.origin?.kind, origin_role: extra.origin && 'role' in extra.origin ? extra.origin.role : undefined,
       })
       const s = repo.byId(id)!
@@ -977,6 +997,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       requireSend(user, s)
       if (s.mode === 'cli') throw new AppError(409, 'cli_mode', 'This session is open in the CLI. Switch to Chat to send from here.')
+      if (soloAgent(s.harness) && !typed) throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
       return sendTo(user, s, text, images, files, uploads, typed)
     },
 
@@ -1025,6 +1046,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     askToJoin(user: User, id: string) {
       const s = find(user, id)
       if (canSend(user, s)) throw new AppError(409, 'already', 'You can already send messages here.')
+      if (soloAgent(s.harness)) throw new AppError(409, 'solo', SOLO_SHARING(s.harness))
+      if (ownerOnly(s.harness)) throw new AppError(409, 'owner_only', `In a ${agentName(s.harness)} session only the owner, and people they give full access, can send.`)
       const key = `${id}:${user.id}`
       if (Date.now() - (asked.get(key) ?? 0) < 60_000) return
       asked.set(key, Date.now())
@@ -1039,6 +1062,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       requireOwner(user, s)
       if (userId === s.owner_id) throw new AppError(400, 'owner', 'You can always send messages in your own session.')
+      if (allowed && soloAgent(s.harness)) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
       const who = db.prepare('select id from users where id = ? and disabled_at is null').get(userId)
       if (!who) throw new AppError(404, 'not_found', 'No such member.')
       repo.setWriter(id, userId, allowed)
@@ -1055,6 +1079,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     setSharing(user: User, id: string, input: Sharing) {
       const s = find(user, id)
       requireOwner(user, s)
+      if (soloAgent(s.harness) && (input.everyoneCanSend || input.people?.some((p) => p.canSend || p.full))) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
       const others = db.prepare('select id from users where disabled_at is null and id != ?').all(s.owner_id) as { id: number }[]
       const known = new Set(others.map((u) => u.id))
       const picked = input.audience === 'people' ? (input.people ?? []).filter((p) => p.id !== s.owner_id) : []
@@ -1126,6 +1151,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       if (p.effort && s.harness === 'claude' && !(EFFORTS as readonly string[]).includes(p.effort)) throw new AppError(400, 'bad_effort', 'Unknown effort level.')
       if (p.advisorModel && s.harness !== 'claude') throw new AppError(400, 'no_advisor', 'Only Claude Code sessions have an advisor.')
+      if (p.sharedCanSend && soloAgent(s.harness)) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
       const ownerOnly = p.title !== undefined || p.shared !== undefined || p.sharedCanSend !== undefined || p.archived !== undefined
         || p.remoteControl !== undefined || p.reachTailnet !== undefined || p.tailnetMcp !== undefined || p.tailnetMcps !== undefined
         || p.drive !== undefined
@@ -1194,6 +1220,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       requireSend(user, s)
       // The CLI is a terminal running as the owner with nothing between keystrokes and their access (cliAccess).
+      if (mode === 'cli' && soloAgent(s.harness)) throw new AppError(400, 'no_cli', `${agentName(s.harness)} sessions run in Chat only.`)
       if (mode === 'cli' && !['owner', 'full'].includes(accessOf(user, s))) {
         throw new AppError(403, 'forbidden', `Only ${s.owner_name} and people with full access can use the CLI in this session.`)
       }

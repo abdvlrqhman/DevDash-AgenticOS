@@ -33,7 +33,7 @@ export function SkillsPage() {
           <div>
             <h2 className="text-base font-semibold tracking-[-0.01em]">My skills{mine.length ? <span className="ml-2 font-normal text-muted-foreground tabular-nums">{mine.length}</span> : null}</h2>
             <p className="mt-0.5 text-sm text-pretty text-muted-foreground">
-              Used in all your Claude Code and OpenCode sessions{profiles.length > 1 ? `, on all ${profiles.length} of your Claude profiles,` : ''} and by your personal agent.
+              Used in all your Claude Code and OpenCode sessions{profiles.length > 1 ? `, on all ${profiles.length} of your Claude profiles,` : ''} and by your personal agent. Codex and Antigravity read their own skill folders instead.
             </p>
           </div>
           {list.isPending && <div className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">{[0, 1].map((i) => <Skeleton key={i} className="h-13 rounded-xl bg-surface-2" />)}</div>}

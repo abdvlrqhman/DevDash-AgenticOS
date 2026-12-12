@@ -184,7 +184,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   const [worktree, setWorktree] = useState(true)
   // Untouched, it follows the project's default for new sessions (the server applies the same one).
   const [sharingPick, setSharing] = useState<SessionSharing | null>(null)
-  const sharing = sharingPick ?? projects.find((p) => p.slug === project)?.sessionSharing ?? 'private'
+  const picked = sharingPick ?? projects.find((p) => p.slug === project)?.sessionSharing ?? 'private'
   useEffect(() => {
     if (!d) return
     setHarness(harnessOf(d))
@@ -196,10 +196,13 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   useEffect(() => { if (open) { setPrompt(initialPrompt); setCwd(initialCwd ?? sessionFolder()); setProject(initialProject ?? ''); setSharing(null) } }, [open, initialPrompt, initialCwd, initialProject])
 
   const agent = HARNESS[harness]
-  const other = (setup.data?.agents as { harness: string; installed: boolean; profiles: { name: string }[] }[] | undefined)?.find((a) => a.harness === harness)
-  // Claude profiles say whether they're signed in; OpenCode's always work (its free models need no sign-in).
+  // Only its owner sends in a solo agent's session (Antigravity): shared, it's to watch.
+  const sharing = agent.solo && picked === 'shared_can_send' ? 'shared' : picked
+  const other = (setup.data?.agents as { harness: string; installed: boolean; profiles: { name: string; providers: string[] }[] }[] | undefined)?.find((a) => a.harness === harness)
+  // Claude, Codex and Antigravity profiles say whether they're signed in; OpenCode's always work (its free models need no
+  // sign-in).
   const profiles = harness === 'claude' ? (setup.data?.profiles as { name: string; loggedIn: boolean }[] | undefined) ?? []
-    : (other?.profiles ?? []).map((p) => ({ name: p.name, loggedIn: true }))
+    : (other?.profiles ?? []).map((p) => ({ name: p.name, loggedIn: harness === 'opencode' || p.providers.length > 0 }))
   const chosen = profiles.find((p) => p.name === profile)
   const missing = harness !== 'claude' && other && !other.installed ? other : undefined
   // The models this agent offers (Claude Code's with their versions; OpenCode's from every provider you connected).
@@ -210,9 +213,9 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   const create = useMutation({
     mutationFn: () => unwrap(api.api.claude.sessions.$post({
       json: {
-        prompt, images: [], cwd, harness, profile: chosen ? profile : 'default', model: model && model !== 'default' ? model.trim() : null, effort: null, permissionMode: perm, mode: openIn,
+        prompt, images: [], cwd, harness, profile: chosen ? profile : 'default', model: model && model !== 'default' ? model.trim() : null, effort: null, permissionMode: perm, mode: agent.cli ? openIn : 'chat',
         project: project || undefined, worktree: project ? worktree : undefined,
-        ...(sharingPick && { shared: sharingPick !== 'private', sharedCanSend: sharingPick === 'shared_can_send' }),
+        ...(sharingPick && { shared: sharing !== 'private', sharedCanSend: sharing === 'shared_can_send' }),
         cols: Math.max(40, Math.min(220, Math.floor(innerWidth / 8.2))), rows: Math.max(15, Math.min(80, Math.floor(innerHeight / 19))),
       },
     })),
@@ -232,7 +235,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
       <form onSubmit={submit}>
         <FieldGroup className="gap-5">
           {/* Only when started from something to hand over (a task); otherwise you write to the agent in the session. */}
-          {openIn === 'chat' && initialPrompt && (
+          {(openIn === 'chat' || !agent.cli) && initialPrompt && (
             <Field>
               <FieldLabel htmlFor="ns-prompt">First message</FieldLabel>
               <Textarea id="ns-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={4} className="min-h-24 text-base md:text-sm" />
@@ -279,7 +282,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
           )}
           {chosen && !chosen.loggedIn && (
             <Alert variant="destructive">
-              <AlertDescription>This profile isn't signed in to Claude. <Link to="/sessions/setup" className="underline" onClick={onClose}>Sign in first</Link>.</AlertDescription>
+              <AlertDescription>{harness === 'claude' ? 'This profile' : agent.label} isn't signed in{harness === 'claude' ? ' to Claude' : ''}. <Link to="/sessions/setup" className="underline" onClick={onClose}>Sign in first</Link>.</AlertDescription>
             </Alert>
           )}
           <Field>
@@ -291,11 +294,13 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
             options={modes.map((p) => ({ value: p.value, label: p.label }))}
             description={PERMISSION_MODES.find((p) => p.value === perm)?.hint} />
           <Choice id="ns-sharing" label="Sharing" value={sharing} onChange={(v) => setSharing(v as SessionSharing)}
-            options={[{ value: 'private', label: 'Private' }, { value: 'shared', label: 'Shared' }, { value: 'shared_can_send', label: 'Anyone can send' }]}
-            description={`${sharing === 'private' ? 'Only you see it.' : sharing === 'shared' ? 'Everyone can watch; you choose who else can send.' : 'Everyone can watch and send messages.'}${project && !sharingPick ? ' The project\'s default.' : ''} Change it any time in the session.`} />
-          <Choice id="ns-open" label="Open in" value={openIn} onChange={(v) => setOpenIn(v as 'chat' | 'cli')}
-            options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]}
-            description={openIn === 'cli' ? `${agent.cli}. You can switch to Chat any time.` : `A chat view of ${agent.label}. You can switch to the CLI any time.`} />
+            options={[{ value: 'private', label: 'Private' }, { value: 'shared', label: 'Shared' }, ...(agent.solo ? [] : [{ value: 'shared_can_send', label: 'Anyone can send' }])]}
+            description={`${sharing === 'private' ? 'Only you see it.' : agent.solo ? 'Everyone can watch; only you send: it runs on your own account.' : sharing === 'shared' ? 'Everyone can watch; you choose who else can send.' : 'Everyone can watch and send messages.'}${project && !sharingPick ? ' The project\'s default.' : ''} Change it any time in the session.`} />
+          {agent.cli && (
+            <Choice id="ns-open" label="Open in" value={openIn} onChange={(v) => setOpenIn(v as 'chat' | 'cli')}
+              options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]}
+              description={openIn === 'cli' ? `${agent.cli}. You can switch to Chat any time.` : `A chat view of ${agent.label}. You can switch to the CLI any time.`} />
+          )}
           <ErrorAlert error={create.error} />
           <Button type="submit" size="lg" className="h-10" disabled={create.isPending || !!missing || (customModel && !model.trim())}>
             {create.isPending && <Spinner />}Start session

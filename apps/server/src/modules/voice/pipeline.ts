@@ -26,7 +26,7 @@ export type Usage = { sttSeconds: number; ttsChars: number; costUsd: number }
 
 /**
  * What a coding session is told with each spoken message (Hamasa has its own voice rules): hidden in the transcript, like
- * every system reminder. Works the same for Claude Code and OpenCode: it's part of the message.
+ * every system reminder. Works the same for every agent (Claude Code, OpenCode, Codex): it's part of the message.
  */
 export const CODING_VOICE = `<system-reminder>They said this out loud in voice mode and hear your reply. Put what you say aloud in <voice>…</voice>, in the language of lang, one or two plain sentences: a short human summary of what you did or found, like "I changed three files and the tests pass, the details are on screen". Never say code, paths, diffs, ids, commands or tool names. Everything else is written as usual, in the same language. Say nothing aloud while you work; speak when you have the result or a question. If the tag lists expressions, you may use one, rarely, in square brackets exactly as listed.</system-reminder>`
 /**

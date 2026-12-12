@@ -56,6 +56,18 @@ async function ensureTerminal(name: string, cols: number, rows: number) {
     const { env, args } = harness.loginCommand('opencode', other[2]!, other[1]!)
     return void (await tmux(...base, ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...args))
   }
+  // Codex's (cx-<kind>-<profile>: a ChatGPT account by a code or in a browser, an API key).
+  const cx = /^cx-(device|chatgpt|key)-(.+)$/.exec(name)
+  if (cx) {
+    const { env, args } = harness.loginCommand('codex', cx[2]!, cx[1]!)
+    return void (await tmux(...base, ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...args))
+  }
+  // Antigravity's own Google sign-in (agy-login-<profile>): a link for any device, and a code to paste back.
+  const agy = /^agy-login-(.+)$/.exec(name)
+  if (agy) {
+    const { env, args } = harness.loginCommand('antigravity', agy[1]!)
+    return void (await tmux(...base, ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...args))
+  }
   if (name.startsWith('login-')) {
     const { env, args } = claude.loginCommand(name.slice(6))
     return void (await tmux(...base, ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...args))

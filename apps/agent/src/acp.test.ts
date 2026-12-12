@@ -23,6 +23,19 @@ test("agents' tools show as the Claude Code tools the web and the guest gate kno
   // Unknown: its own name and input.
   assert.deepEqual(claudeTool({ toolCallId: 'a', name: 'lsp_hover', rawInput: { file: 'x' } }), { name: 'lsp_hover', input: { file: 'x' } })
   assert.deepEqual(todosOf([{ description: 'A', status: 'done' }, { nope: 1 }]), [{ content: 'A', status: 'completed', activeForm: 'A' }])
+  // Antigravity's (Cascade-style) names and inputs, and MCP tools named mcp_<server>_<tool> or <server>/<tool>.
+  assert.deepEqual(claudeTool({ toolCallId: 'a', kind: 'execute', title: 'Running command', rawInput: { CommandLine: 'npm test', Cwd: '/srv' } }), { name: 'Bash', input: { command: 'npm test' } })
+  assert.deepEqual(claudeTool({ toolCallId: 'a', name: 'write_to_file', rawInput: { TargetFile: '/srv/a.json', CodeContent: '{}' } }), { name: 'Write', input: { file_path: '/srv/a.json', content: '{}' } })
+  assert.equal(claudeTool({ toolCallId: 'a', name: 'read_url_content', rawInput: { Url: 'https://x.dev' } }).input.url, 'https://x.dev')
+  assert.equal(claudeTool({ toolCallId: 'a', name: 'mcp_devdash_notify' }, ['devdash']).name, 'mcp__plugin_devdash_devdash__notify')
+  assert.equal(claudeTool({ toolCallId: 'a', name: 'devdash/task_get' }, ['devdash']).name, 'mcp__plugin_devdash_devdash__task_get')
+})
+
+test('a permission request says whether the agent gave the call itself, or only a title', () => {
+  const t = new Transcriber(() => {}, { model: () => null, mcpServers: [], sessionId: 's' })
+  assert.equal(t.describe({ toolCallId: 'a', kind: 'execute', title: 'Running command' }).known, false)
+  t.update({ sessionUpdate: 'tool_call', toolCallId: 'b', kind: 'execute', rawInput: { CommandLine: 'ls' } })
+  assert.deepEqual(t.describe({ toolCallId: 'b', status: 'pending' }), { name: 'Bash', input: { command: 'ls' }, known: true, kind: 'execute' })
 })
 
 test('tool output: text content, else what was edited, else the raw output; huge output is cut', () => {
@@ -30,6 +43,23 @@ test('tool output: text content, else what was edited, else the raw output; huge
   assert.equal(toolOutput({ toolCallId: 'a', content: [{ type: 'diff', path: '/x', newText: 'y' }] }), 'Edited /x')
   assert.equal(toolOutput({ toolCallId: 'a', rawOutput: { output: 'done', metadata: {} } }), 'done')
   assert.match(toolOutput({ toolCallId: 'a', rawOutput: 'x'.repeat(70_000) }), /cut: 70,000 characters/)
+})
+
+test("Codex's shapes: an MCP call names its server and tool in its input, a command's output streams in _meta", () => {
+  const mcp = { toolCallId: 'm', kind: 'execute', title: 'devdash: notify', rawInput: { server: 'devdash', tool: 'notify', arguments: { message: 'hi' } }, _meta: { is_mcp_tool_call: true } }
+  assert.deepEqual(claudeTool(mcp, ['devdash']), { name: 'mcp__plugin_devdash_devdash__notify', input: { message: 'hi' } })
+  assert.deepEqual(claudeTool({ ...mcp, rawInput: { server: 'gh', tool: 'search', arguments: {} } }), { name: 'mcp__gh__search', input: {} })
+  // Without Codex's marker it's an ordinary command.
+  assert.equal(claudeTool({ ...mcp, _meta: {} }).name, 'Bash')
+  assert.deepEqual(claudeTool({ toolCallId: 'c', kind: 'execute', rawInput: { command: 'npm test', cwd: '/x' } }), { name: 'Bash', input: { command: 'npm test' } })
+
+  const out: Record<string, unknown>[] = []
+  const t = new Transcriber((msg) => out.push(msg), { model: () => null, mcpServers: ['devdash'], sessionId: 's' })
+  t.update({ sessionUpdate: 'tool_call', toolCallId: 'c', kind: 'execute', title: 'npm test', status: 'in_progress', rawInput: { command: 'npm test', cwd: '/x' } })
+  t.update({ sessionUpdate: 'tool_call_update', toolCallId: 'c', _meta: { terminal_output_delta: { data: 'ok 1\n', terminal_id: 'c' } } })
+  t.update({ sessionUpdate: 'tool_call_update', toolCallId: 'c', name: 'exec_command', status: 'completed', rawOutput: { exit_code: 0 }, _meta: { terminal_output_delta: { data: 'ok 2\n', terminal_id: 'c' } } })
+  const result = out.find((m) => (m.message as { content: { type: string }[] }).content[0]!.type === 'tool_result')!
+  assert.equal((result.message as { content: { content: string }[] }).content[0]!.content, 'ok 1\nok 2\n')
 })
 
 test('a turn of ACP updates becomes the messages Claude Code would send', () => {

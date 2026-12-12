@@ -11,6 +11,8 @@ import type { BrowserService } from '../browser/service.ts'
 import { memoryHealth } from '../claude/service.ts'
 
 const run = promisify(execFile)
+/** Google's release manifests for Antigravity's CLI, as its own installer reads them (antigravity.google/cli/install.sh). */
+const AGY_MANIFESTS = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
 const read = (path: string) => { try { return readFileSync(path, 'utf8') } catch { return null } }
 
 /**
@@ -133,6 +135,14 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
   })
   // OpenCode starts a new process per session, so a new version applies to the next session by itself.
   const opencode = agentInstall({ name: 'opencode', read: ran('/opt/devdash/opencode/current/bin/opencode'), installed: linked('opencode'), newest: npmLatest('@opencode/cli') })
+  // Codex likewise, through its ACP adapter (deploy/codex-update.sh): the adapter's version names the install.
+  const codex = agentInstall({ name: 'codex', read: ran('/opt/devdash/codex/current/bin/codex-acp'), installed: linked('codex'), newest: npmLatest('@agentclientprotocol/codex-acp') })
+  // Antigravity's newest is what Google's release manifest names (deploy/antigravity-update.sh installs that one).
+  const antigravity = agentInstall({
+    name: 'antigravity', read: ran('/opt/devdash/antigravity/current/bin/agy'), installed: linked('antigravity'),
+    newest: () => fetch(`${AGY_MANIFESTS}/linux_${process.arch === 'arm64' ? 'arm64' : 'amd64'}.json`, { signal: AbortSignal.timeout(5000) })
+      .then((r) => r.json() as Promise<{ version?: string }>).then((j) => (/^\d+\.\d+\.\d+$/.test(j.version ?? '') ? j.version! : null)),
+  })
   // The team browser: neko's image. An update downloads its newest release of the major version the root helper speaks
   // (its settings and API), which the browser runs from its next start.
   let neko: { image: string; major: number } | null = null
@@ -164,6 +174,8 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
           devdash: version, release: release(), claude: await claude.version(), node: process.versions.node,
           claudeSdk: await claude.state(),
           opencode: { version: await opencode.version(), ...(await opencode.state()) },
+          codex: { version: await codex.version(), ...(await codex.state()) },
+          antigravity: { version: await antigravity.version(), ...(await antigravity.state()) },
           browser: await teamBrowser.state(),
         },
         backup: backup ? JSON.parse(backup) as { at: number; ok: boolean; snapshot: string; bytes: number; offsite: boolean; note: string } : null,
@@ -178,6 +190,10 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
     updateClaude: () => claude.update(),
     /** Admins: install OpenCode, or update it to the latest version, for everyone. */
     updateOpencode: () => opencode.update(),
+    /** Admins: install Codex, or update it to the latest version, for everyone. */
+    updateCodex: () => codex.update(),
+    /** Admins: install Antigravity's CLI, or update it to its latest release, for everyone. */
+    updateAntigravity: () => antigravity.update(),
     /** Admins: the team browser to the newest release of its version line. */
     updateBrowser: () => teamBrowser.update(),
 

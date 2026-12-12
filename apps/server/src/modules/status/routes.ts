@@ -17,6 +17,14 @@ export function statusRoutes(status: StatusService, deploys: ReturnType<typeof d
       await status.updateOpencode()
       return c.json({ ok: true })
     })
+    .post('/codex-update', mw.requireAdmin, async (c) => {
+      await status.updateCodex()
+      return c.json({ ok: true })
+    })
+    .post('/antigravity-update', mw.requireAdmin, async (c) => {
+      await status.updateAntigravity()
+      return c.json({ ok: true })
+    })
     .post('/browser-update', mw.requireAdmin, async (c) => {
       await status.updateBrowser()
       return c.json({ ok: true })

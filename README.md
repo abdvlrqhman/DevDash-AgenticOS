@@ -15,7 +15,7 @@ Built by [Abdulrahman Mohamed](https://github.com/abdvlrqhman) and [Youssef Elde
 ![Node 24](https://img.shields.io/badge/node-%E2%89%A5%2024.7-339933?logo=node.js&logoColor=white)
 ![Ubuntu 24.04](https://img.shields.io/badge/server-Ubuntu%2024.04-E95420?logo=ubuntu&logoColor=white)
 ![Platforms](https://img.shields.io/badge/apps-web%20%7C%20Windows%20%7C%20Android%20%7C%20iOS-555)
-[![Agents: Claude Code and OpenCode](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20OpenCode-8A63D2)](#supported-agents)
+[![Agents: Claude Code, OpenCode, Codex and Antigravity](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20OpenCode%20%7C%20Codex%20%7C%20Antigravity-8A63D2)](#supported-agents)
 
 [Supported agents](#supported-agents) · [Hamasa](#hamasa-your-personal-agent) · [Autopilot](#autopilot) · [Features](#features) · [How it works](#how-it-works) · [Self-hosting](#self-hosting) · [Configuration](#configuration) · [Native apps](#native-apps) · [Development](#development) · [Security](#security)
 
@@ -30,7 +30,7 @@ turns a single server into that place:
 
 - **One environment for everyone.** Projects are shared git checkouts on the server. Each agent session can work in its
   own git worktree, so parallel work never collides.
-- **Agents are teammates, not tabs.** Start Claude Code or OpenCode from the browser or your phone, watch it work live,
+- **Agents are teammates, not tabs.** Start Claude Code, OpenCode, Codex or Antigravity from the browser or your phone, watch it work live,
   share the session with a colleague, answer its questions, and pick up the result as a branch, a pull request or a merge.
 - **An agent of your own.** Hamasa, a personal agent on every page, answers across all your projects, starts and steers
   sessions and runs your scheduled checks, with your access only.
@@ -52,13 +52,34 @@ own sign-in.
 | --- | --- | --- | --- | --- |
 | **[Claude Code](https://claude.com/product/claude-code)** | Your Claude plan, or an Anthropic API key | Claude: Opus, Sonnet, Haiku | The Claude Code CLI | [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) |
 | **[OpenCode](https://opencode.ai)** | The OpenCode account, an OpenCode Go subscription, or any provider: ChatGPT, GitHub Copilot, API keys | Any provider's: Anthropic, OpenAI, Google, OpenRouter, local models and more | OpenCode's TUI | [Agent Client Protocol](https://agentclientprotocol.com) |
+| **[Codex](https://developers.openai.com/codex)** | Your ChatGPT plan (a code on any device, or a browser), or an OpenAI API key | OpenAI's, with their reasoning levels | The Codex CLI | Agent Client Protocol, through the official [codex-acp](https://github.com/agentclientprotocol/codex-acp) adapter |
+| **[Antigravity](https://antigravity.google/docs/cli)** | Your Google account (Google AI plans or the free tier) | What your account offers: Gemini and the other models Antigravity lists | None in DevDash (Chat only) | Its own ACP mode, `agy acp` |
 
-Both get the same DevDash around them: the chat view with tool steps, diffs, permission prompts and questions, to-dos,
-subagents, cost and context; sessions shared with teammates; a worktree per session; team roles; profiles; and
-DevDash's own tools for tasks, notes and services. Claude Code also shows your Claude plan's limits, fast mode and
-Remote Control.
+All get the same DevDash around them: the chat view with tool steps, diffs, permission prompts and questions, to-dos,
+subagents, cost and context; a worktree per session; and DevDash's own tools for tasks, notes and services. Claude Code
+and OpenCode also get sessions teammates can send in, team roles and Hamasa; Claude Code shows your Claude plan's
+limits, fast mode and Remote Control.
 
-More agents that speak ACP (Gemini CLI, Goose, Codex through its adapter and others) can follow: each one is an entry in
+Antigravity (Google's CLI, `agy`) gets the chat view, permission prompts, a worktree per session and DevDash's tools
+too, but only its owner drives a session, by hand and in Chat. Our reading of Google's
+[terms](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) is that you may run the
+unmodified CLI through another app's interface over ACP, as DevDash does, but not share your plan with others or use it
+as a model backend; the question is still open on
+[Google's forum](https://discuss.ai.google.dev/t/can-a-local-ai-coordinator-launch-the-official-antigravity-cli-with-subscription-sign-in/186246),
+so check the terms yourself. DevDash's permission gate is also only verified with a person answering it. So teammates can watch an Antigravity session but not send in it, and team roles,
+Hamasa, autopilot, DevDash's own small jobs and CLI mode don't use it. Each member has one Antigravity sign-in (no extra
+profiles), and its tokens stay in their own account.
+
+Codex is gated by its own approval modes rather than by a prompt for every step: it asks before every edit and before a
+command leaves its sandbox (Accept edits approves the edits, Bypass asks nothing), and in Plan DevDash refuses whatever
+would change something, which ends that turn. A repository's own `.codex/` settings and rules don't apply in these
+sessions; your `~/.codex` ones do. Because its gate doesn't see every step, teammates watch Codex sessions but only the
+owner and people with full access send, and team roles, Hamasa and autopilot run on Claude Code or OpenCode. Codex's
+Linux sandbox needs unprivileged user namespaces, which Ubuntu 24.04 restricts by default: there every command fails
+inside the sandbox and runs only once you approve it outside (in Plan, not at all), until an admin sets up its
+[sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites).
+
+More agents that speak ACP (Gemini CLI, Goose and others) can follow: each one is an entry in
 [`apps/agent/src/harness.ts`](apps/agent/src/harness.ts).
 
 ## Features
@@ -83,7 +104,8 @@ Every member has their own agent, one shortcut away (⌘I or Ctrl+I) or a tap on
   runs on its own, out of your chat, and stays silent. When something needs you (a check-in, a question, a failure), it
   hands it to your chat: Hamasa writes to you there and you get one notification.
 - **Your agent, your access.** It runs as your own Linux user, with a chat on Claude Code and one on OpenCode, each
-  with its own conversation, account, model, effort and permission level (switch in its settings or its … menu). Reading is free; anything that changes things asks first unless you choose otherwise. It
+  with its own conversation, account, model, effort and permission level (switch in its settings or its … menu). It
+  doesn't run on Antigravity, start Antigravity sessions or send in them: those run only by your hand. Reading is free; anything that changes things asks first unless you choose otherwise. It
   can reach your tailnet and your Google Drive when you switch them on. It can't answer another session's questions
   for you: it tells you which one is waiting and links it.
 - **A real session underneath.** Questions, permissions, history and notifications work as in any
@@ -108,7 +130,7 @@ away. It's per member and off until you turn it on at `/autopilot`.
 | **Red** | Never decided, always waits for you | Publishing outside an agreed plan; sending to people; anything paid; deleting what isn't scratch work; accounts, credentials, sharing or security; starting a new project; changing the rules |
 
 **In your sessions.** While autopilot is on, DevDash adds your rules to the messages you send in your own sessions, Claude
-Code and OpenCode alike: in full the first time, then as a one-line reminder. A teammate's message in your session never
+Code, OpenCode and Codex alike (not Antigravity's, which autopilot leaves alone): in full the first time, then as a one-line reminder. A teammate's message in your session never
 carries them. Each decision is logged with the `autopilot_log` tool, which refuses red decisions, a teammate's turn and
 autopilot being off. Turning autopilot off reaches running sessions with your next message.
 
@@ -131,7 +153,7 @@ agents ask people: proposals on *Approvals* and questions in team threads. Each 
 Green and yellow ones are approved or answered as you, marked as autopilot's; it never declines, and the rest lands in
 *Needs you*. When a role replies in a thread one of your sessions started, the session gets the reply.
 
-**Supervisor settings.** The *Supervisor* block on `/autopilot` lets you pick which agent (Claude Code or OpenCode),
+**Supervisor settings.** The *Supervisor* block on `/autopilot` lets you pick which agent (Claude Code or OpenCode; never Antigravity),
 account (profile) and model the supervisor runs on. Default: Claude Code, your default profile, Sonnet. Stronger models
 judge better but use more of your plan. When a configured model or profile stops existing, it falls back to the default
 and says so.
@@ -169,16 +191,18 @@ needs you or a yellow decision is new.
 
 Every session is a real coding agent, run as the member who started it.
 
-- **Your choice of agent.** Each session runs Claude Code, or OpenCode with any model provider: Anthropic, OpenAI,
-  Google, OpenRouter, GitHub Copilot, local models and more. Pick it per session; team roles pick theirs too. DevDash
-  drives Claude Code through its Agent SDK and OpenCode over the [Agent Client Protocol](https://agentclientprotocol.com),
-  so more ACP agents can follow.
+- **Your choice of agent.** Each session runs Claude Code, OpenCode with any model provider (Anthropic, OpenAI,
+  Google, OpenRouter, GitHub Copilot, local models and more), OpenAI's Codex, or Google's Antigravity. Pick it per
+  session; team roles pick theirs too (Claude Code or OpenCode). DevDash drives Claude Code through its Agent SDK, and
+  OpenCode, Codex and Antigravity over the [Agent Client Protocol](https://agentclientprotocol.com), so more ACP agents
+  can follow.
 - **Two ways to work.** A chat view with tool steps, diffs, subagents, to-do lists, permission prompts, questions and
-  file links that open in a viewer, or the agent's own terminal app (the Claude Code CLI, OpenCode's TUI). Switch a
+  file links that open in a viewer, or the agent's own terminal app (the Claude Code CLI, OpenCode's TUI, the Codex CLI). Switch a
   session between them any time. In the chat, typing `/model` or `/effort` switches the session like its menu does, and
   code blocks have copy buttons.
-- **Your own accounts.** Each member signs in to their own Claude plan, and to OpenCode with its own account, an OpenCode
-  Go subscription or any provider (ChatGPT, GitHub Copilot, API keys), with optional extra profiles for each. Sign-ins
+- **Your own accounts.** Each member signs in to their own Claude plan, to OpenCode with its own account, an OpenCode
+  Go subscription or any provider (ChatGPT, GitHub Copilot, API keys), and to Codex with their ChatGPT plan or an OpenAI
+  API key, with optional extra profiles for each, and to Antigravity with their Google account. Sign-ins
   run in a terminal tab with a code to enter on any device. Cost, tokens and context are shown per session, and Claude
   plan limits too.
 - **Shared on your terms.** Keep a session private, share it with the whole team or with chosen people, read-only or
@@ -186,7 +210,7 @@ Every session is a real coding agent, run as the member who started it.
 - **A worktree per session.** A session can get a fresh worktree on its own branch. When it's done, *Ready to review*
   shows the diff and opens a GitHub pull request or merges it on the server.
 - **Project instructions** apply to every new session in a project, like a Claude Project.
-- **Skills.** Add skills for all your agents under *More → Skills*, or for one project in its *Skills* tab, where each
+- **Skills.** Add skills for Claude Code and OpenCode (Codex and Antigravity keep their own) under *More → Skills*, or for one project in its *Skills* tab, where each
   change is a commit of its own in `.claude/skills`. Write them in DevDash, upload a `.zip` or `.skill`, or fetch them
   from a GitHub link. Uploads and links are reviewed first, with scripts and binaries marked, and nothing from a skill
   runs while it installs.
@@ -262,7 +286,7 @@ The server takes care of itself.
   served from a separate origin.
 - **`devdash-server`** holds accounts, sessions, projects, tasks, notes, files, notifications and deploys in SQLite. It
   runs as its own unprivileged user.
-- **`devdash-agent@<member>`** runs as each member's Linux user: Claude Code, OpenCode, terminals, services, files, git, Drive and
+- **`devdash-agent@<member>`** runs as each member's Linux user: Claude Code, OpenCode, Codex, Antigravity, terminals, services, files, git, Drive and
   Tailscale all happen with that person's own permissions. It talks to the server over a local socket.
 - **`devdash-helper`** is the only part that runs as root. It accepts a handful of validated operations: creating users,
   starting the shared browser and deploying.
@@ -270,7 +294,7 @@ The server takes care of itself.
 | Part | Stack | Where |
 | --- | --- | --- |
 | Server | Node 24, Hono, built-in `node:sqlite`, TypeScript run directly by Node | [`apps/server`](apps/server) |
-| Agent | Node 24, Claude Agent SDK, Agent Client Protocol (OpenCode), node-pty, tmux; one systemd service per member | [`apps/agent`](apps/agent) |
+| Agent | Node 24, Claude Agent SDK, Agent Client Protocol (OpenCode, Codex, Antigravity), node-pty, tmux; one systemd service per member | [`apps/agent`](apps/agent) |
 | Web app | React, TanStack Router and Query, Tailwind CSS, shadcn/ui, Vite | [`apps/web`](apps/web) |
 | Native apps | Tauri 2 (Windows, Android, iOS), with small Kotlin and Swift additions | [`apps/shell`](apps/shell) |
 | Agent plugins | MCP tools that let agents use tasks, notes, services and more; status from the agents' terminal apps | [`packages/claude-plugin`](packages/claude-plugin), [`packages/opencode-plugin`](packages/opencode-plugin) |
@@ -287,8 +311,9 @@ The server takes care of itself.
 
 The setup installs Node 24, Caddy, the GitHub CLI, rclone and Tailscale (pinned and checksum-verified where
 applicable) and configures SSH hardening, a firewall, swap and automatic security updates. The coding agents,
-Claude Code and OpenCode, are installed and kept up to date from the *Server* page, one click each; members then sign
-in to their own Claude account or OpenCode providers on *Agent setup*.
+Claude Code, OpenCode, Codex and Antigravity, are installed and kept up to date from the *Server* page, one click each
+(Antigravity's release is checked against the SHA-512 in Google's release manifest); members then sign in to their own
+Claude account, OpenCode providers, Codex account or Google account on *Agent setup*.
 
 ### Install
 
@@ -394,11 +419,11 @@ services, the root helper) need a real install.
 ```
 apps/
   server/         HTTP API, WebSockets, SQLite migrations, admin CLI
-  agent/          per-member agent: Claude Code, OpenCode, terminals, services, files, git
+  agent/          per-member agent: Claude Code, OpenCode, Codex, Antigravity, terminals, services, files, git
   web/            the web app
   shell/          Tauri desktop and mobile apps (Kotlin and Swift additions in android/ and plugins/)
 packages/
-  claude-plugin/  MCP tools and skills DevDash gives to agents (OpenCode gets the same MCP tools)
+  claude-plugin/  MCP tools and skills DevDash gives to agents (OpenCode, Codex and Antigravity get the same MCP tools)
   opencode-plugin/ the status of OpenCode's terminal app, for DevDash
 deploy/           host bootstrap, installer, systemd units, Caddyfile, root helper, deploy scripts
 ```

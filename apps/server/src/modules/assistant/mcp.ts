@@ -1,7 +1,7 @@
 import { AppError } from '../../core/http.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
-import { ADVISORS, HARNESSES, PERMISSION_MODES, type ClaudeService, type Harness } from '../claude/service.ts'
+import { ADVISORS, HARNESSES, ownerOnly, PERMISSION_MODES, type ClaudeService, type Harness } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { Create as ProjectCreate } from '../projects/routes.ts'
 import type { ProjectsService } from '../projects/service.ts'
@@ -107,8 +107,9 @@ export function registerAssistantMcp({ agents, claude, assistant, projects, noti
   on('session_create', async (c) => {
     const prompt = need(c.args.prompt, 'the prompt: the whole job, as you would brief a colleague')
     const d = claude.defaults(c.user)
-    const harness = (str(c.args.agent) ?? d.harness) as Harness
-    if (!(HARNESSES as readonly string[]).includes(harness)) throw new AppError(400, 'bad_args', `agent is one of: ${HARNESSES.join(', ')}.`)
+    const harness = (str(c.args.agent) ?? (ownerOnly(d.harness) ? 'claude' : d.harness)) as Harness
+    // Codex and Antigravity only run by their owner's hand (claude/service.ts ownerOnly): Hamasa doesn't start them.
+    if (!(HARNESSES as readonly string[]).includes(harness) || ownerOnly(harness)) throw new AppError(400, 'bad_args', `agent is one of: ${HARNESSES.filter((h) => !ownerOnly(h)).join(', ')}.`)
     const same = harness === d.harness
     const mode = str(c.args.permission_mode) ?? d.permission_mode
     if (!(PERMISSION_MODES as readonly string[]).includes(mode)) throw new AppError(400, 'bad_args', `permission_mode is one of: ${PERMISSION_MODES.join(', ')}.`)

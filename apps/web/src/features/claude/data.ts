@@ -2,6 +2,7 @@ import { queryOptions, useQueryClient } from '@tanstack/react-query'
 import type { InferResponseType } from 'hono/client'
 import { api, unwrap } from '../../lib/api'
 import { useTopic } from '../../lib/live'
+import type { Harness } from './harness'
 import { URGENCY } from './places'
 
 export { byFolder, folderName, sessionPlace, shortPath } from './places'
@@ -43,8 +44,11 @@ export const profilesQuery = queryOptions({
   queryFn: () => unwrap(api.api.claude.profiles.$get()),
   staleTime: 30_000,
 })
-/** Slash commands and models: a Claude profile's, or another agent's (OpenCode lists every provider's models). */
-export const commandsQuery = (profile: string, harness: 'claude' | 'opencode' = 'claude') => queryOptions({
+/**
+ * Slash commands and models: a Claude profile's, or another agent's (OpenCode lists every provider's models; Codex and
+ * Antigravity the ones their last session offered).
+ */
+export const commandsQuery = (profile: string, harness: Harness = 'claude') => queryOptions({
   queryKey: ['claude', 'commands', harness, profile],
   queryFn: () => unwrap(api.api.claude.commands.$get({ query: { profile, harness } })),
   staleTime: 60_000,

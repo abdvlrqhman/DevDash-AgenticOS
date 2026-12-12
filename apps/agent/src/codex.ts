@@ -1,0 +1,114 @@
+// OpenAI Codex, one of the coding agents harness.ts drives over ACP, through its official adapter
+// (@agentclientprotocol/codex-acp), which runs Codex's own app-server: the same Codex as its terminal app. Installed for
+// everyone by deploy/codex-update.sh. What DevDash needs it to do differently goes in per session through the adapter's
+// CODEX_CONFIG and INITIAL_AGENT_MODE (the CLI gets the same as flags), so nothing is written into anyone's files.
+// Checked against codex-acp 2.14.0 with Codex 0.176.1.
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+export const CODEX_HOME = process.env.DEVDASH_CODEX_HOME ?? '/opt/devdash/codex/current'
+/** The adapter. `codex-acp cli …` runs the Codex CLI it came with: the sign-in and the terminal app. */
+export const CODEX_BIN = join(CODEX_HOME, 'bin', 'codex-acp')
+const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
+
+/** A profile is its own CODEX_HOME: its sign-in, settings and sessions. The default is Codex's own ~/.codex. */
+export const profileDir = (p: string) => join(homedir(), '.codex-profiles', p)
+export const profileEnv = (p: string): Record<string, string> => (p === 'default' ? {} : { CODEX_HOME: profileDir(p) })
+
+export function profileNames() {
+  const root = join(homedir(), '.codex-profiles')
+  return ['default', ...(existsSync(root) ? readdirSync(root).filter((n) => PROFILE_RE.test(n) && n !== 'default') : [])]
+}
+export function createProfile(name: string) {
+  if (!PROFILE_RE.test(name) || name === 'default') throw new Error('Profile names use lowercase letters, digits and dashes.')
+  mkdirSync(profileDir(name), { recursive: true, mode: 0o700 })
+}
+
+export const installed = () => existsSync(CODEX_BIN)
+/** Codex's own version (the adapter's is the Server page's). `-V`: the adapter answers any `--version` itself. */
+export async function version() {
+  if (!installed()) return null
+  const out = await run(CODEX_BIN, ['cli', '-V'], { timeout: 15_000 }).then((r) => r.stdout, () => '')
+  return out.match(/\d+\.\d+\.\d+/)?.[0] ?? null
+}
+
+/** How `codex login status` says a profile is signed in. Only that: no token, key or account is read. Pure, tested. */
+export function signedInWith(out: string): string[] {
+  if (/not logged in/i.test(out)) return []
+  if (/logged in using chatgpt/i.test(out)) return ['ChatGPT']
+  if (/logged in using an api key/i.test(out)) return ['API key']
+  return /logged in/i.test(out) ? ['Signed in'] : []
+}
+export async function providers(profile: string): Promise<string[]> {
+  const out = await run(CODEX_BIN, ['cli', 'login', 'status'], { env: { ...process.env, ...profileEnv(profile) }, timeout: 30_000, cwd: homedir() })
+    .then((r) => `${r.stdout}\n${r.stderr}`, () => '')
+  return signedInWith(out)
+}
+
+/**
+ * The adapter's approval and sandbox presets for DevDash's permission modes, never a looser one than chosen: Bypass is
+ * Full access; everything else Read-only, where Codex asks before every edit, every MCP tool that may change something,
+ * and every command that would leave its sandbox (commands inside it only read), and DevDash answers as the mode says
+ * (Accept edits approves the edits). Never "agent" (Auto review), the adapter's default, where a reviewer model answers
+ * instead of the person, nor Workspace access, which runs commands unasked inside the project. Pure, tested.
+ */
+export const modeFor = (permissionMode: string) => (permissionMode === 'bypassPermissions' ? 'agent-full-access' : 'read-only')
+/** The same for its terminal app, where the person at it answers; in Plan nothing leaves the read-only sandbox. */
+const cliFlags = (mode: string) => mode === 'bypassPermissions' ? ['--dangerously-bypass-approvals-and-sandbox']
+  : ['--sandbox', 'read-only', '--ask-for-approval', mode === 'plan' ? 'never' : 'on-request']
+
+type Mcp = Record<string, { type: 'local'; command: string[]; environment: Record<string, string> } | { type: 'remote'; url: string }>
+/**
+ * The session's config, as dotted keys over the member's own: DevDash's rules as developer instructions (Codex keeps
+ * them in the session from its start), and its MCP servers next to theirs (winning over same-named ones). The session's
+ * folder is untrusted, so what a repository commits in .codex/ (rules that let commands skip the asking, hooks, config)
+ * doesn't apply; the adapter would trust it.
+ */
+export function config(o: { rulesFile: string; mcp: Mcp; cwd?: string }) {
+  return {
+    developer_instructions: readFileSync(o.rulesFile, 'utf8'),
+    ...(o.cwd ? { projects: { [o.cwd]: { trust_level: 'untrusted' } } } : {}),
+    ...Object.fromEntries(Object.entries(o.mcp).map(([name, s]) => [`mcp_servers.${name}`, s.type === 'local'
+      ? { command: s.command[0], args: s.command.slice(1), env: s.environment }
+      : { url: s.url }])),
+    check_for_update_on_startup: false, // the install is root's: deploy/codex-update.sh updates it for everyone
+  }
+}
+
+/** A value as TOML, for the CLI's `-c key=value`: JSON strings, numbers and booleans are TOML already. Pure, tested. */
+export const toml = (v: unknown): string => Array.isArray(v) ? `[${v.map(toml).join(', ')}]`
+  : v !== null && typeof v === 'object' ? `{ ${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)} = ${toml(x)}`).join(', ')} }`
+  : JSON.stringify(v)
+
+/**
+ * Its own commands, offered before a session has said which it has (the adapter reports its list, skills included,
+ * once it starts). A prompt that starts with one runs it.
+ */
+export const COMMANDS = [
+  { name: 'review', description: 'Review the current changes' },
+  { name: 'review-branch', description: 'Review this branch against another', argumentHint: '<branch>' },
+  { name: 'compact', description: 'Compact the session' },
+  { name: 'goal', description: 'Keep working until an objective is met', argumentHint: '<objective>' },
+]
+
+/** The adapter is the agent: no subcommand. */
+export const acpArgs: string[] = []
+/**
+ * Its terminal app on the same session (the adapter's session id is Codex's thread id), in the session's mode, with
+ * DevDash's rules and MCP servers. Without its background daemon, so these settings are the ones that apply.
+ */
+export const cliArgs = (nativeId: string, o?: { rulesFile: string; mcp: Mcp; cliMode?: string; cwd?: string }) => [
+  'cli', 'resume', nativeId, '--no-daemon', ...cliFlags(o?.cliMode ?? 'default'),
+  ...(o ? Object.entries(config(o)).flatMap(([k, v]) => ['-c', `${k}=${toml(v)}`]) : []),
+]
+/**
+ * Its own sign-in, in a terminal tab: a ChatGPT account with a code entered on any device, or in a browser (its last
+ * step, back to this server, is finished from DevDash: harness.ts finishSignIn), or an API key, read from the tab
+ * without showing it and handed to Codex on its input (harness.ts loginCommand), never on a command line.
+ */
+export const SIGN_INS: Record<string, string | null> = { device: '--device-auth', chatgpt: null, key: '--with-api-key' }
+export const loginArgs = (target: string | null) => ['cli', 'login', ...(target ? [target] : [])]

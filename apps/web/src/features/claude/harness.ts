@@ -1,7 +1,7 @@
 import type { PermissionMode } from './data'
 
 /** The coding agents a session can run (the server's HARNESSES), and what DevDash offers with each. */
-export type Harness = 'claude' | 'opencode'
+export type Harness = 'claude' | 'opencode' | 'codex' | 'antigravity'
 
 type Info = {
   label: string
@@ -24,7 +24,15 @@ type Info = {
   modelHint: string
   /** What its own default model is: the one a session gets when nobody picks one. */
   defaultModel: string
-  cli: string
+  /** Its terminal app, for CLI mode; null: Chat only. */
+  cli: string | null
+  /**
+   * Only its owner drives it: teammates who'd send as guests watch its sessions, and team roles, the personal agent and
+   * autopilot's supervisor don't run on it (the server's ownerOnly).
+   */
+  ownerOnly?: boolean
+  /** And only by its owner's hand: nobody else sends, not even with full access, and no CLI (the server's soloAgent). */
+  solo?: boolean
 }
 
 export const HARNESS: Record<Harness, Info> = {
@@ -44,8 +52,25 @@ export const HARNESS: Record<Harness, Info> = {
     defaultModel: 'The model in your OpenCode settings, or OpenCode\'s own pick.',
     cli: 'The OpenCode terminal app',
   },
+  codex: {
+    label: 'Codex', name: 'Codex', hint: "OpenAI's coding agent, on your ChatGPT plan or an API key",
+    profiles: true, planLimits: false, effort: true, fast: false, advisor: false, remote: false,
+    modes: ['bypassPermissions', 'acceptEdits', 'plan', 'default'],
+    modelHint: 'A model ID Codex knows, as its /model command lists them.',
+    defaultModel: "The model in your Codex settings, or Codex's own pick.",
+    cli: 'The Codex terminal app',
+    ownerOnly: true,
+  },
+  antigravity: {
+    label: 'Antigravity', name: 'Antigravity', hint: "Google's coding agent, on your own Google account. Only you can send in its sessions.",
+    profiles: false, planLimits: false, effort: true, fast: false, advisor: false, remote: false,
+    modes: ['bypassPermissions', 'acceptEdits', 'plan', 'default'],
+    modelHint: 'A model ID Antigravity offers, like gemini-4-neon.',
+    defaultModel: 'The model in your Antigravity settings, or its own pick.',
+    cli: null, ownerOnly: true, solo: true,
+  },
 }
 export const HARNESSES = Object.keys(HARNESS) as Harness[]
 
-export const harnessOf = (s: { harness?: string | null } | undefined): Harness => (s?.harness === 'opencode' ? 'opencode' : 'claude')
+export const harnessOf = (s: { harness?: string | null } | undefined): Harness => (s?.harness && Object.hasOwn(HARNESS, s.harness) ? s.harness as Harness : 'claude')
 export const agentName = (h: string | null | undefined) => HARNESS[harnessOf({ harness: h })].name

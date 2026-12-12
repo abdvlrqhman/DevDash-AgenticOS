@@ -97,6 +97,8 @@ export type ToolCall = {
   content?: { type: string; content?: { type: string; text?: string }; path?: string; oldText?: string | null; newText?: string }[]
   locations?: { path: string; line?: number }[]
   _meta?: Record<string, unknown>
+  /** A command's output as it streamed (Codex sends it in `_meta.terminal_output_delta`, not as content). */
+  output?: string
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
@@ -109,47 +111,54 @@ const defined = (o: Record<string, unknown>) => Object.fromEntries(Object.entrie
 /**
  * A tool call as the Claude Code tool the web knows how to show (and the guest gate how to judge): Bash, Read, Edit,
  * Write, Grep, Glob, LS, WebFetch, WebSearch, TodoWrite, Task, MCP tools as mcp__<server>__<tool>. Agents name their
- * tools their own way (OpenCode: bash, read, edit; Gemini: run_shell_command, read_file), so the agent's name and its
- * ACP kind both count. What isn't recognised keeps its own name and input, and shows as a generic step.
- * `mcpServers`: the MCP servers DevDash gave the session, whose tools agents name "<server>_<tool>".
+ * tools their own way (OpenCode: bash, read, edit; Gemini: run_shell_command, read_file; Antigravity: run_command with a
+ * CommandLine, write_to_file with a TargetFile), so the agent's name and its ACP kind both count. What isn't recognised
+ * keeps its own name and input, and shows as a generic step. `mcpServers`: the MCP servers DevDash gave the session,
+ * whose tools agents name "<server>_<tool>" (or "mcp_<server>_<tool>", "<server>/<tool>").
  */
 export function claudeTool(t: ToolCall, mcpServers: string[] = []): { name: string; input: Record<string, unknown> } {
   const i = (t.rawInput ?? {}) as Record<string, unknown>
   const raw = (t.name ?? '').trim()
   const n = raw.toLowerCase()
   const diff = t.content?.find((c) => c.type === 'diff')
-  const path = str(pick(i, 'filePath', 'file_path', 'absolute_path', 'path', 'file')) ?? diff?.path ?? t.locations?.[0]?.path
-  const server = mcpServers.find((s) => n.startsWith(`${s.toLowerCase()}_`))
+  const path = str(pick(i, 'filePath', 'file_path', 'absolute_path', 'path', 'file', 'TargetFile', 'AbsolutePath')) ?? diff?.path ?? t.locations?.[0]?.path
+  // Codex says which server and tool in its input ({server, tool, arguments}), under a title like "devdash: notify".
+  if (t._meta?.is_mcp_tool_call === true && typeof i.server === 'string' && typeof i.tool === 'string') {
+    const prefix = i.server === 'devdash' ? 'mcp__plugin_devdash_devdash__' : `mcp__${i.server}__`
+    return { name: `${prefix}${i.tool}`, input: (i.arguments ?? {}) as Record<string, unknown> }
+  }
+  const bare = n.replace(/^mcp_+/, '')
+  const server = mcpServers.find((s) => bare.startsWith(`${s.toLowerCase()}_`) || bare.startsWith(`${s.toLowerCase()}/`))
   if (server) {
     // DevDash's own tools carry the name Claude Code gives them as a plugin, so they look and are gated the same.
     const prefix = server === 'devdash' ? 'mcp__plugin_devdash_devdash__' : `mcp__${server}__`
-    return { name: `${prefix}${raw.slice(server.length + 1)}`, input: i }
+    return { name: `${prefix}${raw.slice(raw.length - bare.length + server.length + 1)}`, input: i }
   }
-  if (['bash', 'shell', 'run_shell_command', 'execute', 'exec', 'command'].includes(n) || (!n && t.kind === 'execute')) {
-    return { name: 'Bash', input: defined({ command: str(pick(i, 'command', 'cmd')) ?? t.title ?? '', description: str(pick(i, 'description')) }) }
+  if (['bash', 'shell', 'run_shell_command', 'run_command', 'execute', 'exec', 'command', 'exec_command'].includes(n) || (!n && t.kind === 'execute')) {
+    return { name: 'Bash', input: defined({ command: str(pick(i, 'command', 'cmd', 'CommandLine')) ?? t.title ?? '', description: str(pick(i, 'description')) }) }
   }
-  if (['read', 'read_file', 'view', 'cat'].includes(n) || (!n && t.kind === 'read')) {
+  if (['read', 'read_file', 'view', 'view_file', 'cat'].includes(n) || (!n && t.kind === 'read')) {
     return { name: 'Read', input: defined({ file_path: path ?? t.title ?? '', offset: pick(i, 'offset', 'line'), limit: pick(i, 'limit') }) }
   }
-  if (['write', 'write_file', 'create'].includes(n)) {
-    return { name: 'Write', input: { file_path: path ?? '', content: str(pick(i, 'content')) ?? diff?.newText ?? '' } }
+  if (['write', 'write_file', 'write_to_file', 'create'].includes(n)) {
+    return { name: 'Write', input: { file_path: path ?? '', content: str(pick(i, 'content', 'CodeContent')) ?? diff?.newText ?? '' } }
   }
-  if (['edit', 'replace', 'str_replace', 'edit_file'].includes(n) || (!n && t.kind === 'edit' && diff)) {
+  if (['edit', 'replace', 'str_replace', 'edit_file', 'replace_file_content', 'multi_replace_file_content'].includes(n) || (!n && t.kind === 'edit' && diff)) {
     return {
       name: 'Edit',
       input: defined({
-        file_path: path ?? '', old_string: str(pick(i, 'oldString', 'old_string', 'old')) ?? diff?.oldText ?? '',
-        new_string: str(pick(i, 'newString', 'new_string', 'new')) ?? diff?.newText ?? '', replace_all: pick(i, 'replaceAll', 'replace_all'),
+        file_path: path ?? '', old_string: str(pick(i, 'oldString', 'old_string', 'old', 'TargetContent')) ?? diff?.oldText ?? '',
+        new_string: str(pick(i, 'newString', 'new_string', 'new', 'ReplacementContent')) ?? diff?.newText ?? '', replace_all: pick(i, 'replaceAll', 'replace_all'),
       }),
     }
   }
-  if (['grep', 'search_file_content', 'search', 'rg'].includes(n) || (!n && t.kind === 'search' && pick(i, 'pattern'))) {
-    return { name: 'Grep', input: defined({ pattern: str(pick(i, 'pattern', 'query')) ?? t.title ?? '', path: str(pick(i, 'path', 'dir_path')), glob: str(pick(i, 'include', 'glob')) }) }
+  if (['grep', 'search_file_content', 'search', 'rg', 'grep_search'].includes(n) || (!n && t.kind === 'search' && pick(i, 'pattern'))) {
+    return { name: 'Grep', input: defined({ pattern: str(pick(i, 'pattern', 'query', 'Query')) ?? t.title ?? '', path: str(pick(i, 'path', 'dir_path')), glob: str(pick(i, 'include', 'glob')) }) }
   }
-  if (['glob', 'find', 'find_files'].includes(n)) return { name: 'Glob', input: defined({ pattern: str(pick(i, 'pattern')) ?? '', path: str(pick(i, 'path', 'dir_path')) }) }
-  if (['list', 'ls', 'list_directory'].includes(n)) return { name: 'LS', input: { path: path ?? str(pick(i, 'path', 'dir_path')) ?? '' } }
-  if (['webfetch', 'web_fetch', 'fetch'].includes(n) || (!n && t.kind === 'fetch')) return { name: 'WebFetch', input: defined({ url: str(pick(i, 'url')) ?? t.title ?? '', prompt: str(pick(i, 'prompt')) }) }
-  if (['websearch', 'web_search', 'google_web_search', 'codesearch'].includes(n)) return { name: 'WebSearch', input: { query: str(pick(i, 'query')) ?? t.title ?? '' } }
+  if (['glob', 'find', 'find_files', 'find_by_name'].includes(n)) return { name: 'Glob', input: defined({ pattern: str(pick(i, 'pattern')) ?? '', path: str(pick(i, 'path', 'dir_path')) }) }
+  if (['list', 'ls', 'list_directory', 'list_dir'].includes(n)) return { name: 'LS', input: { path: path ?? str(pick(i, 'path', 'dir_path')) ?? '' } }
+  if (['webfetch', 'web_fetch', 'fetch', 'read_url_content'].includes(n) || (!n && t.kind === 'fetch')) return { name: 'WebFetch', input: defined({ url: str(pick(i, 'url', 'Url')) ?? t.title ?? '', prompt: str(pick(i, 'prompt')) }) }
+  if (['websearch', 'web_search', 'google_web_search', 'codesearch', 'search_web'].includes(n)) return { name: 'WebSearch', input: { query: str(pick(i, 'query')) ?? t.title ?? '' } }
   if (['todowrite', 'write_todos', 'todo_write'].includes(n) && Array.isArray(i.todos)) return { name: 'TodoWrite', input: { todos: todosOf(i.todos) } }
   if (n === 'question' && Array.isArray(i.questions)) return { name: 'AskUserQuestion', input: { questions: i.questions } }
   if (['task', 'agent', 'subagent'].includes(n)) {
@@ -174,13 +183,16 @@ export function todosOf(list: unknown[]): { content: string; status: 'pending' |
 export function toolOutput(t: ToolCall): string {
   const text = (t.content ?? []).flatMap((c) => (c.type === 'content' && c.content?.type === 'text' && c.content.text ? [c.content.text] : [])).join('\n')
   const diffs = (t.content ?? []).filter((c) => c.type === 'diff').map((c) => `Edited ${c.path}`)
-  let out = text || diffs.join('\n')
+  let out = text || diffs.join('\n') || (t.output ?? '')
   if (!out && t.rawOutput !== undefined) {
     const r = t.rawOutput as Record<string, unknown> | string
     out = typeof r === 'string' ? r : str(r?.output) ?? str(r?.error) ?? JSON.stringify(r)
   }
   return out.length > 60_000 ? `${out.slice(0, 60_000)}\n… (cut: ${out.length.toLocaleString('en')} characters in all)` : out
 }
+
+/** An input that only says where it runs (OpenCode's first notice of a shell call, agy's Cwd) isn't the call yet. */
+const inputKnown = (t: ToolCall) => !!t.rawInput && Object.keys(t.rawInput).some((k) => !['cwd', 'workdir', 'directory', 'Cwd'].includes(k))
 
 export type Usage = { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number; thoughtTokens?: number }
 
@@ -245,10 +257,11 @@ export class Transcriber {
   private tool(t: ToolCall) {
     const was = this.tools.get(t.toolCallId)
     const now = { ...was, ...defined(t as unknown as Record<string, unknown>) } as ToolCall & { used?: boolean; done?: boolean }
+    const delta = (t._meta?.terminal_output_delta as { data?: unknown } | undefined)?.data
+    if (typeof delta === 'string' && (was?.output?.length ?? 0) < 200_000) now.output = (was?.output ?? '') + delta
     this.tools.set(t.toolCallId, now)
     if (!was) this.flush()
-    // An input that only says where it runs (OpenCode's first notice of a shell call) isn't the call yet.
-    const known = !!now.rawInput && Object.keys(now.rawInput).some((k) => !['cwd', 'workdir', 'directory'].includes(k))
+    const known = inputKnown(now)
     const finished = now.status === 'completed' || now.status === 'failed'
     if (!now.used && (known || finished || now.status === 'in_progress')) {
       now.used = true
@@ -270,10 +283,14 @@ export class Transcriber {
     return id
   }
 
-  /** The tool call a permission request is about, as the Claude Code tool the person is asked to allow. */
+  /**
+   * The tool call a permission request is about, as the Claude Code tool the person is asked to allow. `known`: the
+   * agent said what the call does (its input), not only a title. `kind`: ACP's (read, edit, delete, move, execute…).
+   */
   describe(t: ToolCall) {
     const was = this.tools.get(t.toolCallId)
-    return claudeTool({ ...was, ...defined(t as unknown as Record<string, unknown>) } as ToolCall, this.o.mcpServers)
+    const now = { ...was, ...defined(t as unknown as Record<string, unknown>) } as ToolCall
+    return { ...claudeTool(now, this.o.mcpServers), known: inputKnown(now), kind: now.kind }
   }
 
   /** Writes out the text and thinking so far as one assistant message. */

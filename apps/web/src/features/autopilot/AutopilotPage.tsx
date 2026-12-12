@@ -233,8 +233,9 @@ function SupervisorForm({ supervisor, onSaved }: { supervisor: Supervisor; onSav
   const agents = (profiles.data?.agents as { harness: string; installed: boolean; profiles: { name: string }[] }[] | undefined) ?? []
   const claudeProfiles = (profiles.data?.profiles as { name: string; loggedIn: boolean }[] | undefined) ?? []
   const installed = agents.filter((a) => a.installed).map((a) => a.harness)
+  // Not Antigravity: the supervisor is DevDash's own model backend, which its terms don't allow.
   const availableAgents: Harness[] = (['claude' as const, ...installed.filter((h) => h !== 'claude')]).filter(
-    (h, i, arr) => arr.indexOf(h) === i,
+    (h, i, arr) => arr.indexOf(h) === i && !HARNESS[harnessOf({ harness: h })].ownerOnly,
   ) as Harness[]
 
   const agentProfiles = v.harness === 'claude'

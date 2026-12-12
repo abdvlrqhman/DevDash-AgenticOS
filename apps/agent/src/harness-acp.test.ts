@@ -6,14 +6,23 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// The ACP driver against a stand-in agent (testdata/fake-acp-agent.mjs) installed as OpenCode, in a home of its own.
+// The ACP driver against a stand-in agent (testdata/fake-acp-agent.mjs) installed as OpenCode, as Antigravity and as
+// Codex's adapter, in a home of its own.
 const dir = mkdtempSync(join(tmpdir(), 'dd-acp-'))
 mkdirSync(join(dir, 'bin'))
 symlinkSync(fileURLToPath(new URL('./testdata/fake-acp-agent.mjs', import.meta.url)), join(dir, 'bin', 'opencode'))
+symlinkSync(fileURLToPath(new URL('./testdata/fake-acp-agent.mjs', import.meta.url)), join(dir, 'bin', 'agy'))
 const logFile = join(dir, 'agent.jsonl')
-Object.assign(process.env, { HOME: dir, DEVDASH_OPENCODE_HOME: dir, FAKE_ACP_LOG: logFile })
+// Codex's adapter in an install of its own.
+const codexDir = join(dir, 'codex')
+mkdirSync(join(codexDir, 'bin'), { recursive: true })
+symlinkSync(fileURLToPath(new URL('./testdata/fake-acp-agent.mjs', import.meta.url)), join(codexDir, 'bin', 'codex-acp'))
+Object.assign(process.env, { HOME: dir, DEVDASH_OPENCODE_HOME: dir, DEVDASH_ANTIGRAVITY_HOME: dir, DEVDASH_CODEX_HOME: codexDir, FAKE_ACP_LOG: logFile })
 const H = await import('./harness.ts')
-const received = () => readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown>; config?: { permissions: unknown[] } })
+const received = () => readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as {
+  method?: string; params?: Record<string, unknown>; config?: { permissions: unknown[] }; edit?: { optionId?: string }
+  codexConfig?: { developer_instructions: string; 'mcp_servers.devdash'?: { command: string; args: string[] }; projects?: unknown }; initialMode?: string
+})
 test.after(() => rmSync(dir, { recursive: true, force: true }))
 
 test("a one-off answer: the agent's text, on the asked model, with every tool denied and its session deleted", async () => {
@@ -114,4 +123,141 @@ test('sign-ins: each kind opens its own OpenCode sign-in in the profile, and a b
   assert.equal(got, '/auth/callback?code=abc&state=s')
   server.close()
   await assert.rejects(H.finishSignIn(`http://127.0.0.1:${port}/auth/callback?code=abc`), /No sign-in is waiting/)
+})
+
+test("Antigravity: DevDash's rules and MCP servers over ACP, its default mode (not the auto it starts in), and kept there", async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => {
+    events.push(e)
+    if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.()
+    if (e.ev === 'claude.permission') H.answer(l.id, e.requestId as string, { behavior: 'allow', updatedInput: e.input as Record<string, unknown> })
+  })
+  const turn = (text: string) => new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID()) })
+  const l = { id: randomUUID(), harness: 'antigravity', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'acceptEdits' as const, started: false, ownerName: 'Ann' }
+  rmSync(logFile, { force: true })
+  await turn('Please run `git status --short`.')
+  const got = received()
+  const opened = got.find((m) => m.method === 'session/new')!.params as { mcpServers: { name: string; command: string; args: string[]; env: { name: string; value: string }[] }[]; _meta: { antigravity: { systemPrompt: { append: string }; eagerMcpServers: string[] } } }
+  assert.deepEqual(opened.mcpServers.map((m) => [m.name, m.env.find((e) => e.name === 'DEVDASH_SESSION_ID')?.value]), [['devdash', l.id]])
+  assert.match(opened.mcpServers[0]!.args[0]!, /mcp\/devdash\.mjs$/)
+  assert.deepEqual(opened._meta.antigravity.eagerMcpServers, ['devdash'], 'its tools up front, not behind call_mcp_tool')
+  assert.ok(opened._meta.antigravity.systemPrompt.append.length > 100, "DevDash's rules")
+  assert.deepEqual(got.filter((m) => m.method === 'session/set_mode').map((m) => m.params!.modeId), ['default'], 'Accept edits runs in its default mode, which asks')
+  // Its shell call, named only by kind, is asked as Bash with its command line.
+  const asked = events.filter((e) => e.ev === 'claude.permission')
+  assert.deepEqual([asked[0]!.toolName, asked[0]!.input, asked[0]!.suggestions], ['Bash', { command: 'git status --short' }, [{ always: 'Bash(git status)' }]])
+
+  // It switched to a mode of its own: DevDash sets the session's back.
+  await turn('switch to accept-edits')
+  await new Promise((r) => setTimeout(r, 50))
+  assert.deepEqual(received().filter((m) => m.method === 'session/set_mode').map((m) => m.params!.modeId), ['default', 'default'])
+  // The models its session offered are the profile's to pick from.
+  assert.deepEqual((await H.commandsAndModels('antigravity', 'default')).models.map((m) => m.displayName), ['Default', 'Gemini 4 Neon'])
+  await H.stop(l.id)
+
+  // Reopened: its rules and tools again, and its mode set though the load's answer didn't name one.
+  rmSync(logFile, { force: true })
+  await new Promise<void>((done) => { ended = done; void H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'hi again' }], randomUUID()) })
+  const again = received()
+  assert.ok((again.find((m) => m.method === 'session/load')!.params as { mcpServers: unknown[] }).mcpServers.length === 1)
+  assert.deepEqual(again.filter((m) => m.method === 'session/set_mode').map((m) => m.params!.modeId), ['default'])
+  await H.stop(l.id)
+})
+
+test('Antigravity in Plan: its plan mode, and an edit refused without asking anyone', async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => { events.push(e); if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.() })
+  const l = { id: randomUUID(), harness: 'antigravity', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'plan' as const, started: false, ownerName: 'Ann' }
+  rmSync(logFile, { force: true })
+  await new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text: 'Now edit `src/a.ts`.' }], randomUUID()) })
+  const got = received()
+  assert.deepEqual(got.filter((m) => m.method === 'session/set_mode').map((m) => m.params!.modeId), ['plan'])
+  assert.equal(got.find((m) => m.edit)?.edit?.optionId, 'deny')
+  assert.equal(events.filter((e) => e.ev === 'claude.permission').length, 0)
+  await H.stop(l.id)
+})
+
+test("Antigravity that can't be put in the session's mode doesn't start", async () => {
+  H.setEmitter(() => {})
+  process.env.FAKE_ACP_MODES = 'auto,plan'
+  try {
+    const l = { id: randomUUID(), harness: 'antigravity', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+    await assert.rejects(H.send(l, [{ type: 'text', text: 'hi' }], randomUUID()), /Antigravity didn't start: it couldn't be put in its default mode/)
+    assert.equal(H.has(l.id), false)
+  } finally {
+    delete process.env.FAKE_ACP_MODES
+  }
+})
+
+test('Antigravity: its own sign-in, one profile, and no one-off jobs or CLI mode', async () => {
+  assert.deepEqual(H.loginCommand('antigravity', 'default'), { env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }, args: [join(dir, 'bin', 'agy'), 'login', '--no-browser'] })
+  assert.throws(() => H.createProfile('antigravity', 'work'), /one sign-in per member/)
+  await assert.rejects(H.complete('antigravity', 'default', 'What is 2+2?'), /isn't used for DevDash's own small jobs/)
+  const l = { id: randomUUID(), harness: 'antigravity', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+  await assert.rejects(H.openCli(l, 80, 24), /no CLI mode/)
+  // Signed in: `agy login --status` exits 0 (the stand-in does). Not asked of someone who never ran agy.
+  const { providers } = await import('./antigravity.ts')
+  assert.deepEqual(await providers('default'), [])
+  mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
+  const agents = await H.agents()
+  assert.deepEqual(agents.find((a) => a.harness === 'antigravity')?.profiles, [{ name: 'default', providers: ['google'] }])
+})
+
+test("Codex: its mode is the session's, Plan refuses what it asks to run, DevDash's tools run, and only the owner sends", async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => {
+    events.push(e)
+    if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.()
+  })
+  const turn = (l: Parameters<typeof H.send>[0], text: string) => new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID()) })
+  const l = { id: randomUUID(), harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'plan' as const, started: false, ownerName: 'Ann' }
+  rmSync(logFile, { force: true })
+  await turn(l, 'Please run `touch notes.md`.')
+  const start = received()[0]!
+  assert.equal(start.initialMode, 'read-only', 'never the adapter\'s own default, Auto review')
+  assert.match(start.codexConfig!.developer_instructions, /\S/, "DevDash's rules go in as developer instructions")
+  assert.equal(start.codexConfig!['mcp_servers.devdash']!.command, process.execPath)
+  assert.deepEqual(start.codexConfig!.projects, { [dir]: { trust_level: 'untrusted' } }, "a repository's .codex/ rules don't apply")
+  assert.ok(received().some((m) => m.method === 'session/set_config_option' && m.params?.configId === 'collaboration_mode' && m.params.value === 'plan'))
+  assert.ok(!events.some((e) => e.ev === 'claude.permission'), 'Plan refuses it without asking')
+  const stopped = events.filter((e) => e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result').at(-1)!.msg as { terminal_reason?: string }
+  assert.equal(stopped.terminal_reason, 'aborted_by_user', "Codex's refusal ends the turn")
+
+  await turn(l, 'Then notify `done`.')
+  const kept = H.history(l, {}).messages as { message?: { content?: { type: string; name?: string; content?: string; is_error?: boolean }[] } }[]
+  const steps = kept.flatMap((m) => m.message?.content ?? []).filter((c) => c.type === 'tool_use' || c.type === 'tool_result')
+  assert.deepEqual(steps.map((c) => c.name ?? [c.content, c.is_error].join()), ['Bash', 'declined,true', 'mcp__plugin_devdash_devdash__notify', 'ok,false'])
+
+  // Bypass is its Full access; a teammate's message and a one-off job aren't taken.
+  await H.setOption(l.id, 'permissionMode', 'bypassPermissions')
+  assert.ok(received().some((m) => m.method === 'session/set_config_option' && m.params?.value === 'agent-full-access'))
+  await assert.rejects(H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'hi' }], randomUUID(), { id: 2, name: 'Bob' }), /Only the owner/)
+  await assert.rejects(H.complete('codex', 'default', 'What is 2+2?'), /isn't used for DevDash's own small jobs/)
+  // The models its session reported are offered for new sessions.
+  assert.deepEqual((await H.commandsAndModels('codex', 'default')).models.map((m) => m.value), ['', 'fake/one', 'fake/two'])
+  await H.stop(l.id)
+})
+
+test("Codex: a session it can't put in the member's mode doesn't start", async () => {
+  process.env.FAKE_STUCK_MODE = '1'
+  try {
+    const l = { id: randomUUID(), harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+    await assert.rejects(H.send(l, [{ type: 'text', text: 'hi' }], randomUUID()), /couldn't be put in its read-only mode/)
+    assert.equal(H.has(l.id), false)
+  } finally {
+    delete process.env.FAKE_STUCK_MODE
+  }
+})
+
+test("Codex's sign-ins: a code or a browser for ChatGPT, and an API key that is never on a command line", () => {
+  const bin = join(codexDir, 'bin', 'codex-acp')
+  assert.deepEqual(H.loginCommand('codex', 'default', 'device'), { env: {}, args: [bin, 'cli', 'login', '--device-auth'] })
+  assert.deepEqual(H.loginCommand('codex', 'work', 'chatgpt'), { env: { CODEX_HOME: join(dir, '.codex-profiles', 'work') }, args: [bin, 'cli', 'login'] })
+  const key = H.loginCommand('codex', 'default', 'key').args
+  assert.deepEqual([key[0], key[1], ...key.slice(3)], ['bash', '-c', bin, 'cli', 'login', '--with-api-key'])
+  assert.match(key[2]!, /read -rsp/, 'asked for without showing it')
+  assert.throws(() => H.loginCommand('codex', 'default', 'acct'), /unknown sign-in/)
 })

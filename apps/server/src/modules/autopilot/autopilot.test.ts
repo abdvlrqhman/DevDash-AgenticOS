@@ -189,6 +189,24 @@ test('the sweep continues a stalled session, logs it, and stops at the nudge lim
   assert.equal(t.autopilot.state(t.yo).inbox.length, 0)
 })
 
+for (const harness of ['antigravity', 'codex']) test(`a ${harness} session is left alone: no rules in its messages, never continued by the sweep`, async () => {
+  const t = setup()
+  t.session('g1')
+  t.db.prepare("update claude_sessions set harness = ? where id = 'g1'").run(harness)
+  t.autopilot.setEnabled(t.yo, true)
+  await t.claude.send(t.yo, 'g1', 'go', [], [], [], { typed: true })
+  assert.equal(t.sends().at(-1)!.content.length, 1, 'no autopilot rules')
+  t.quiet('g1')
+  assert.deepEqual(await t.autopilot.sweep(), [])
+  // Waiting on a permission, with "Autopilot handles approvals" on: still the member's.
+  t.autopilot.setSettings(t.yo, { approvals: true })
+  t.db.prepare("update claude_sessions set status = 'waiting' where id = 'g1'").run()
+  t.reply.pending = [{ requestId: 'p1', toolName: 'Bash', input: { command: 'npm test' } }]
+  t.reply.decision = '{"action":"approve","tier":"green","why":"test runs are green"}'
+  assert.deepEqual(await t.autopilot.sweep(), [])
+  assert.equal(t.sent.filter((r) => r.op === 'claude.answer' || r.op === 'claude.complete').length, 0)
+})
+
 test('the sweep leaves red questions and approvals for the member, and answers green questions', async () => {
   const t = setup()
   t.autopilot.setEnabled(t.yo, true)
@@ -595,6 +613,9 @@ test('supervisor settings: saved, returned in state, and logged', () => {
   assert.equal(s2.supervisor.dailyCap, 50)
   assert.ok(t.autopilot.entries(t.yo, { limit: 100 }).entries.some((e) => /Supervisor: OpenCode/.test(e.what)))
   assert.throws(() => t.autopilot.setSettings(t.yo, { svHarness: 'unknown' as string }), /Unknown agent/)
+  // Its one-off answers need every tool off, which Codex can't promise.
+  assert.throws(() => t.autopilot.setSettings(t.yo, { svHarness: 'codex' }), /Unknown agent/)
+  assert.throws(() => t.autopilot.setSettings(t.yo, { svHarness: 'antigravity' }), /Unknown agent/, 'not a model backend for DevDash')
   assert.throws(() => t.autopilot.setSettings(t.yo, { svProfile: '!!!bad' }), /Unknown profile/)
 })
 

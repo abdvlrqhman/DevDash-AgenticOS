@@ -14,7 +14,7 @@ import { assistantService } from './service.ts'
 
 const T = Math.floor(Date.now() / 1000)
 const seen = (o: Partial<SessionSeen> = {}): SessionSeen => ({
-  id: 'work', owner_id: 1, title: 'Polish the panel', status: 'idle', status_detail: null, archived: 0, last_activity_at: T, mode: 'chat', project_slug: 'shop', ...o,
+  id: 'work', owner_id: 1, title: 'Polish the panel', status: 'idle', status_detail: null, archived: 0, last_activity_at: T, mode: 'chat', harness: 'claude', project_slug: 'shop', ...o,
 })
 
 test('due: what a followed session has to tell, from its row against the cursor alone', () => {
@@ -133,6 +133,18 @@ async function ready(t = setup()) {
   return { ...t, chat: st.sessionId! }
 }
 const reminders = (t: Awaited<ReturnType<typeof ready>>) => t.sends().filter((s) => s.to === t.chat && s.text.startsWith('<system-reminder>Sessions you follow'))
+
+test('Hamasa never replies into a Codex or Antigravity session it follows: it reports, the owner decides', async () => {
+  const t = await ready()
+  t.autopilot.setEnabled(t.ann, true)
+  t.set('work', 'idle', 5)
+  assert.equal(await t.follow.deliver(1), true)
+  for (const h of ['codex', 'antigravity']) {
+    t.db.prepare('update claude_sessions set harness = ? where id = ?').run(h, 'work')
+    await assert.rejects(t.rpc('follow_reply', t.chat, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' }), /only its owner drives it/)
+  }
+  assert.equal(t.sends().filter((x) => x.to === 'work').length, 0)
+})
 
 test('off by default, and only an admin turns it on for themself', async () => {
   const t = setup()

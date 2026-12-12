@@ -5,7 +5,7 @@ import type { Hub } from '../../core/hub.ts'
 import { AppError } from '../../core/http.ts'
 import type { ActivityService } from '../activity/service.ts'
 import type { User } from '../auth/repo.ts'
-import { agentName, harnessOf, PERMISSION_MODES, type ClaudeService, type Harness, type TurnEnd } from '../claude/service.ts'
+import { agentName, harnessOf, ownerOnly, PERMISSION_MODES, soloAgent, type ClaudeService, type Harness, type TurnEnd } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import type { ProjectsService } from '../projects/service.ts'
 import type { Priority, TasksService } from '../tasks/service.ts'
@@ -24,6 +24,8 @@ export function roleModel(harness: string, model: string | null | undefined): st
   return /^[\w.-]+\/[\w./:@-]{1,150}$/.test(model) ? model : null
 }
 export const KINDS = ['task', 'code', 'goal', 'other'] as const
+/** Why a role can't run on Antigravity (claude/service.ts soloAgent). */
+const SOLO_ROLE = "A role can't run on Antigravity: a role works for the whole team, and Antigravity runs on one person's plan, which Google's terms don't let them share."
 const DIGEST_AFTER_MS = 5 * 60_000 // a session quiet this long gets its journal line
 const STALE_SHIFT_S = 120
 const PROPOSAL_DAYS = 7 // unanswered proposals expire, so stale plans don't run weeks later
@@ -138,8 +140,20 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
   const profileFor = (u: User, harness: string) => { const d = claude.defaults(u); return d.harness === harness ? d.profile : 'default' }
   /** DevDash's own text jobs for a member (a session digest, drafted instructions) run on their default agent. */
   const jobOf = (u: User, claudeModel: string) => {
-    const harness = harnessOf(claude.defaults(u).harness)
+    // Not on an agent only its owner drives (Codex, Antigravity: claude/service.ts ownerOnly): Claude Code does them.
+    const harness = ownerOnly(claude.defaults(u).harness) ? 'claude' : harnessOf(claude.defaults(u).harness)
     return { harness, profile: profileFor(u, harness), ...(harness === 'claude' ? { model: claudeModel } : {}) }
+  }
+
+  /**
+   * A role's agent. Not one only its owner drives (claude/service.ts ownerOnly): a role works for the whole team, its
+   * shifts run unwatched on what its policy allows and everyone talks in its chat, which needs every call asked (Codex
+   * doesn't ask them all); and Antigravity runs on one person's plan.
+   */
+  const roleHarness = (h: string | undefined) => {
+    if (soloAgent(h)) throw new AppError(400, 'solo', SOLO_ROLE)
+    if (ownerOnly(h)) throw new AppError(400, 'bad_harness', `A team role can't run on ${agentName(h!)}: pick Claude Code or OpenCode.`)
+    return harnessOf(h)
   }
 
   const notTeam = () => new AppError(403, 'not_team', 'This session is not in a project with Team on. Name one in "project" (Team is turned on in a project\'s Team tab).')
@@ -260,8 +274,10 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
       const d = claude.defaults(user)
       const role = repo.role(x.role_id)
       const prompt = `${payload.prompt?.trim() || x.title}\n\n(Proposed by the ${x.role_name} role on the DevDash team, approved by ${user.name}. Work on this branch; commit when done.)`
+      // Approved maybe by autopilot, unattended: an agent only its owner drives by hand (Antigravity) hands it to Claude Code.
+      const solo = soloAgent(d.harness)
       const s = await claude.create(user, {
-        prompt, images: [], cwd: '', harness: harnessOf(d.harness), profile: d.profile, model: d.model, effort: d.effort,
+        prompt, images: [], cwd: '', harness: solo ? 'claude' : harnessOf(d.harness), profile: solo ? 'default' : d.profile, model: solo ? null : d.model, effort: solo ? null : d.effort,
         permissionMode: (role && settingsOf(role).jobPermission) || d.permission_mode, // the role's job setting, else the approver's
         mode: 'chat', project: x.project_slug, worktree: true,
         // Unlisted: it lives under the project's "From approvals" group, not everyone's global session list.
@@ -976,7 +992,7 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
 
     createRole(user: User, slug: string, input: RoleInput & { schedule?: unknown[] }) {
       const { p } = on(slug)
-      const harness = harnessOf(input.harness)
+      const harness = roleHarness(input.harness)
       const id = repo.insertRole(p.id, { ...input, harness, model: roleModel(harness, input.model) }, user.id)
       // The first CEO leads unless someone else already does.
       if (input.name.trim().toUpperCase() === 'CEO' && !repo.lead(p.id)) repo.setLead(p.id, id, true)
@@ -989,7 +1005,7 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
     },
     updateRole(id: number, input: RoleInput) {
       const { r, p } = findRole(id)
-      const harness = harnessOf(input.harness ?? r.harness)
+      const harness = roleHarness(input.harness ?? r.harness)
       repo.updateRole(id, { ...input, harness, model: roleModel(harness, input.model) })
       const next = repo.role(id)!
       // Its chat picks up the new instructions the next time Claude starts for it.

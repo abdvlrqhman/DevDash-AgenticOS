@@ -521,6 +521,39 @@ test('an OpenCode session: its agent goes with every start, its own session id i
   assert.equal(claude.saveDefaults(ann, { harness: 'opencode', profile: 'default', model: null, effort: null, permission_mode: 'acceptEdits', open_in: 'chat' }).harness, 'opencode')
 })
 
+test("a Codex session: teammates who'd send as guests only watch, the owner and people with full access send", async () => {
+  const { claude, db, sent, ann, bob, cat } = setup()
+  db.prepare("update claude_sessions set harness = 'codex', shared = 1, shared_can_send = 1 where id = 's1'").run()
+  claude.setSharing(ann, 's1', { audience: 'people', people: [{ id: 2, canSend: true }, { id: 3, canSend: false, full: true }] })
+  assert.deepEqual(await Promise.all([ann, bob, cat].map(async (u) => (await claude.get(u, 's1')).access)), ['owner', 'watch', 'full'])
+  await assert.rejects(() => claude.send(bob, 's1', 'hi', []), /Only the owner can send/)
+  assert.throws(() => claude.askToJoin(bob, 's1'), /only the owner, and people they give full access/)
+  sent.length = 0
+  await claude.send(cat, 's1', 'hi', [])
+  assert.equal(sent.find((r) => r.op === 'claude.send')!.guest ?? null, null, 'full access: no guest turn')
+})
+
+test('an Antigravity session: only what its owner types, teammates watch, Chat only', async () => {
+  const { claude, db, sent, notified, emit, ann, bob } = setup()
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd, harness, shared, shared_can_send, started) values ('g1', 1, 'Try Antigravity', '/home/ann', 'antigravity', 1, 1, 0)").run()
+  await claude.send(ann, 'g1', 'hello', [], [], [], { typed: true })
+  assert.equal(((sent.find((r) => r.op === 'claude.send')!.launch) as { harness: string }).harness, 'antigravity')
+  // A schedule, autopilot or an agent sending for the owner: refused.
+  await assert.rejects(() => claude.send(ann, 'g1', 'from a schedule', []), /only what their owner types/)
+  // Shared with "everyone can send": teammates still only watch, and can't be let in.
+  assert.equal((await claude.get(bob, 'g1')).canSend, false)
+  await assert.rejects(() => claude.send(bob, 'g1', 'hi', [], [], [], { typed: true }), /Only the owner can send/)
+  assert.throws(() => claude.setWriter(ann, 'g1', 2, true), /can watch Antigravity sessions, not send/)
+  assert.throws(() => claude.setSharing(ann, 'g1', { audience: 'everyone', everyoneCanSend: true }), /not send/)
+  claude.setSharing(ann, 'g1', { audience: 'everyone' }) // to watch: fine
+  await assert.rejects(() => claude.switchMode(ann, 'g1', 'cli', 80, 24), /Chat only/)
+  await assert.rejects(() => claude.create(ann, { prompt: 'x', images: [], cwd: '~', profile: 'default', model: null, effort: null, permissionMode: 'default', mode: 'cli', harness: 'antigravity' }), /Chat only/)
+  // Started by anything but the person (Hamasa, an approved proposal, a schedule): refused.
+  await assert.rejects(() => claude.create(ann, { prompt: 'x', images: [], cwd: '~', profile: 'default', model: null, effort: null, permissionMode: 'default', mode: 'chat', harness: 'antigravity' }), /Only you start Antigravity sessions/)
+  emit({ ev: 'claude.status', id: 'g1', status: 'error', detail: 'boom' })
+  assert.match(notified.at(-1)!.title, /^Antigravity stopped with an error/)
+})
+
 test('the advisor is off unless the owner picks one; a pick applies live and on the next start, and only in Claude Code', async () => {
   const { claude, db, sent, ann } = setup()
   assert.equal((await claude.get(ann, 's1')).session.advisorModel, null)

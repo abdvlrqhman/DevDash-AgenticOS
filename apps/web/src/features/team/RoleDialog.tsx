@@ -102,7 +102,8 @@ export function RoleDialog({ open, onOpenChange, slug, role, onSaved }: {
           <Field>
             <FieldLabel htmlFor="role-agent">Agent</FieldLabel>
             <NativeSelect id="role-agent" value={d.harness} onChange={(e) => set({ harness: e.target.value as Harness, model: null })}>
-              {HARNESSES.map((h) => <option key={h} value={h}>{HARNESS[h].label}</option>)}
+              {/* Not Codex or Antigravity: a role works for the whole team (the server's ownerOnly). */}
+              {HARNESSES.filter((h) => !HARNESS[h].ownerOnly).map((h) => <option key={h} value={h}>{HARNESS[h].label}</option>)}
             </NativeSelect>
             <FieldDescription>What its shifts and its chat run on, with the default profile of the account the team works as.</FieldDescription>
           </Field>

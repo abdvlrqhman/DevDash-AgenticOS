@@ -134,7 +134,7 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
     const s = await claude.create(user, {
       prompt, images: [], cwd: '', harness: harnessOf(d.harness), profile: o.profile ?? d.profile, model: d.model, effort: d.effort,
       permissionMode: d.permission_mode, mode: 'chat', project: slug, worktree: o.worktree,
-    })
+    }, { byHand: true }) // the member's own click
     tasks.linkSession(slug, number, s.id, s.title)
     if (t.status !== 'in_progress') tasks.update({ user }, slug, number, { status: 'in_progress', assignee: t.assignee?.id ?? user.id })
     return { sessionId: s.id }

@@ -2,20 +2,36 @@
 // A stand-in ACP agent for the harness tests (harness-acp.test.ts): it answers the way OpenCode does over ACP, with no
 // model behind it, so the driver is tested without a provider or the network. A prompt asking to run `<cmd>` makes it
 // ask permission for a shell call first. FAKE_ACP_LOG, when set, gets one JSON line per message it receives.
+// Installed as `agy`, it answers as Antigravity does instead (antigravity.ts): its mode in ACP's session modes, starting
+// in auto; its shell calls named only by kind, with a CommandLine. FAKE_ACP_MODES: the modes it offers. Started the way
+// DevDash starts Codex's adapter (INITIAL_AGENT_MODE set), it answers as that does: its modes, its tool call shapes.
 import { appendFileSync } from 'node:fs'
+import { basename } from 'node:path'
 import { createInterface } from 'node:readline'
 
-// Only `opencode acp` is an agent; other subcommands (`opencode models`) have nothing to say here.
-if (process.argv[2] !== 'acp') process.exit(0)
+// Only `opencode acp` (or the Codex adapter, with no subcommand) is an agent; others (`opencode models`) have nothing to say.
+if (process.argv[2] && process.argv[2] !== 'acp') process.exit(0)
+const codex = !!process.env.INITIAL_AGENT_MODE
 
 const log = (x) => process.env.FAKE_ACP_LOG && appendFileSync(process.env.FAKE_ACP_LOG, `${JSON.stringify(x)}\n`)
-log({ config: process.env.OPENCODE_CONFIG_CONTENT ? JSON.parse(process.env.OPENCODE_CONFIG_CONTENT) : null })
+log({ config: process.env.OPENCODE_CONFIG_CONTENT ? JSON.parse(process.env.OPENCODE_CONFIG_CONTENT) : null, ...(codex ? { codexConfig: JSON.parse(process.env.CODEX_CONFIG), initialMode: process.env.INITIAL_AGENT_MODE } : {}) })
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`)
 let next = 1000
 const waiting = new Map()
 const ask = (method, params) => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); send({ id, method, params }) })
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
 const model = { id: 'model', category: 'model', currentValue: 'fake/one', options: [{ value: 'fake/one' }, { value: 'fake/two' }] }
+// Codex's adapter: grouped when the member has permission profiles; FAKE_STUCK_MODE: it won't leave Auto review.
+const stuck = !!process.env.FAKE_STUCK_MODE
+const mode = { id: 'mode', category: 'mode', currentValue: stuck ? 'agent' : process.env.INITIAL_AGENT_MODE, options: [
+  { group: 'sandbox-modes', options: ['read-only', 'workspace-write', 'agent', 'agent-full-access'].map((value) => ({ value })) },
+  { group: 'permission-profiles', options: [{ value: 'permission-profile:mine' }] },
+] }
+const collab = { id: 'collaboration_mode', category: 'collaboration_mode', currentValue: 'default', options: [{ value: 'default' }, { value: 'plan' }] }
+const options = () => (codex ? [model, mode, collab] : [model])
+const agy = basename(process.argv[1]) === 'agy'
+const modes = { currentModeId: 'auto', availableModes: (process.env.FAKE_ACP_MODES ?? 'default,accept-edits,auto,plan').split(',').map((id) => ({ id, name: id })) }
+const opened = (sessionId) => (agy ? { sessionId, modes, configOptions: [{ ...model, options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }] } : { sessionId, configOptions: options() })
 // Like OpenCode, it says which commands the session has once it exists.
 const commands = (sessionId) => setTimeout(() => update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: [
   { name: 'review', description: 'Review changes', input: { hint: '[commit|branch|pr]' } }, { name: 'compact', description: 'Compact the session' },
@@ -23,9 +39,15 @@ const commands = (sessionId) => setTimeout(() => update(sessionId, { sessionUpda
 
 const handlers = {
   initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }),
-  'session/new': () => { commands('ses_fake'); return { sessionId: 'ses_fake', configOptions: [model] } },
-  'session/load': (p) => { commands(p.sessionId); return { configOptions: [model] } },
-  'session/set_config_option': (p) => { model.currentValue = p.value; return { configOptions: [model] } },
+  'session/new': () => { commands('ses_fake'); return opened('ses_fake') },
+  // Antigravity's answer to a load says nothing of its modes here: DevDash has to set one anyway.
+  'session/load': (p) => { commands(p.sessionId); const { sessionId: _, modes: __, ...r } = opened(p.sessionId); return r },
+  'session/set_mode': (p) => { modes.currentModeId = p.modeId; return {} },
+  'session/set_config_option': (p) => {
+    const o = options().find((x) => x.id === p.configId)
+    if (o && !(o === mode && stuck)) o.currentValue = p.value
+    return { configOptions: options() }
+  },
   'session/delete': () => ({}),
   'session/prompt': async (p) => {
     const text = p.prompt.map((b) => b.text ?? '').join(' ')
@@ -33,15 +55,38 @@ const handlers = {
       update(p.sessionId, { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'completed', messageId: 'msg_c', reason: 'manual' } } })
       return { stopReason: 'end_turn' }
     }
+    // Antigravity switching its own mode (as its planner can): the session's mode has to come back.
+    if (agy && text.startsWith('switch to ')) update(p.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: (modes.currentModeId = text.slice(10)) })
     const cmd = /run `([^`]+)`/.exec(text)?.[1]
-    if (cmd) {
+    const tool = /notify `([^`]+)`/.exec(text)?.[1]
+    if (codex && (cmd || tool)) {
+      // Codex's shapes: no tool name; a command's input is its line, an MCP call's says which server and tool.
       const call = `call_${next}`
-      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: call, name: 'shell', kind: 'execute', status: 'pending', rawInput: { cwd: '/x' } })
-      const toolCall = { toolCallId: call, name: 'shell', kind: 'execute', status: 'pending', rawInput: { command: cmd } }
+      const rawInput = cmd ? { command: cmd, cwd: '/x' } : { server: 'devdash', tool: 'notify', arguments: { message: tool } }
+      const meta = cmd ? {} : { _meta: { is_mcp_tool_call: true } }
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: call, kind: 'execute', title: cmd ?? 'devdash: notify', status: 'in_progress', rawInput, ...meta })
+      // As the real adapter: its only refusal is "cancel", which ends the turn.
+      const options = [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'accept_execpolicy_amendment', kind: 'allow_always' }, { optionId: 'cancel', kind: 'reject_once' }]
+      const r = await ask('session/request_permission', { sessionId: p.sessionId, toolCall: { toolCallId: call, kind: 'execute', status: 'pending' }, options })
+      const ok = r?.outcome?.optionId === 'allow_once'
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: call, status: ok ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: ok ? 'ok' : 'declined' } }] })
+      if (!ok) return { stopReason: 'cancelled' }
+    } else if (cmd) {
+      const call = `call_${next}`
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: call, ...(agy ? {} : { name: 'shell' }), kind: 'execute', status: 'pending', rawInput: agy ? { Cwd: '/x' } : { cwd: '/x' } })
+      const toolCall = agy ? { toolCallId: call, kind: 'execute', title: 'Running command', status: 'pending', rawInput: { CommandLine: cmd, Cwd: '/x' } }
+        : { toolCallId: call, name: 'shell', kind: 'execute', status: 'pending', rawInput: { command: cmd } }
       const options = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }, { optionId: 'reject', kind: 'reject_once' }]
       const r = await ask('session/request_permission', { sessionId: p.sessionId, toolCall, options })
       const ok = r?.outcome?.optionId === 'once'
       update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: call, status: ok ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: ok ? `ran ${cmd}` : 'declined' } }] })
+    }
+    // An edit, as Antigravity asks for one: a diff, by kind.
+    const file = /edit `([^`]+)`/.exec(text)?.[1]
+    if (file) {
+      const toolCall = { toolCallId: `call_${next++}`, kind: 'edit', title: `Edit ${file}`, status: 'pending', rawInput: { TargetFile: file, CodeContent: 'x' }, content: [{ type: 'diff', path: file, oldText: '', newText: 'x' }] }
+      const r = await ask('session/request_permission', { sessionId: p.sessionId, toolCall, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] })
+      log({ edit: r?.outcome })
     }
     update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: `msg_${next++}`, content: { type: 'text', text: cmd ? 'done' : '4' } })
     update(p.sessionId, { sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount: 0.01, currency: 'USD' } })

@@ -10,7 +10,7 @@ import { AppError } from '../../core/http.ts'
 import { validTz } from '../../core/schedule.ts'
 import type { User } from '../auth/repo.ts'
 import { condense } from '../assistant/mcp.ts'
-import { harnessOf, type ClaudeService, type Harness } from '../claude/service.ts'
+import { harnessOf, ownerOnly, type ClaudeService, type Harness } from '../claude/service.ts'
 import type { SessionRow } from '../claude/repo.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { convertPrototypeRules, isDuplicate, parsePrototypeLog } from './migrate.ts'
@@ -251,7 +251,8 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
   /** Who is sending right now on the supervisor's behalf: its own messages don't resolve "Needs you". */
   const supervising = new Set<string>()
   claude.addPreamble((s, o) => {
-    if (o.role || s.origin_kind === 'proposal') return []
+    // Codex and Antigravity run only by their owner's hand (claude/service.ts ownerOnly): autopilot neither decides in them nor tends them.
+    if (o.role || s.origin_kind === 'proposal' || ownerOnly(s.harness)) return []
     if (!supervising.has(s.id)) {
       // The member wrote in it themself: whatever it waited for them on is theirs now.
       if (q.resolveSession.run(Math.floor(now() / 1000), s.id).changes) changed(s.owner_id)
@@ -301,7 +302,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       const goal = (q.goal.get(s.id, user.id) as { message_uuid: string } | undefined)?.message_uuid ?? null
       const c: Candidate = {
         status: s.status, mode: s.mode, started: !!s.started, archived: !!s.archived,
-        excluded: s.role || s.origin_kind === 'assistant' || s.origin_kind === 'proposal',
+        excluded: s.role || s.origin_kind === 'assistant' || s.origin_kind === 'proposal' || ownerOnly(s.harness),
         viewers: hub.viewers(`session:${s.id}`).length, lastActivity: s.last_activity_at,
         lastSender: last ? (last.user_id === user.id ? 'owner' : 'teammate') : null,
         goal, statusDetail: s.status_detail,
@@ -764,6 +765,7 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       const int = (v: number | undefined, old: number, min: number, max: number) => (v === undefined ? old : Math.max(min, Math.min(max, Math.round(v))))
       if (p.tz !== undefined && !validTz(p.tz)) throw new AppError(400, 'bad_tz', 'Unknown time zone.')
       if (p.pingAt !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(p.pingAt)) throw new AppError(400, 'bad_time', 'The ping time is HH:MM, 24-hour.')
+      // Not Antigravity: the supervisor is a model backend for DevDash, which its terms don't allow.
       if (p.svHarness !== undefined && !['claude', 'opencode'].includes(p.svHarness)) throw new AppError(400, 'bad_harness', 'Unknown agent.')
       if (p.svProfile !== undefined && !/^[a-z0-9][a-z0-9-]{0,20}$/.test(p.svProfile)) throw new AppError(400, 'bad_profile', 'Unknown profile.')
       db.prepare(`update autopilot set tz = ?, ping_at = ?, quiet_min = ?, night_cap = ?, max_nudges = ?, approvals = ?, prompt_wait_min = ?,

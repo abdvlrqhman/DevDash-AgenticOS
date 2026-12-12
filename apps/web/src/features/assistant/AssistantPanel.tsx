@@ -167,7 +167,7 @@ function useOtherChat(st: State) {
   const qc = useQueryClient()
   const agents = useQuery(profilesQuery).data?.agents as AgentInfo[] | undefined
   const current = st.agent!.harness
-  const harness = HARNESSES.find((h) => h !== current)!
+  const harness = HARNESSES.find((h) => h !== current && !HARNESS[h].ownerOnly)!
   const chat = st.chats.find((c) => c.harness === harness)
   const id = chat?.sessionId ?? null
   const status = useQuery({ ...sessionQuery(id ?? ''), enabled: !!id }).data?.session.status ?? null
@@ -247,7 +247,9 @@ function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?:
   const agents = setup.data?.agents as AgentInfo[] | undefined
   const [harness, setHarness] = useState<Harness | null>(current?.harness ?? null)
   const [profile, setProfile] = useState<string | null>(null) // picked here; otherwise the agent's own
-  const picked = harness ?? harnessOf(setup.data?.defaults)
+  // Not an agent only its owner drives (Codex, Antigravity): the personal agent works on its own.
+  const usable = HARNESSES.filter((h) => !HARNESS[h].ownerOnly)
+  const picked = harness ?? (usable.includes(harnessOf(setup.data?.defaults)) ? harnessOf(setup.data?.defaults) : 'claude')
   const chat = st.chats.find((c) => c.harness === picked)
   const installed = (h: Harness) => h === 'claude' || !!agents?.find((a) => a.harness === h)?.installed
   const profiles = picked === 'claude'
@@ -283,7 +285,7 @@ function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?:
         )}
         {setup.isPending ? <Skeleton className="h-28" /> : (
           <RadioGroup value={picked} onValueChange={(v) => { setHarness(v as Harness); setProfile(null) }} className="gap-2" aria-label="Agent">
-            {HARNESSES.map((h) => {
+            {usable.map((h) => {
               const tag = current?.harness === h ? 'In use' : st.chats.some((c) => c.harness === h && c.sessionId) ? 'Chat kept' : null
               return (
                 <label key={h} className={cn('flex items-start gap-3 rounded-lg border p-3 text-sm has-[[data-state=checked]]:border-primary', !installed(h) && 'opacity-60')}>

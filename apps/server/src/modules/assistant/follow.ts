@@ -11,7 +11,7 @@ import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import type { AutopilotService } from '../autopilot/service.ts'
 import { redQuestion } from '../autopilot/sweep.ts'
-import type { ClaudeService } from '../claude/service.ts'
+import { agentName, ownerOnly, type ClaudeService } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { condense } from './mcp.ts'
 import { AGENT_NAME } from './prompt.ts'
@@ -32,7 +32,7 @@ export type FollowRow = {
 }
 export type SessionSeen = {
   id: string; owner_id: number; title: string; status: string; status_detail: string | null; archived: number
-  last_activity_at: number; mode: string; project_slug: string | null
+  last_activity_at: number; mode: string; harness: string; project_slug: string | null
 }
 export type Kind = 'finished' | 'failed' | 'asks' | 'approval' | 'waits' | 'gone'
 type Notify = (userId: number, kind: NotificationKind, n: { title: string; body?: string; url?: string; tag?: string }) => Promise<void>
@@ -137,7 +137,7 @@ export function followService({ db, hub, agents, claude, assistant, autopilot, n
     state: db.prepare('update assistant_follows set state = ? where id = ?'),
     resetOne: db.prepare("update assistant_follows set replies = 0, state = 'on' where user_id = ? and session_id = ?"),
     resetAll: db.prepare("update assistant_follows set replies = 0, state = 'on' where user_id = ?"),
-    session: db.prepare(`select s.id, s.owner_id, s.title, s.status, s.status_detail, s.archived, s.last_activity_at, s.mode, p.slug as project_slug
+    session: db.prepare(`select s.id, s.owner_id, s.title, s.status, s.status_detail, s.archived, s.last_activity_at, s.mode, s.harness, p.slug as project_slug
       from claude_sessions s left join projects p on p.id = s.project_id where s.id = ?`),
     lastMsg: db.prepare('select message_uuid from claude_message_senders where session_id = ? order by rowid desc limit 1'),
   }
@@ -354,6 +354,8 @@ export function followService({ db, hub, agents, claude, assistant, autopilot, n
     if (!f || !on(user.id)) throw new AppError(400, 'bad_args', "You don't follow that session: tell them instead.")
     const s = sessionOf(sessionId)
     if (!s || s.archived) throw new AppError(404, 'not_found', 'The session is gone.')
+    // Codex and Antigravity run only by their owner's hand (claude/service.ts ownerOnly): Hamasa reports, never replies.
+    if (ownerOnly(s.harness)) throw new AppError(403, 'not_now', `It's a ${agentName(s.harness)} session: only its owner drives it. Report; they decide.`)
     const w = waking.get(chatId)
     const last = lastMsg(sessionId)
     const no = mayReply({

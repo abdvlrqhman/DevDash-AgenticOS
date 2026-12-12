@@ -13,7 +13,7 @@ import { ErrorAlert } from '../auth/LoginPage'
 import { useMembers } from '../work/TaskBits'
 import type { Person } from './Collab'
 import type { Session } from './data'
-import { agentName } from './harness'
+import { agentName, HARNESS, harnessOf } from './harness'
 
 type Audience = 'private' | 'everyone' | 'people'
 export type SharedPerson = Person & { canSend: boolean; full?: boolean }
@@ -86,7 +86,7 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
       param: { id: s.id },
       json: audience === 'people'
         ? { audience, people: [...picked].map(([id, level]) => ({ id, canSend: level !== 'watch', full: level === 'full' })), caps: capsJson }
-        : { audience, everyoneCanSend: audience === 'everyone' && everyoneCanSend, caps: audience === 'private' ? null : capsJson },
+        : { audience, everyoneCanSend: audience === 'everyone' && everyoneCanSend && !solo, caps: audience === 'private' ? null : capsJson },
     })),
     onSuccess: () => { onSaved(); onOpenChange(false) },
     onError: (e) => setError(e),
@@ -107,6 +107,8 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
     save.mutate()
   }
   const emptyPick = audience === 'people' && picked.size === 0
+  // An agent only its owner sends to (Antigravity, on their own account): teammates can watch, nothing more.
+  const solo = !!HARNESS[harnessOf(s)].solo
 
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title="Share session" description={s.title}>
@@ -117,9 +119,12 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
             <ToggleGroup type="single" variant="outline" value={audience} onValueChange={(v) => v && setAudience(v as Audience)} className="w-full">
               {AUDIENCE.map((a) => <ToggleGroupItem key={a.value} value={a.value} className="flex-1">{a.label}</ToggleGroupItem>)}
             </ToggleGroup>
+            {HARNESS[harnessOf(s)].ownerOnly && !solo && audience !== 'private' && (
+              <FieldDescription>In a {agentName(s.harness)} session teammates watch: only you, and people you give full access, can send.</FieldDescription>
+            )}
           </Field>
 
-          {audience === 'everyone' && (
+          {audience === 'everyone' && !solo && (
             <>
               <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
                 <span className="flex flex-col gap-0.5">
@@ -154,7 +159,7 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
                         <Checkbox checked={on} onCheckedChange={(v) => toggle(m.id, v === true)} />
                         <span className="truncate">{m.name}</span>
                       </label>
-                      {on && (
+                      {on && !solo && (
                         <ToggleGroup type="single" variant="outline" size="sm" value={picked.get(m.id) ?? 'watch'}
                           onValueChange={(v) => v && setPicked((p) => new Map(p).set(m.id, v as Level))} aria-label={`What ${m.name} can do`}>
                           <ToggleGroupItem value="watch">Watch</ToggleGroupItem>
@@ -166,11 +171,11 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
                   )
                 })}
               </div>
-              <FieldDescription>
+              {solo ? <FieldDescription>Only the people you tick see this session, to watch: only you send in it.</FieldDescription> : <FieldDescription>
                 Only the people you tick see this session. <b>Watch:</b> read along and comment. <b>Ask:</b> message Claude; what
                 would use your accounts or private files waits for your approval, unless you share it below.
                 <b> Full:</b> their messages run with your access, like yours, and they can use the CLI.
-              </FieldDescription>
+              </FieldDescription>}
               {[...picked.values()].includes('full') && (
                 <p className="rounded-md border border-attention/50 bg-attention-soft px-3 py-2 text-xs text-attention-foreground">
                   Full access lets them use your GitHub, Drive, Tailscale and files through Claude without asking you. Only give it
@@ -180,7 +185,7 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
             </Field>
           )}
 
-          {audience !== 'private' && (
+          {audience !== 'private' && !solo && (
             <Field>
               <FieldLabel>What their requests can use without asking you</FieldLabel>
               <div className="flex flex-col divide-y rounded-md border">
@@ -213,7 +218,7 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
 
           <ErrorAlert error={error} />
           <p className="text-xs text-muted-foreground">
-            {audience === 'private' ? 'Only you can see this session.' : `${agentName(s.harness)} runs as you. When others ask it for something that would use your access, you decide.`}
+            {audience === 'private' ? 'Only you can see this session.' : solo ? `Teammates watch; only you send. ${agentName(s.harness)} runs on your own account, which Google's terms don't let you share.` : `${agentName(s.harness)} runs as you. When others ask it for something that would use your access, you decide.`}
           </p>
           <Button type="submit" className="h-10" disabled={save.isPending || emptyPick}>
             {save.isPending ? 'Saving…' : emptyPick ? 'Pick at least one person' : 'Save'}
