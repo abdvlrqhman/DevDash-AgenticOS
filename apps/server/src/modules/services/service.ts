@@ -16,7 +16,7 @@ const RESTART_WINDOW_MS = 10 * 60_000
 type Row = {
   id: number; name: string; owner_id: number; owner_username: string; owner_name: string; cwd: string; command: string; port: number
   desired: 'running' | 'stopped'; created_at: number; session_id: string | null; session_title: string | null; autostart: number; restart: number; env: string
-  public: number
+  public: number; private: number
 }
 export type Options = { autostart?: boolean; restart?: boolean; env?: string; public?: boolean }
 export type State = 'running' | 'starting' | 'stopped' | 'crashed' | 'unknown'
@@ -45,14 +45,18 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
   /** The name of the project a folder is in, if any: who can open the service, for its page. */
   projectOf?: (cwd: string) => string | null
 }) {
-  const mayList = (s: { owner_id: number; cwd: string; session_id: string | null }, u: Pick<User, 'id'>) => s.owner_id === u.id || !sees || sees(u.id, s.cwd, s.session_id)
+  // A private service is its owner's alone, whatever its project's or session's sharing.
+  const mayList = (s: Pick<Row, 'owner_id' | 'cwd' | 'session_id' | 'private'>, u: Pick<User, 'id'>) =>
+    s.owner_id === u.id || (!s.private && (!sees || sees(u.id, s.cwd, s.session_id)))
   const q = {
     all: db.prepare(`${SELECT} order by s.name`),
     byName: db.prepare(`${SELECT} where s.name = ?`),
     ports: db.prepare('select port from services'),
-    insert: db.prepare('insert into services (name, owner_id, cwd, command, port, session_id, autostart, restart, env) values (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    insert: db.prepare('insert into services (name, owner_id, cwd, command, port, session_id, autostart, restart, env, private) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     desired: db.prepare('update services set desired = ? where id = ?'),
     edit: db.prepare('update services set command = ?, cwd = ?, autostart = ?, restart = ?, env = ?, public = ? where id = ?'),
+    // Going private turns its public link off: "only its owner" and "anyone with the link" can't both hold.
+    private: db.prepare('update services set private = ?1, public = iif(?1, 0, public) where id = ?2'),
     ownSession: db.prepare('select 1 from claude_sessions where id = ? and owner_id = ?'),
     remove: db.prepare('delete from services where id = ?'),
     user: db.prepare("select id, username, name, role from users where username = ? and disabled_at is null"),
@@ -65,14 +69,27 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
   }
   const changed = () => hub.publish('services', { type: 'changed' })
 
+  const missing = (name: string) => new AppError(404, 'not_found', `There is no service called ${name}.`)
   const get = (name: string) => {
     const s = q.byName.get(name) as Row | undefined
-    if (!s) throw new AppError(404, 'not_found', `There is no service called ${name}.`)
+    if (!s) throw missing(name)
     return s
   }
   const canControl = (u: Pick<User, 'id' | 'role'>, s: Row) => u.id === s.owner_id || u.role === 'admin'
-  const control = (u: Pick<User, 'id' | 'role'>, name: string) => {
+  /** A private service, its output included, doesn't exist for anyone but its owner and admins (who can change it). */
+  const reach = (u: Pick<User, 'id' | 'role'>, name: string) => {
     const s = get(name)
+    if (s.private && !canControl(u, s)) throw missing(name)
+    return s
+  }
+  // Reading it (its logs): whoever sees it in the list, plus its owner and admins.
+  const look = (u: Pick<User, 'id' | 'role'>, name: string) => {
+    const s = get(name)
+    if (!mayList(s, u) && !canControl(u, s)) throw missing(name)
+    return s
+  }
+  const control = (u: Pick<User, 'id' | 'role'>, name: string) => {
+    const s = reach(u, name)
     if (!canControl(u, s)) throw new AppError(403, 'forbidden', `${name} belongs to ${s.owner_name}. Only they or an admin can change it.`)
     return s
   }
@@ -83,7 +100,7 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
       name: s.name, cwd: s.cwd, command: s.command, port: s.port, desired: s.desired, createdAt: s.created_at,
       owner: { id: s.owner_id, username: s.owner_username, name: s.owner_name },
       session: s.session_id ? { id: s.session_id, title: s.session_title ?? 'Claude session' } : null,
-      autostart: s.autostart === 1, restart: s.restart === 1, public: s.public === 1, previewUrl: previewUrl(s.name), project: projectOf?.(s.cwd) ?? null,
+      autostart: s.autostart === 1, restart: s.restart === 1, public: s.public === 1, private: s.private === 1, previewUrl: previewUrl(s.name), project: projectOf?.(s.cwd) ?? null,
       env: mine ? s.env : null, // may hold secrets: only for whoever can change the service
       state: s.desired === 'stopped' && r.state !== 'running' ? 'stopped' as State : r.state,
       listening: r.listening, exitCode: r.exitCode, error: r.error, canControl: canControl(u, s),
@@ -176,18 +193,18 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
     list: (u: Pick<User, 'id' | 'role'>) => (q.all.all() as Row[]).filter((s) => mayList(s, u)).map((s) => dto(s, u)),
     get: (u: Pick<User, 'id' | 'role'>, name: string) => {
       const s = get(name)
-      if (!mayList(s, u)) throw new AppError(404, 'not_found', `There is no service ${name}.`)
+      if (!mayList(s, u)) throw missing(name)
       return dto(s, u)
     },
 
-    async create(u: Pick<User, 'id' | 'role' | 'username'>, input: { name: string; cwd: string; command: string; sessionId?: string } & Options) {
+    async create(u: Pick<User, 'id' | 'role' | 'username'>, input: { name: string; cwd: string; command: string; sessionId?: string; private?: boolean } & Options) {
       if (!NAME_RE.test(input.name)) throw new AppError(400, 'invalid_name', 'Use lowercase letters, digits and dashes, starting with a letter (up to 31).')
       if (q.byName.get(input.name)) throw new AppError(409, 'taken', `${input.name} already exists. Pick another name.`)
       const env = checkEnv(input.env ?? '')
       // The owner's agent resolves ~ and checks the folder exists for them.
       const { path } = await agents.request<{ path: string }>(u.username, { op: 'fs.dir', path: input.cwd })
       const session = input.sessionId && q.ownSession.get(input.sessionId, u.id) ? input.sessionId : null
-      q.insert.run(input.name, u.id, path, input.command, nextPort(), session, input.autostart === false ? 0 : 1, input.restart === false ? 0 : 1, env)
+      q.insert.run(input.name, u.id, path, input.command, nextPort(), session, input.autostart === false ? 0 : 1, input.restart === false ? 0 : 1, env, input.private === true ? 1 : 0)
       const s = get(input.name)
       rt(s.name).state = 'starting'
       try {
@@ -202,11 +219,19 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
 
     async edit(u: Pick<User, 'id' | 'role'>, name: string, input: { command?: string; cwd?: string } & Options) {
       const s = control(u, name)
+      if (input.public && s.private) throw new AppError(409, 'private', `Only ${s.owner_name} can open ${name}, so it can't have a public link. Let everyone it's shared with open it first.`)
       const cwd = input.cwd === undefined ? s.cwd : (await agents.request<{ path: string }>(s.owner_username, { op: 'fs.dir', path: input.cwd })).path
       const flag = (v: boolean | undefined, old: number) => (v === undefined ? old : v ? 1 : 0)
       q.edit.run(input.command ?? s.command, cwd, flag(input.autostart, s.autostart), flag(input.restart, s.restart), input.env === undefined ? s.env : checkEnv(input.env), flag(input.public, s.public), s.id)
       if (s.desired === 'running') await api.restart(u, name)
       else changed()
+      return dto(get(name), u)
+    },
+
+    /** Only its owner can open it (on), or whoever its project or session is shared with (off). No restart: it's checked on every request. */
+    setPrivate(u: Pick<User, 'id' | 'role'>, name: string, on: boolean) {
+      q.private.run(on ? 1 : 0, control(u, name).id)
+      changed()
       return dto(get(name), u)
     },
 
@@ -244,8 +269,7 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
     },
 
     async logs(u: Pick<User, 'id' | 'role'>, name: string, lines: number) {
-      const s = get(name)
-      void u // every member may read logs
+      const s = look(u, name)
       return (await agents.request<{ text: string }>(s.owner_username, { op: 'service.logs', name, lines })).text
     },
 
@@ -274,7 +298,7 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
     foldersInUse: () => (q.all.all() as Row[]).flatMap((s) => [s.cwd, ...(s.command.match(/\/[^\s'":]+/g) ?? [])]),
 
     /** Who may open the live log view, and on whose agent it runs. */
-    logsAccess: (_u: User, name: string) => get(name).owner_username,
+    logsAccess: (u: User, name: string) => look(u, name).owner_username,
   }
 
   // The same actions for the `devdash service` command, called through the member's own agent (no token needed).
@@ -286,9 +310,10 @@ export function servicesService({ db, agents, hub, notify, previewUrl, basePath,
   const p = (v: unknown) => (v ?? {}) as Record<string, string>
   agents.onRpc('services.list', (username) => ({ services: api.list(asUser(username)) }))
   agents.onRpc('services.add', (username, v) => {
-    const o = (v ?? {}) as { name: string; cwd: string; command: string; sessionId?: string; env?: string; autostart?: boolean; restart?: boolean }
+    const o = (v ?? {}) as { name: string; cwd: string; command: string; sessionId?: string; env?: string; autostart?: boolean; restart?: boolean; private?: boolean }
     return api.create(asUser(username), o)
   })
+  agents.onRpc('services.private', (username, v) => api.setPrivate(asUser(username), p(v).name!, (v as { on?: unknown } | null)?.on === true))
   agents.onRpc('services.ports', (username) => ({ ports: api.ports(asUser(username)) }))
   agents.onRpc('services.start', (username, v) => api.start(asUser(username), p(v).name!))
   agents.onRpc('services.stop', (username, v) => api.stop(asUser(username), p(v).name!))

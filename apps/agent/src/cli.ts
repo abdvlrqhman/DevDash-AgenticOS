@@ -11,7 +11,9 @@ DevDash keeps them running after you close everything, and restarts them if they
 
   devdash service add <name> --cmd '<command>' [--cwd <folder>]   register and start (folder: current one)
         [--env KEY=value ...] [--no-autostart] [--no-restart]     defaults: starts with the server, restarts on crash
-  devdash service ls [--mine]                                     every service on the server, everyone's
+        [--private]                                               only you can open it (default: whoever its project is shared with)
+  devdash service private <name> on|off                           only its owner can open it, or (off) its project's people again
+  devdash service ls [--mine]                                     the services you can see: yours, and your projects' people's
   devdash service ports                                           every port in use on the server, and by what
   devdash service start|stop|restart|rm <name>
   devdash service logs <name> [-n 200]                            recent output
@@ -64,7 +66,7 @@ async function main(argv: string[]) {
     args: rest, allowPositionals: true,
     options: {
       cmd: { type: 'string' }, cwd: { type: 'string' }, n: { type: 'string', short: 'n' }, env: { type: 'string', multiple: true },
-      'no-autostart': { type: 'boolean' }, 'no-restart': { type: 'boolean' }, mine: { type: 'boolean' },
+      'no-autostart': { type: 'boolean' }, 'no-restart': { type: 'boolean' }, mine: { type: 'boolean' }, private: { type: 'boolean' },
     },
   })
   const name = positionals[0]
@@ -78,12 +80,12 @@ async function main(argv: string[]) {
       if (!values.cmd) throw new Error("Usage: devdash service add <name> --cmd '<command>' [--cwd <folder>]")
       const r = await call('services.add', {
         name: need(), command: values.cmd, cwd: values.cwd ?? process.cwd(), env: (values.env ?? []).join('\n'),
-        autostart: !values['no-autostart'], restart: !values['no-restart'],
+        autostart: !values['no-autostart'], restart: !values['no-restart'], private: !!values.private,
         sessionId: process.env.DEVDASH_SESSION_ID, // links it to the Claude session that started it
       })
       const s = r as unknown as Service
       console.log(`${s.name} is starting on port ${s.port} (PORT=${s.port}), in ${s.cwd}.`)
-      if ((s as { previewUrl?: string }).previewUrl) console.log(`Open it at ${(s as { previewUrl?: string }).previewUrl}`)
+      if ((s as { previewUrl?: string }).previewUrl) console.log(`Open it at ${(s as { previewUrl?: string }).previewUrl}${values.private ? ' (only you can)' : ''}`)
       console.log(`Check it: curl -sI http://127.0.0.1:${s.port}  Logs: devdash service logs ${s.name}`)
       return
     }
@@ -109,6 +111,12 @@ async function main(argv: string[]) {
       const s = services.find((x) => x.name === need())
       if (!s) throw new Error(`There is no service called ${name}.`)
       return console.log(s.port)
+    }
+    case 'private': {
+      const on = positionals[1]
+      if (on !== 'on' && on !== 'off') throw new Error('Usage: devdash service private <name> on|off')
+      await call('services.private', { name: need(), on: on === 'on' })
+      return console.log(on === 'on' ? `Only its owner can open ${name} now. A public link it had is off.` : `${name} opens for whoever its project (or session) is shared with again.`)
     }
     case 'logs':
       return console.log((await call('services.logs', { name: need(), lines: Number(values.n) || 200 })).text)

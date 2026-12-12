@@ -18,7 +18,7 @@ test('services site: members or public only, routed by path, DevDash untouched',
     const db = openDb(':memory:')
     db.prepare("insert into users (id, email, username, name, password_hash, totp_secret, role) values (1, 'a@x.io', 'a', 'A', 'x', 'x', 'member')").run()
     db.prepare("insert into services (name, owner_id, cwd, command, port, public) values ('shop', 1, '/tmp', 'x', 20990, 0), ('demo', 1, '/tmp', 'x', 20991, 1)").run()
-    const auth = { sessionUser: (t?: string) => (t === 'member-token' ? { user: { id: 1 } } : null) }
+    const auth = { sessionUser: (t?: string) => (t === 'member-token' ? { user: { id: 1 } } : t === 'bob-token' ? { user: { id: 2 } } : null) }
     const pages = servicePages({ db, auth: auth as never, origin: 'https://dev.example.com', port: 8443 })
     const app = new Hono().use('*', pages.middleware).get('*', (c) => c.text('devdash'))
     const get = (path: string, headers: Record<string, string> = {}) => app.request(`https://dev.example.com:8443${path}`, { headers: { 'x-devdash-services': '1', ...headers } })
@@ -47,6 +47,16 @@ test('services site: members or public only, routed by path, DevDash untouched',
 
     const pub = await get('/service/demo/') // public, but nothing listens on 20991
     assert.equal(pub.status, 502)
+
+    // A private service opens for its owner alone: not for another member who may open the rest, not by its link.
+    db.prepare("insert into users (id, email, username, name, password_hash, totp_secret, role) values (2, 'b@x.io', 'b', 'B', 'x', 'x', 'admin')").run()
+    db.prepare("insert into services (name, owner_id, cwd, command, port, private) values ('secret', 1, '/tmp', 'x', 20992, 1)").run()
+    const bob = { cookie: '__Host-devdash=bob-token' }
+    assert.equal((await get('/service/shop/', bob)).status, 200, 'the rest open for Bob')
+    assert.equal((await get('/service/secret/', bob)).status, 401, "not someone else's private one, admins included")
+    assert.equal((await get('/service/secret/', { cookie: '__Host-devdash=member-token' })).status, 502, 'its owner gets through (nothing listens on 20992)')
+    assert.equal((await get('/assets/app.js', { ...bob, referer: 'https://dev.example.com:8443/service/secret/' })).status, 401, 'nor its assets')
+    assert.throws(() => db.prepare("update services set public = 1 where name = 'secret'").run(), /CHECK/, 'never with a public link')
   } finally {
     upstream.close()
   }

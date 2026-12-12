@@ -248,7 +248,9 @@ Everything the team and its agents work on, in one place.
 The server takes care of itself.
 
 - **Services:** dev servers, APIs, workers and containers registered with `devdash service add`. Each one gets a port,
-  restarts if it crashes, starts with the server and opens at a members-only URL, or inside DevDash itself.
+  restarts if it crashes, starts with the server and opens at a members-only URL, or inside DevDash itself. It opens
+  for whoever its project is shared with, or, if its owner makes it private, for them alone; a private service has no
+  public link and is hidden from everyone else's lists, ports and logs.
 - **Builds:** run GitHub Actions workflows, follow their logs and download artifacts, using each member's own `gh` login.
 - **One-click updates:** the *Server* page lists new commits on your DevDash repository. The one you approve is built,
   health-checked and rolled back on its own if it isn't healthy. Agents in DevDash's own project can ask for a deploy,

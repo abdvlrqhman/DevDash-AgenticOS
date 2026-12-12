@@ -11,8 +11,9 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@
 import { Switch } from '@/components/ui/switch'
 import { openExternal } from '@/lib/shell'
 import { Input } from '@/components/ui/input'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Skeleton } from '@/components/ui/skeleton'
-import { api, unwrap } from '@/lib/api'
+import { api, meQuery, unwrap } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { PinButton } from '../pins/pins'
 import { ErrorAlert } from '../auth/LoginPage'
@@ -114,6 +115,8 @@ function ServicePageView() {
                 {s.previewUrl.replace(/^https:\/\//, '').replace(/\/$/, '')}
               </button>
               <span className="block text-xs text-muted-foreground">{whoOpens(s, s.canControl)}</span>
+              {/* Outside a project and a session only its owner opens it anyway, unless it's private (left over): then undo it here. */}
+              {s.canControl && (s.project || s.session || s.private) && <WhoCanOpen s={s} />}
             </Fact>
           )}
           <Fact label="Command" wide><code className="font-mono text-[13px] break-all">{s.command}</code></Fact>
@@ -176,9 +179,9 @@ function EditService({ s, onClose }: { s: Service; onClose: () => void }) {
             <Field orientation="horizontal">
               <FieldContent>
                 <FieldLabel htmlFor="svc-public">Anyone with the link can open it</FieldLabel>
-                <FieldDescription>For testers without a DevDash account. Off: only signed-in members.</FieldDescription>
+                <FieldDescription>{s.private ? 'Not while only its owner can open it.' : 'For testers without a DevDash account. Off: only signed-in members.'}</FieldDescription>
               </FieldContent>
-              <Switch id="svc-public" checked={f.public} onCheckedChange={(v) => set({ public: v })} />
+              <Switch id="svc-public" checked={f.public} disabled={s.private} onCheckedChange={(v) => set({ public: v })} />
             </Field>
           )}
           <ErrorAlert error={save.error} />
@@ -186,6 +189,37 @@ function EditService({ s, onClose }: { s: Service; onClose: () => void }) {
         </FieldGroup>
       </form>
     </ResponsiveDialog>
+  )
+}
+
+/**
+ * Who can open it, for whoever may change the service: everyone its project (outside one, its session) is shared with,
+ * or only its owner. The server turns a public link off when it goes private.
+ */
+function WhoCanOpen({ s }: { s: Service }) {
+  const qc = useQueryClient()
+  const navigate = useNavigate()
+  const mine = useQuery(meQuery).data?.id === s.owner.id
+  const set = useMutation({
+    mutationFn: (on: boolean) => unwrap(api.api.services[':name'].private.$put({ param: { name: s.name }, json: { private: on } })),
+    onSuccess: (_, on) => {
+      void qc.invalidateQueries({ queryKey: ['services'] })
+      // An admin who makes someone else's service private can't see it any more.
+      if (on && !mine) {
+        toast.success(`Only ${s.owner.name} can open ${s.name} now.`)
+        void navigate({ to: '/services' })
+      }
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <RadioGroup aria-label="Who can open it" value={s.private ? 'owner' : 'shared'} disabled={set.isPending} onValueChange={(v) => set.mutate(v === 'owner')} className="mt-2 gap-1.5">
+      <label className="flex items-center gap-2.5 text-sm"><RadioGroupItem value="shared" />{s.project ? `Everyone ${s.project} is shared with` : s.session ? 'Everyone its session is shared with' : "Everyone it's shared with"}</label>
+      <label className="flex flex-wrap items-center gap-x-2.5 text-sm">
+        <RadioGroupItem value="owner" />{mine ? 'Only me' : `Only ${s.owner.name}`}
+        {s.public && <span className="text-xs text-muted-foreground">turns its public link off</span>}
+      </label>
+    </RadioGroup>
   )
 }
 

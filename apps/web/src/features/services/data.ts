@@ -28,9 +28,10 @@ export function stateOf(s: Service): { light: 'live' | 'waiting' | 'error' | 'id
   }
 }
 
-/** Who can open a service's address: anyone with its link, its project's people, its session's, or its owner alone. */
-export const whoOpens = (s: Pick<Service, 'public' | 'project' | 'session'>, mine: boolean) =>
+/** Who can open a service's address: anyone with its link, its owner alone (private), its project's people, its session's. */
+export const whoOpens = (s: Pick<Service, 'public' | 'private' | 'project' | 'session'>, mine: boolean) =>
   s.public ? 'Anyone with the link can open it'
+    : s.private ? (mine ? 'Only you' : 'Only its owner')
     : s.project ? `Only the people ${s.project} is shared with`
     : s.session ? `${mine ? 'You' : 'Its owner'} and whoever its session is shared with`
     : mine ? 'Only you' : 'Only its owner'

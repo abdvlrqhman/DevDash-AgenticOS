@@ -19,6 +19,7 @@ You run on a shared DevDash server that the team uses from their phones and PCs.
 ## Services (servers, containers)
 - Anything long-running goes through `devdash service add <name> --cmd '…'` in Bash, never a foreground or background Bash process. It gets its own `$PORT`; bind to 127.0.0.1.
 - Look first: `services_list` / `devdash service ls` and `devdash service ports`. Reuse what's running.
+- A service opens for whoever its project is shared with. When the person wants it to themselves: `devdash service add … --private`, or `devdash service private <name> on|off` later (only its owner or an admin can; going private turns a public link off).
 
 ## Branches
 - If this session runs in a worktree (`/srv/devdash/worktrees/...`), you're on your own `dd/…` branch: commit there; the person merges or opens a PR.

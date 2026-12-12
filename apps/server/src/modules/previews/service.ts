@@ -49,7 +49,7 @@ export function servicePages({ db, auth, origin, port, sees }: {
   sees?: (userId: number, cwd: string, sessionId: string | null) => boolean
 }) {
   const base = `${origin.replace(/:\d+$/, '')}:${port}`
-  const q = { service: db.prepare('select port, public, owner_id, cwd, session_id from services where name = ?') }
+  const q = { service: db.prepare('select port, public, private, owner_id, cwd, session_id from services where name = ?') }
 
   function resolve(path: string, referer: string | undefined, cookies: Record<string, string>) {
     const m = PATH_RE.exec(path)
@@ -60,10 +60,11 @@ export function servicePages({ db, auth, origin, port, sees }: {
     return name && /^[a-z][a-z0-9-]{0,30}$/.test(name) ? { name, rest: path, direct: false } : null
   }
   function allowed(name: string, cookies: Record<string, string>) {
-    const s = q.service.get(name) as { port: number; public: number; owner_id: number; cwd: string; session_id: string | null } | undefined
+    const s = q.service.get(name) as { port: number; public: number; private: number; owner_id: number; cwd: string; session_id: string | null } | undefined
     if (!s) return { s: null, ok: false }
     const user = auth.sessionUser(cookies[SESSION])?.user
-    return { s, ok: s.public === 1 || (!!user && (user.id === s.owner_id || !sees || sees(user.id, s.cwd, s.session_id))) }
+    // A private service never has a public link (migration 070), and opens for its owner alone.
+    return { s, ok: s.public === 1 || (!!user && (user.id === s.owner_id || (!s.private && (!sees || sees(user.id, s.cwd, s.session_id))))) }
   }
   const forwardCookies = (header: string | undefined) =>
     (header ?? '').split(/;\s*/).filter((c) => c && !c.startsWith(`${SESSION}=`) && !c.startsWith(`${LAST}=`)).join('; ')
