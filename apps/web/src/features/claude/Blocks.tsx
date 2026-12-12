@@ -147,7 +147,8 @@ const kTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M
 
 /** Under each answer: when it finished, how long it took, the tokens it used and what that would cost on the API. */
 function ResultLine({ b, reply }: { b: Extract<Block, { kind: 'result' }>; reply?: string }) {
-  const t = b.tokens
+  // No tokens at all: its agent reported none (Antigravity may not), which isn't zero.
+  const t = b.tokens && b.tokens.input + b.tokens.cacheRead + b.tokens.cacheWrite + b.tokens.output > 0 ? b.tokens : undefined
   // Every model call reads the whole conversation (mostly from the cheap cache), so "in" grows with the context.
   const read = t ? t.input + t.cacheRead + t.cacheWrite : 0
   const detail = t ? [
@@ -155,7 +156,7 @@ function ResultLine({ b, reply }: { b: Extract<Block, { kind: 'result' }>; reply
     `Wrote ${t.output.toLocaleString()} tokens`,
     b.steps ? `${b.steps} model call${b.steps === 1 ? '' : 's'}${b.steps > 1 ? ', each reading the conversation again' : ''}` : '',
     b.model ? `Model: ${b.model}` : '',
-    b.cost !== undefined ? `$${b.cost.toFixed(4)} at API prices (on a Claude plan it counts against the plan, not money)` : 'Cost unknown: this session began before DevDash saved costs',
+    b.cost !== undefined ? `$${b.cost.toFixed(4)} at API prices (on a subscription plan it counts against the plan, not money)` : 'No cost: its agent reports none (Codex, Antigravity), or this session began before DevDash saved costs',
   ].filter(Boolean).join('\n') : undefined
   const tone = b.stopped ? 'text-muted-foreground' : b.ok ? 'text-muted-foreground' : 'text-destructive'
   return (

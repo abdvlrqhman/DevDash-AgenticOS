@@ -34,7 +34,8 @@ export const soloAgent = (harness: string | null | undefined) => !!OWNER_DRIVEN[
 const SOLO_SHARING = (harness: string) => `Teammates can watch ${agentName(harness)} sessions, not send in them: it runs on your own plan, which Google's terms don't let you share.`
 export const harnessOf = (v: string | null | undefined): Harness => ((HARNESSES as readonly string[]).includes(v ?? '') ? (v as Harness) : 'claude')
 /** Another agent as the member's agent sees it: installed or not, and its profiles with the providers each connected. */
-export type AgentInfo = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[] }
+/** `blocked`: what stops its sessions on this server, as it last reported (Antigravity: Google blocks the location). */
+export type AgentInfo = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[]; blocked?: { country: string | null; at: string } | null }
 const STATUSES = new Set<SessionStatus>(['working', 'waiting', 'idle', 'stopped', 'error'])
 const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
 
@@ -155,7 +156,10 @@ export function toDto(s: SessionRow) {
 }
 export type SessionDto = ReturnType<typeof toDto>
 
-/** This session's own running total, summed from its saved answers: cost (Claude Code's cumulative), tokens and turns. */
+/**
+ * This session's own running total, summed from its saved answers: cost (Claude Code's cumulative), tokens and turns.
+ * Cost is null when its agent never reported one (Codex, Antigravity): no cost isn't a cost of $0.
+ */
 export function sumTurns(turns: TurnRow[]) {
   let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0
   for (const t of turns) {
@@ -165,7 +169,8 @@ export function sumTurns(turns: TurnRow[]) {
     cacheWriteTokens += t.cache_write_tokens
   }
   // Claude Code reports the running total on each result, so the last answer's is the session's cost to date.
-  return { cost: turns.length ? turns[turns.length - 1]!.cost_usd : 0, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, turns: turns.length }
+  const costed = !turns.length || turns.some((t) => t.turn_cost_usd !== null || t.cost_usd > 0)
+  return { cost: costed ? (turns.at(-1)?.cost_usd ?? 0) : null, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, turns: turns.length }
 }
 export type SessionUsage = ReturnType<typeof sumTurns>
 
@@ -1368,9 +1373,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
 
     commands: (user: User, profile: string, harness: Harness = 'claude') =>
       agents.request<{ commands: unknown[]; models: unknown[] }>(user.username, { op: 'claude.commands', profile, ...(harness !== 'claude' ? { harness } : {}) }),
-    /** Plan limits of one of the member's own Claude profiles. */
-    usage: async (user: User, profile: string) =>
-      (await agents.request<{ usage: unknown }>(user.username, { op: 'claude.usage', profile }, 45_000)).usage as {
+    /** Plan limits of one of the member's own profiles: Claude's /usage, or another agent's as it reports them, in its shape. */
+    usage: async (user: User, profile: string, harness: Harness = 'claude') =>
+      (await agents.request<{ usage: unknown }>(user.username, { op: 'claude.usage', profile, ...(harness !== 'claude' ? { harness } : {}) }, 45_000)).usage as {
         plan: string | null
         available: boolean
         limits: Record<string, { utilization: number | null; resets_at: string | null } | { display_name: string; utilization: number | null; resets_at: string | null }[] | { is_enabled: boolean; monthly_limit: number | null; used_credits: number | null; utilization: number | null; currency?: string | null } | null> | null

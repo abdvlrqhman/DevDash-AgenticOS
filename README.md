@@ -203,8 +203,8 @@ Every session is a real coding agent, run as the member who started it.
 - **Your own accounts.** Each member signs in to their own Claude plan, to OpenCode with its own account, an OpenCode
   Go subscription or any provider (ChatGPT, GitHub Copilot, API keys), and to Codex with their ChatGPT plan or an OpenAI
   API key, with optional extra profiles for each, and to Antigravity with their Google account. Sign-ins
-  run in a terminal tab with a code to enter on any device. Cost, tokens and context are shown per session, and Claude
-  plan limits too.
+  run in a terminal tab with a code to enter on any device. Cost, tokens and context are shown per session where the
+  agent reports them, and plan limits for Claude, Codex and Antigravity too.
 - **Shared on your terms.** Keep a session private, share it with the whole team or with chosen people, read-only or
   with permission to type. Comments, live viewers and "ask to join" included.
 - **A worktree per session.** A session can get a fresh worktree on its own branch. When it's done, *Ready to review*

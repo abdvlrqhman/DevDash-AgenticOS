@@ -147,7 +147,8 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'claude.memory': async (r) => (await memory.set(str(r.profile, 'profile'), r.enabled === true), { ok: true }),
   'claude.memory.health': async () => ({ health: await memory.health(claude.profileNames()) }),
   'claude.memory.restart': async () => (await memory.restart(claude.profileNames()), { ok: true }),
-  'claude.usage': async (r) => ({ usage: await claude.usage(str(r.profile, 'profile')) }),
+  // Plan limits: Claude's /usage, or what another agent reports of its plan, in the same shape.
+  'claude.usage': async (r) => ({ usage: harness.isAcp(r.harness) ? await harness.limits(r.harness, str(r.profile, 'profile')) : await claude.usage(str(r.profile, 'profile')) }),
   'agent.signin.finish': (r) => harness.finishSignIn(str(r.url, 'url')),
   'claude.profile.create': async (r) => {
     if (harness.isAcp(r.harness)) harness.createProfile(r.harness, str(r.name, 'name'))

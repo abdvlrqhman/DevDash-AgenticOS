@@ -194,7 +194,18 @@ export function toolOutput(t: ToolCall): string {
 /** An input that only says where it runs (OpenCode's first notice of a shell call, agy's Cwd) isn't the call yet. */
 const inputKnown = (t: ToolCall) => !!t.rawInput && Object.keys(t.rawInput).some((k) => !['cwd', 'workdir', 'directory', 'Cwd'].includes(k))
 
-export type Usage = { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number; thoughtTokens?: number }
+export type Usage = { totalTokens?: number; inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number; thoughtTokens?: number }
+
+/**
+ * Everything a turn wrote, reasoning included: its total less what it read. Agents differ on whether output counts the
+ * reasoning (Codex's does, OpenCode's doesn't), and the total settles it; without one, output and reasoning are added.
+ */
+export function written(u: Usage): number {
+  const read = (u.inputTokens ?? 0) + (u.cachedReadTokens ?? 0) + (u.cachedWriteTokens ?? 0)
+  return typeof u.totalTokens === 'number' && u.totalTokens >= read ? u.totalTokens - read : (u.outputTokens ?? 0) + (u.thoughtTokens ?? 0)
+}
+
+type Options = { model: () => string | null; mcpServers: string[]; sessionId: string; parent?: string; explain?: (text: string) => string | null }
 
 /**
  * Builds Claude-shaped transcript messages from one session's ACP updates. Text and thinking stream as stream_event
@@ -213,12 +224,17 @@ export class Transcriber {
   lastText = ''
   /** Tool calls this turn: the result's step count. */
   steps = 0
+  /** The turn's reply was only the agent's own error line, now said plainly (o.explain): the turn failed. */
+  failed: string | null = null
 
   private emit: (msg: Record<string, unknown>, live?: boolean) => void
-  /** `parent`: a subagent's transcriber, whose messages nest under the parent's Task step with that tool id. */
-  private o: { model: () => string | null; mcpServers: string[]; sessionId: string; parent?: string }
+  /**
+   * `parent`: a subagent's transcriber, whose messages nest under the parent's Task step with that tool id. `explain`:
+   * a reply that is only the agent's error line, in plain words (else null).
+   */
+  private o: Options
 
-  constructor(emit: (msg: Record<string, unknown>, live?: boolean) => void, o: { model: () => string | null; mcpServers: string[]; sessionId: string; parent?: string }) {
+  constructor(emit: (msg: Record<string, unknown>, live?: boolean) => void, o: Options) {
     this.emit = emit
     this.o = o
   }
@@ -296,6 +312,8 @@ export class Transcriber {
   /** Writes out the text and thinking so far as one assistant message. */
   flush() {
     const content: Record<string, unknown>[] = []
+    const plain = this.text.trim() ? this.o.explain?.(this.text) : null
+    if (plain) this.text = this.failed = plain
     if (this.thought.trim()) content.push({ type: 'thinking', thinking: this.thought })
     if (this.text.trim()) content.push({ type: 'text', text: this.text })
     if (this.text.trim()) this.lastText = this.text.trim()
@@ -308,6 +326,9 @@ export class Transcriber {
   /** The end of a turn: anything still unsaid, unfinished tool steps closed, and the result Claude Code would send. */
   end(o: { stopReason: string; durationMs: number; costUsd: number | null; usage?: Usage | null; error?: string; fresh: boolean }) {
     this.flush()
+    // An error the agent answered with is said in the conversation too, as Claude Code says its own.
+    if (o.error) this.assistant(`error-${randomUUID().slice(0, 8)}`, [{ type: 'text', text: o.error }])
+    const error = o.error ?? this.failed ?? undefined
     for (const t of this.tools.values()) {
       if (t.used && !t.done) {
         t.done = true
@@ -315,23 +336,24 @@ export class Transcriber {
       }
     }
     this.tools.clear()
-    const ok = !o.error && o.stopReason !== 'refusal' && o.stopReason !== 'cancelled'
+    const ok = !error && o.stopReason !== 'refusal' && o.stopReason !== 'cancelled'
     const u = o.usage ?? {}
     this.emit({
       type: 'result', uuid: randomUUID(), session_id: this.o.sessionId,
       subtype: ok ? 'success' : 'error_during_execution', is_error: !ok && o.stopReason !== 'cancelled',
-      result: o.error ?? (o.stopReason === 'refusal' ? 'The model refused to answer.' : this.lastText),
+      result: error ?? (o.stopReason === 'refusal' ? 'The model refused to answer.' : this.lastText),
       ...(o.stopReason === 'cancelled' ? { terminal_reason: 'aborted_by_user' } : {}),
       duration_ms: o.durationMs, num_turns: this.steps,
       ...(o.costUsd !== null ? { total_cost_usd: o.costUsd } : {}),
       usage: {
-        input_tokens: u.inputTokens ?? 0, output_tokens: (u.outputTokens ?? 0) + (u.thoughtTokens ?? 0),
+        input_tokens: u.inputTokens ?? 0, output_tokens: written(u),
         cache_read_input_tokens: u.cachedReadTokens ?? 0, cache_creation_input_tokens: u.cachedWriteTokens ?? 0,
       },
       devdash_fresh: o.fresh,
     })
     this.lastText = ''
     this.steps = 0
+    this.failed = null
   }
 
   private assistant(uuid: string, content: Record<string, unknown>[]) {

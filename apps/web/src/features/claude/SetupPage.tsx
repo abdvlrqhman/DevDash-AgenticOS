@@ -23,8 +23,11 @@ import type { ModelInfo } from './models'
 
 type Profile = { name: string; loggedIn: boolean; authMethod: string | null; email: string | null; plan: string | null; memory: boolean }
 type Defaults = { harness: string; profile: string; model: string | null; effort: string | null; permission_mode: string; open_in: 'chat' | 'cli' }
-/** Another coding agent on this server, as the member's agent sees it (apps/agent/src/harness.ts). */
-type Agent = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[] }
+/**
+ * Another coding agent on this server, as the member's agent sees it (apps/agent/src/harness.ts). `blocked`: Google
+ * refused this server's location when Antigravity last started (its own log says so, and the country it detected).
+ */
+type Agent = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[]; blocked?: { country: string | null; at: string } | null }
 
 const profileName = (p: Profile) => (p.name === 'default' ? 'Default' : p.name)
 
@@ -242,6 +245,12 @@ function CodexSection({ agent, onConnect }: { agent: Agent | undefined; onConnec
   )
 }
 
+const blockedNote = (b: NonNullable<Agent['blocked']>) => {
+  const when = new Date(b.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  return `Google blocks Antigravity at this server's location (${b.country ? `it placed the server in ${b.country} ` : ''}when Antigravity last started, ${when}). `
+    + "Its sessions can't get an answer until an admin routes the server's traffic to Google through a supported country, or gets Google's location for its address corrected. Signing in again doesn't change it."
+}
+
 /**
  * Antigravity (Google's agy): installed or not, and whether the member signed in (one Google account each: its sign-in
  * has no profiles). Its tokens stay in their account; DevDash only asks `agy login --status`.
@@ -267,6 +276,7 @@ function AntigravitySection({ agent, onSignIn }: { agent: Agent | undefined; onS
               <LogIn />{signedIn ? 'Sign in again' : 'Sign in'}
             </Button>
           </div>
+          {agent.blocked && <ErrorAlert error={blockedNote(agent.blocked)} />}
           <p className="text-sm text-pretty text-muted-foreground">
             Signing in opens a terminal running Antigravity's own sign-in: open the link it prints on any device, approve, and paste the code back. Its tokens stay in your account (your keyring, or ~/.gemini), never in DevDash. Antigravity {agent.version}.
           </p>

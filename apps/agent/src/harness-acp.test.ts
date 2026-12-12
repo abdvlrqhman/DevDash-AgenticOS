@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -191,6 +191,33 @@ test("Antigravity that can't be put in the session's mode doesn't start", async 
   }
 })
 
+test("Antigravity blocked by Google at this server's location: said plainly, kept so, and the turn failed", async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => { events.push(e); if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.() })
+  const l = { id: randomUUID(), harness: 'antigravity', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+  await new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text: 'hello from afar' }], randomUUID()) })
+  const r = events.filter((e) => e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result').at(-1)!.msg as { is_error: boolean; result: string }
+  assert.equal(r.is_error, true)
+  assert.match(r.result, /Google doesn't let Antigravity answer from this server's location/)
+  const kept = H.history(l, {}).messages as { type: string; message?: { content?: { text?: string }[] } }[]
+  await H.stop(l.id)
+  assert.deepEqual(kept.map((m) => m.message?.content?.[0]?.text?.split(' ').slice(0, 4).join(' ')), ['hello from afar', "Google doesn't let Antigravity"], 'not the raw error line')
+})
+
+test("signed out: a Codex or Antigravity session that can't start says where to sign in", async () => {
+  H.setEmitter(() => {})
+  process.env.FAKE_SIGNED_OUT = '1'
+  try {
+    for (const harness of ['codex', 'antigravity']) {
+      const l = { id: randomUUID(), harness, nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+      await assert.rejects(H.send(l, [{ type: 'text', text: 'hi' }], randomUUID()), /didn't start: Authentication required\. Sign in, or connect the model's provider, on the Agent setup page\./)
+    }
+  } finally {
+    delete process.env.FAKE_SIGNED_OUT
+  }
+})
+
 test('Antigravity: its own sign-in, one profile, and no one-off jobs or CLI mode', async () => {
   assert.deepEqual(H.loginCommand('antigravity', 'default'), { env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }, args: [join(dir, 'bin', 'agy'), 'login', '--no-browser'] })
   assert.throws(() => H.createProfile('antigravity', 'work'), /one sign-in per member/)
@@ -236,9 +263,22 @@ test("Codex: its mode is the session's, Plan refuses what it asks to run, DevDas
   assert.ok(received().some((m) => m.method === 'session/set_config_option' && m.params?.value === 'agent-full-access'))
   await assert.rejects(H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'hi' }], randomUUID(), { id: 2, name: 'Bob' }), /Only the owner/)
   await assert.rejects(H.complete('codex', 'default', 'What is 2+2?'), /isn't used for DevDash's own small jobs/)
-  // The models its session reported are offered for new sessions.
+  // The models its session reported are offered for new sessions, and kept for after a restart (0600, in the member's home).
   assert.deepEqual((await H.commandsAndModels('codex', 'default')).models.map((m) => m.value), ['', 'fake/one', 'fake/two'])
+  const modelsFile = join(dir, '.local', 'share', 'devdash', 'agent-models.json')
+  assert.deepEqual((JSON.parse(readFileSync(modelsFile, 'utf8')) as Record<string, { value: string }[]>)['codex:default']!.map((o) => o.value), ['fake/one', 'fake/two'])
+  assert.equal(statSync(modelsFile).mode & 0o777, 0o600)
+  // Its plan limits, asked of the running session over ACP's quota/status, as Claude's are shown.
+  rmSync(logFile, { force: true })
+  assert.deepEqual((await H.limits('codex', 'default')).limits.limits, [{ kind: 'primary', label: '5-hour limit', percent: 25, resets_at: '2027-01-01T00:00:00.000Z' }])
+  assert.deepEqual(received().map((m) => m.method).filter(Boolean), ['quota/status'], 'no new process, no session')
   await H.stop(l.id)
+  // With no session running, the adapter is started just to ask: initialize and quota/status, nothing else.
+  rmSync(logFile, { force: true })
+  assert.equal((await H.limits('codex', 'work')).available, true)
+  assert.deepEqual(received().map((m) => m.method).filter(Boolean), ['initialize', 'quota/status'])
+  // OpenCode reports none: nothing is made up.
+  assert.deepEqual(await H.limits('opencode', 'default'), { plan: null, available: false, limits: { limits: [] } })
 })
 
 test("Codex: a session it can't put in the member's mode doesn't start", async () => {

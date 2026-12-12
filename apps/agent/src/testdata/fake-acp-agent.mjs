@@ -12,6 +12,8 @@ import { createInterface } from 'node:readline'
 // Only `opencode acp` (or the Codex adapter, with no subcommand) is an agent; others (`opencode models`) have nothing to say.
 if (process.argv[2] && process.argv[2] !== 'acp') process.exit(0)
 const codex = !!process.env.INITIAL_AGENT_MODE
+// Codex's adapter answers ACP's quota/status with its ChatGPT plan's windows, with or without a session.
+const quota = basename(process.argv[1]) === 'codex-acp'
 
 const log = (x) => process.env.FAKE_ACP_LOG && appendFileSync(process.env.FAKE_ACP_LOG, `${JSON.stringify(x)}\n`)
 log({ config: process.env.OPENCODE_CONFIG_CONTENT ? JSON.parse(process.env.OPENCODE_CONFIG_CONTENT) : null, ...(codex ? { codexConfig: JSON.parse(process.env.CODEX_CONFIG), initialMode: process.env.INITIAL_AGENT_MODE } : {}) })
@@ -38,8 +40,17 @@ const commands = (sessionId) => setTimeout(() => update(sessionId, { sessionUpda
 ] }), 5)
 
 const handlers = {
-  initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }),
-  'session/new': () => { commands('ses_fake'); return opened('ses_fake') },
+  initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, ...(quota ? { quota: {} } : {}) } }),
+  'quota/status': () => ({ pools: [
+    { poolId: 'codex', state: 'available', meters: [{ meterId: 'primary', usedPercent: 25, window: 'PT5H', resetsAt: '2027-01-01T00:00:00.000Z' }] },
+    { poolId: 'credits', label: 'Credits', state: 'exhausted', meters: [] },
+  ] }),
+  // FAKE_SIGNED_OUT: as Codex's adapter and agy answer when nobody is signed in.
+  'session/new': () => {
+    if (process.env.FAKE_SIGNED_OUT) return { error: { code: -32000, message: 'Authentication required' } }
+    commands('ses_fake')
+    return opened('ses_fake')
+  },
   // Antigravity's answer to a load says nothing of its modes here: DevDash has to set one anyway.
   'session/load': (p) => { commands(p.sessionId); const { sessionId: _, modes: __, ...r } = opened(p.sessionId); return r },
   'session/set_mode': (p) => { modes.currentModeId = p.modeId; return {} },
@@ -53,6 +64,11 @@ const handlers = {
     const text = p.prompt.map((b) => b.text ?? '').join(' ')
     if (text.startsWith('/compact')) {
       update(p.sessionId, { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'completed', messageId: 'msg_c', reason: 'manual' } } })
+      return { stopReason: 'end_turn' }
+    }
+    // Antigravity on a server whose location Google doesn't serve: its whole reply is its error line.
+    if (agy && text === 'hello from afar') {
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'msg_far', content: { type: 'text', text: '\n⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.\n' } })
       return { stopReason: 'end_turn' }
     }
     // Antigravity switching its own mode (as its planner can): the session's mode has to come back.
@@ -103,5 +119,6 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   log({ method: m.method, params: m.params })
   if (m.id === undefined) return // a notification (session/cancel)
   const h = handlers[m.method]
-  send(h ? { id: m.id, result: await h(m.params ?? {}) } : { id: m.id, error: { code: -32601, message: `no ${m.method}` } })
+  const r = h && (await h(m.params ?? {}))
+  send(!h ? { id: m.id, error: { code: -32601, message: `no ${m.method}` } } : r?.error ? { id: m.id, error: r.error } : { id: m.id, result: r })
 }).on('close', () => process.exit(0))

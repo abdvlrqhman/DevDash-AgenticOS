@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
-import { claudeTool, Rpc, todosOf, toolOutput, Transcriber } from './acp.ts'
+import { claudeTool, Rpc, todosOf, toolOutput, Transcriber, written } from './acp.ts'
 
 test("agents' tools show as the Claude Code tools the web and the guest gate know", () => {
   assert.deepEqual(claudeTool({ toolCallId: 'a', name: 'bash', kind: 'execute', rawInput: { command: 'ls -la', description: 'List' } }), { name: 'Bash', input: { command: 'ls -la', description: 'List' } })
@@ -114,6 +114,32 @@ test('a stopped turn reads as stopped, not as an error; a refusal is an error', 
   assert.equal('total_cost_usd' in out[0]!, false) // unknown cost stays unknown
   t.end({ stopReason: 'refusal', durationMs: 5, costUsd: null, fresh: false })
   assert.equal(out[1]!.is_error, true)
+})
+
+test("an answer's written tokens include its reasoning once, whether the agent counts it in its output or apart", () => {
+  // Codex: reasoning is part of its output (total = input + output); OpenCode: apart (total counts it too).
+  assert.equal(written({ totalTokens: 1300, inputTokens: 200, cachedReadTokens: 1000, outputTokens: 100, thoughtTokens: 60 }), 100)
+  assert.equal(written({ totalTokens: 1360, inputTokens: 200, cachedReadTokens: 1000, outputTokens: 100, thoughtTokens: 60 }), 160)
+  assert.equal(written({ inputTokens: 10, outputTokens: 2, thoughtTokens: 3 }), 5, 'no total: added')
+})
+
+test("an agent's error is said in the conversation; a reply that is only its error line is said plainly, and fails the turn", () => {
+  const out: Record<string, unknown>[] = []
+  const t = new Transcriber((m, live) => { if (!live) out.push(m) }, {
+    model: () => null, mcpServers: [], sessionId: 's', explain: (text) => (text.includes('location') ? 'Blocked here, plainly.' : null),
+  })
+  const said = () => out.filter((m) => m.type === 'assistant').map((m) => (m.message as { content: { text?: string }[] }).content[0]!.text)
+  t.end({ stopReason: 'error', durationMs: 5, costUsd: null, error: 'The quota ran out.', fresh: false })
+  assert.deepEqual(said(), ['The quota ran out.'])
+  t.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ FAILED_PRECONDITION: User location is not supported.' } })
+  t.end({ stopReason: 'end_turn', durationMs: 5, costUsd: null, fresh: false })
+  assert.deepEqual(said(), ['The quota ran out.', 'Blocked here, plainly.'])
+  const r = out.at(-1)!
+  assert.deepEqual([r.is_error, r.result], [true, 'Blocked here, plainly.'])
+  // The next turn starts clean.
+  t.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Fine.' } })
+  t.end({ stopReason: 'end_turn', durationMs: 5, costUsd: null, fresh: false })
+  assert.equal(out.at(-1)!.is_error, false)
 })
 
 test('the JSON-RPC connection: requests get their answers, the agent asks and is answered, logs are ignored', async () => {

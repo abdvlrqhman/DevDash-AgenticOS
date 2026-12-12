@@ -387,6 +387,8 @@ test('sumTurns: session total is the last answer’s cumulative cost, with token
     turn({ cost_usd: 0.3, input_tokens: 20, output_tokens: 4, cache_read_tokens: 200, cache_write_tokens: 7 }),
   ])
   assert.deepEqual(total, { cost: 0.3, inputTokens: 30, outputTokens: 6, cacheReadTokens: 300, cacheWriteTokens: 12, turns: 2 })
+  // An agent that reports no cost (Codex): none, not $0.
+  assert.equal(sumTurns([turn({ turn_cost_usd: null, input_tokens: 5 })]).cost, null)
 })
 
 test('sharing with chosen people: only they see it, each watching or also sending; the rest lose it', async () => {

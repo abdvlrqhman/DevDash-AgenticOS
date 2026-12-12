@@ -10,7 +10,7 @@ type Info = {
   hint: string
   /** Profiles: separate sign-ins (Claude logins; OpenCode provider keys) and settings. */
   profiles: boolean
-  /** Claude plan limits (5-hour, weekly) beside a session's own cost. */
+  /** Its plan's limits (5-hour, weekly…) beside a session's own usage, where the agent reports them. */
   planLimits: boolean
   /** Effort (OpenCode: the model's own levels, which it reports), fast mode and Remote Control (Claude Code's own). */
   effort: boolean
@@ -54,7 +54,7 @@ export const HARNESS: Record<Harness, Info> = {
   },
   codex: {
     label: 'Codex', name: 'Codex', hint: "OpenAI's coding agent, on your ChatGPT plan or an API key",
-    profiles: true, planLimits: false, effort: true, fast: false, advisor: false, remote: false,
+    profiles: true, planLimits: true, effort: true, fast: false, advisor: false, remote: false,
     modes: ['bypassPermissions', 'acceptEdits', 'plan', 'default'],
     modelHint: 'A model ID Codex knows, as its /model command lists them.',
     defaultModel: "The model in your Codex settings, or Codex's own pick.",
@@ -63,7 +63,7 @@ export const HARNESS: Record<Harness, Info> = {
   },
   antigravity: {
     label: 'Antigravity', name: 'Antigravity', hint: "Google's coding agent, on your own Google account. Only you can send in its sessions.",
-    profiles: false, planLimits: false, effort: true, fast: false, advisor: false, remote: false,
+    profiles: false, planLimits: true, effort: true, fast: false, advisor: false, remote: false,
     modes: ['bypassPermissions', 'acceptEdits', 'plan', 'default'],
     modelHint: 'A model ID Antigravity offers, like gemini-4-neon.',
     defaultModel: 'The model in your Antigravity settings, or its own pick.',

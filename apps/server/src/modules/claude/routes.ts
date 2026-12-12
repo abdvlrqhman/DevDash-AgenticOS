@@ -153,7 +153,8 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     .get('/commands', query(z.object({ profile: z.string().max(21).default('default'), harness: Harness.default('claude') })), async (c) =>
       c.json(await claude.commands(c.get('user'), c.req.valid('query').profile, c.req.valid('query').harness)))
     .get('/profiles', async (c) => c.json(await claude.profiles(c.get('user'))))
-    .get('/usage/:profile', async (c) => c.json({ usage: await claude.usage(c.get('user'), c.req.param('profile')) }))
+    .get('/usage/:profile', query(z.object({ harness: Harness.default('claude') })), async (c) =>
+      c.json({ usage: await claude.usage(c.get('user'), c.req.param('profile'), c.req.valid('query').harness) }))
     .post('/signin-callback', json(z.object({ url: z.string().min(1).max(4000) })), async (c) => c.json(await claude.finishSignIn(c.get('user'), c.req.valid('json').url)))
     .post('/profiles', json(z.object({ name: z.string().max(21), harness: Harness.default('claude') })), async (c) => {
       await claude.createProfile(c.get('user'), c.req.valid('json').name, c.req.valid('json').harness)

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { autoAllowed, formAnswer, formQuestions, newFromReplay, toPrompt } from './harness.ts'
+import { autoAllowed, formAnswer, formQuestions, newFromReplay, planLimits, toPrompt, windowName } from './harness.ts'
 
 test("a replay adds only the turns DevDash's transcript doesn't have (typed in the agent's own terminal app)", () => {
   const prompt = (t: string) => ({ type: 'user', message: { content: [{ type: 'text', text: t }] } })
@@ -123,4 +123,21 @@ test("a prompt naming a command is kept as one; anything else, or a teammate's, 
   assert.equal(commandText([{ type: 'text', text: '/review' }, { type: 'image' }], cmds), null) // with an image: a message
   assert.deepEqual(notACommand([{ type: 'text', text: '/review' }]), [{ type: 'text', text: 'A teammate wrote:' }, { type: 'text', text: '/review' }])
   assert.deepEqual(notACommand([{ type: 'text', text: 'hi' }]), [{ type: 'text', text: 'hi' }])
+})
+
+test("another agent's quota pools read as Claude's plan limits: a bar per meter, named by its pool and window", () => {
+  assert.deepEqual(['PT5H', 'P7D', 'P1W', 'P30D', 'P1D', 'P1M', 'PT90M', 'soon', null].map(windowName),
+    ['5-hour limit', 'Weekly limit', 'Weekly limit', '30-day limit', 'Daily limit', 'Monthly limit', '90-minute limit', null, null])
+  // Codex's: plan windows, and credits that only have a state (nothing to draw).
+  const codex = planLimits([
+    { poolId: 'codex', state: 'available', meters: [{ meterId: 'primary', usedPercent: 12, window: 'PT5H', resetsAt: '2027-01-03T17:36:36.000Z' }, { meterId: 'secondary', usedPercent: 100, window: 'P7D', status: 'exceeded' }] },
+    { poolId: 'credits', label: 'Credits', state: 'exhausted', meters: [] },
+  ])
+  assert.deepEqual(codex, { plan: null, available: true, limits: { limits: [
+    { kind: 'primary', label: '5-hour limit', percent: 12, resets_at: '2027-01-03T17:36:36.000Z' },
+    { kind: 'secondary', label: 'Weekly limit', percent: 100, resets_at: null, severity: 'critical' },
+  ] } })
+  // A meter without a percentage isn't drawn as an empty bar; no pools, no limits.
+  assert.deepEqual(planLimits([{ poolId: 'p', label: 'Gemini Models', meters: [{ meterId: 'a', window: 'PT5H' }, { meterId: 'b', usedPercent: 0.6, label: 'Odd one' }] }]).limits.limits.map((l) => l.label), ['Gemini Models, Odd one'])
+  assert.equal(planLimits([]).available, false)
 })

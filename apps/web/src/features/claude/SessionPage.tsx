@@ -39,7 +39,7 @@ import { useArchiveSession } from './ArchiveSession'
 import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
 import { PlanUsage } from './Usage'
-import { agentName, HARNESS, harnessOf } from './harness'
+import { agentName, HARNESS, harnessOf, type Harness } from './harness'
 import { servicesQuery, stateOf } from '../services/data'
 import { tailnetStatusQuery } from '../network/NetworkPage'
 import { buildTranscript, lastTurnSpoken, mergePage, mergeRaw, sessionFacts, touchedFiles, type Raw } from './transcript'
@@ -383,8 +383,8 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
       {isOwner && <TailnetDialog open={tailnet} onOpenChange={setTailnet} s={s} onUpdate={(v) => update.mutateAsync(v)} />}
       {isOwner && <ShareDialog open={share} onOpenChange={setShare} s={s} me={me.id} people={info.data!.people} writers={info.data!.writers} onSaved={() => void info.refetch()} />}
       {isOwner && (
-        <ResponsiveDialog open={usage} onOpenChange={setUsage} title="Usage" description={HARNESS[harnessOf(s)].planLimits ? "This session's own cost and tokens, and your Claude plan's limits (the same as /usage in Claude Code)." : "This session's own cost and tokens, as its model provider prices them."}>
-          <PlanUsage profile={s.profile} sessionId={s.id} className="pb-2 text-sm" limits={HARNESS[harnessOf(s)].planLimits} />
+        <ResponsiveDialog open={usage} onOpenChange={setUsage} title="Usage" description={USAGE_NOTE[harnessOf(s)]}>
+          <PlanUsage profile={s.profile} harness={harnessOf(s)} sessionId={s.id} className="pb-2 text-sm" />
         </ResponsiveDialog>
       )}
     </div>
@@ -493,7 +493,7 @@ function SessionAside({ s, blocks, isOwner }: { s: Session; blocks: ReturnType<t
       {isOwner && (
         <section className="flex flex-col gap-2">
           <h2 className="font-medium">Usage</h2>
-          <PlanUsage profile={s.profile} sessionId={s.id} limits={HARNESS[harnessOf(s)].planLimits} />
+          <PlanUsage profile={s.profile} harness={harnessOf(s)} sessionId={s.id} />
         </section>
       )}
       <section className="flex flex-col gap-2">
@@ -649,6 +649,14 @@ function SwitchRow({ label, hint, checked, onChange }: { label: string; hint: st
       <Switch checked={checked} onCheckedChange={onChange} className="mt-0.5" />
     </label>
   )
+}
+
+/** What the Usage dialog shows for each agent: only what the agent itself reports. */
+const USAGE_NOTE: Record<Harness, string> = {
+  claude: "This session's own cost and tokens, and your Claude plan's limits (the same as /usage in Claude Code).",
+  opencode: "This session's own cost and tokens, as OpenCode prices them for its model provider.",
+  codex: "This session's own tokens, and your ChatGPT plan's limits, as Codex reports them. Codex reports no cost.",
+  antigravity: "This session's own tokens where Antigravity reports them, and your Google plan's limits (the same as agy usage). Antigravity reports no cost.",
 }
 
 function SessionMenu({ s, isOwner, canSend, access, onUpdate, onShare, onRename, onUsage, onTailnet }: {

@@ -3,13 +3,16 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { api, unwrap } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
+import { HARNESS, type Harness } from './harness'
 
-type Limit = { kind: string; percent: number | null; severity?: string; resets_at: string | null; is_active?: boolean; scope?: { model?: { display_name?: string | null } | null } | null }
+/** `label`: another agent's own name for it (its pool and window). */
+type Limit = { kind: string; label?: string; percent: number | null; severity?: string; resets_at: string | null; is_active?: boolean; scope?: { model?: { display_name?: string | null } | null } | null }
 type Window = { utilization: number | null; resets_at: string | null } | null
 
-export const usageQuery = (profile: string) => ({
-  queryKey: ['claude', 'usage', profile],
-  queryFn: () => unwrap(api.api.claude.usage[':profile'].$get({ param: { profile } })),
+// Per agent too: every agent has a "default" profile, and each its own plan.
+export const usageQuery = (profile: string, harness: Harness = 'claude') => ({
+  queryKey: ['claude', 'usage', profile, harness],
+  queryFn: () => unwrap(api.api.claude.usage[':profile'].$get({ param: { profile }, query: { harness } })),
   staleTime: 60_000,
   refetchInterval: 120_000,
 })
@@ -33,16 +36,17 @@ function SessionUsage({ id }: { id: string }) {
   const u = q.data.usage
   // "in" is everything read, like the per-answer line: new tokens plus the cache it reads and writes.
   const read = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
+  // Cost and tokens only as its agent reported them: none is shown as none, not as 0.
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-baseline justify-between gap-2">
         <span className="font-medium">This session</span>
-        {u.turns > 0 && <span className="tabular-nums">{money(u.cost)}</span>}
+        {u.turns > 0 && u.cost !== null && <span className="tabular-nums">{money(u.cost)}</span>}
       </div>
       {u.turns > 0 ? (
         <p className="flex flex-wrap items-center gap-x-1.5 text-xs tabular-nums text-muted-foreground">
-          <span>{kTokens(read)} in</span><span aria-hidden>·</span><span>{kTokens(u.outputTokens)} out</span>
-          <span aria-hidden>·</span><span>{u.turns} turn{u.turns === 1 ? '' : 's'}</span>
+          {read + u.outputTokens > 0 && <><span>{kTokens(read)} in</span><span aria-hidden>·</span><span>{kTokens(u.outputTokens)} out</span><span aria-hidden>·</span></>}
+          <span>{u.turns} turn{u.turns === 1 ? '' : 's'}</span>
         </p>
       ) : <p className="text-xs text-muted-foreground">No answers yet.</p>}
     </div>
@@ -50,6 +54,7 @@ function SessionUsage({ id }: { id: string }) {
 }
 
 function label(l: Limit) {
+  if (l.label) return l.label
   if (l.kind === 'session') return '5-hour limit'
   if (l.kind === 'weekly_all') return 'Weekly, all models'
   if (l.kind === 'weekly_scoped') return `Weekly, ${l.scope?.model?.display_name ?? 'one model'}`
@@ -67,25 +72,25 @@ function resets(iso: string | null) {
 }
 
 /**
- * This session's own usage (when a session is in view) above the Claude plan limits behind its profile — the
- * limits being the same as /usage in Claude Code. Used on the session page; the session block is only shown
- * where there is a session to show it for.
+ * This session's own usage (when a session is in view) above the plan limits behind its profile — for Claude the
+ * same as /usage in Claude Code, for another agent what it reports of its plan. Used on the session page; the session
+ * block is only shown where there is a session to show it for.
  */
-export function PlanUsage({ profile, sessionId, className, limits = true }: { profile: string; sessionId?: string; className?: string; limits?: boolean }) {
+export function PlanUsage({ profile, harness = 'claude', sessionId, className }: { profile: string; harness?: Harness; sessionId?: string; className?: string }) {
   return (
     <div className={cn('flex flex-col gap-4', className)}>
       {sessionId && <SessionUsage id={sessionId} />}
-      {/* Plan limits are a Claude plan's; other agents bill by their providers. */}
-      {limits && <div className="flex flex-col gap-3">
+      {/* Only where the agent reports its plan's limits (OpenCode doesn't: each provider bills its own way). */}
+      {HARNESS[harness].planLimits && <div className="flex flex-col gap-3">
         {sessionId && <h3 className="text-xs font-medium text-muted-foreground">Plan limits</h3>}
-        <PlanLimits profile={profile} />
+        <PlanLimits profile={profile} harness={harness} />
       </div>}
     </div>
   )
 }
 
-function PlanLimits({ profile }: { profile: string }) {
-  const q = useQuery(usageQuery(profile))
+function PlanLimits({ profile, harness }: { profile: string; harness: Harness }) {
+  const q = useQuery(usageQuery(profile, harness))
   if (q.isPending) return <div className="flex flex-col gap-3">{[0, 1].map((i) => <Skeleton key={i} className="h-9" />)}</div>
   if (q.error) return <ErrorAlert error={q.error} />
   const u = q.data.usage
@@ -119,6 +124,7 @@ function PlanLimits({ profile }: { profile: string }) {
         )
       })}
       {u.plan && <p className="text-xs text-muted-foreground">Claude {u.plan.charAt(0).toUpperCase() + u.plan.slice(1)} plan, {profile === 'default' ? 'default profile' : `profile ${profile}`}. Shared by everything that uses this Claude account.</p>}
+      {harness !== 'claude' && <p className="text-xs text-muted-foreground">As {HARNESS[harness].label} reports them. Shared by everything that uses this account.</p>}
     </div>
   )
 }

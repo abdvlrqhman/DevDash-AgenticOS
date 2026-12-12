@@ -61,6 +61,23 @@ type Agent = {
   modeFor: (permissionMode: string) => string
   /** Its commands before a session reports its own. */
   commands: Command[]
+  /**
+   * Its plan limits as ACP quota pools: 'acp', asked over ACP's quota/status (Codex); a function, read its own way
+   * (Antigravity's `agy usage`). None: it reports none (OpenCode: each provider bills its own way).
+   */
+  limits?: 'acp' | ((profile: string) => Promise<Pool[]>)
+  /**
+   * A failure the member can act on, said plainly (else null): from an error it answered with, or (`reply`) a reply
+   * that is only its own error line.
+   */
+  explain?: (text: string, reply?: boolean) => string | null
+  /** Something about this server that stops its sessions, for Agent setup (Antigravity: Google blocks the location). */
+  blocked?: () => { country: string | null; at: string } | null
+}
+/** ACP's quota pools (unstable quota/status), as agents report them: every value optional, none made up. */
+type Pool = {
+  poolId: string; label?: string | null; state?: string | null
+  meters: { meterId: string; label?: string | null; usedPercent?: number | null; window?: string | null; resetsAt?: string | null; status?: string | null }[]
 }
 type Command = { name: string; description: string; argumentHint?: string }
 type SessionOptions = Parameters<typeof opencode.config>[0] & { cwd?: string }
@@ -77,7 +94,7 @@ export const AGENTS: Record<string, Agent> = {
     name: 'Codex', bin: codex.CODEX_BIN, installed: codex.installed, version: codex.version,
     profileNames: codex.profileNames, createProfile: codex.createProfile, profileEnv: codex.profileEnv, providers: codex.providers,
     sessionEnv: ({ rulesFile, mcp, permissionMode, cwd }) => ({ CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
-    strictMode: true, asksBeyondMode: true, oneOffs: false,
+    strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp',
     acpArgs: codex.acpArgs, cliArgs: codex.cliArgs, loginArgs: codex.loginArgs, signIns: codex.SIGN_INS, modeFor: codex.modeFor, commands: codex.COMMANDS,
   },
   // No CLI mode: its terminal app takes neither DevDash's rules and tools nor a mode that asks (`--mode default` isn't one).
@@ -85,6 +102,7 @@ export const AGENTS: Record<string, Agent> = {
     name: 'Antigravity', bin: antigravity.AGY_BIN, installed: antigravity.installed, version: antigravity.version,
     profileNames: antigravity.profileNames, createProfile: antigravity.createProfile, profileEnv: antigravity.profileEnv,
     providers: antigravity.providers, sessionEnv: () => ({}), sessionParams: antigravity.sessionParams, strictMode: true, oneOffs: false,
+    limits: antigravity.limits, explain: antigravity.explain, blocked: antigravity.blocked,
     acpArgs: antigravity.acpArgs, loginArgs: antigravity.loginArgs, signIns: antigravity.SIGN_INS, modeFor: antigravity.modeFor, commands: antigravity.COMMANDS,
   },
 }
@@ -120,6 +138,8 @@ type Chat = {
   always: Set<string>
   /** The effort levels last reported for its model, to report only changes. */
   effortsSent?: string
+  /** It answers ACP's quota/status (its initialize said so). */
+  quota: boolean
   childTranscriber: (sessionId: string, parent?: string) => Transcriber
   done: Promise<void>
 }
@@ -276,7 +296,11 @@ async function startChat(l: Launch): Promise<Chat> {
   child.stderr!.on('data', (d: Buffer) => console.error(`[${l.id.slice(0, 8)}] ${d.toString().trimEnd().slice(0, 2000)}`))
   let c: Chat | undefined
   const rpc = new Rpc(child, {
-    notify: (method, params) => { if (c && method === 'session/update') update(c, params) },
+    notify: (method, params) => {
+      if (c && method === 'session/update') update(c, params)
+      // Its plan limits changed (Codex: after each model call): the next look at Usage needs no process of its own.
+      if (method === 'quota/status_update' && Array.isArray(params.pools)) limitsCache.set(`${l.harness}:${l.profile}`, { at: Date.now(), pools: params.pools as Pool[] })
+    },
     request: async (method, params) => {
       if (!c) throw new Error('not ready')
       if (method === 'session/request_permission') return permission(c, params)
@@ -288,10 +312,10 @@ async function startChat(l: Launch): Promise<Chat> {
   const failed = (err: Error) => {
     child.kill()
     teardownTailnet(l.id)
-    throw new Error(`${agent.name} didn't start: ${err.message}`)
+    throw new Error(`${agent.name} didn't start: ${withSignIn(err.message)}`)
   }
   const init = await Promise.race([
-    rpc.request<{ agentCapabilities?: { loadSession?: boolean } }>('initialize', {
+    rpc.request<{ agentCapabilities?: { loadSession?: boolean; quota?: object } }>('initialize', {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
       clientInfo: { name: 'DevDash', version: '1' },
@@ -306,11 +330,12 @@ async function startChat(l: Launch): Promise<Chat> {
     if (!live && msg.type !== 'result') keep(l.id, [msg])
     c.lastActive = Date.now()
     emit({ ev: 'claude.msg', id: l.id, msg })
-  }, { model: () => c?.model ?? null, mcpServers: Object.keys(mcp), sessionId, ...(parent ? { parent } : {}) })
+  }, { model: () => c?.model ?? null, mcpServers: Object.keys(mcp), sessionId, explain: (text) => agent.explain?.(text, true) ?? null, ...(parent ? { parent } : {}) })
   c = {
     launch: { ...l, started: true }, agent, child, rpc, sessionId: l.nativeId ?? '', t: t(l.nativeId ?? ''), children: new Map(),
     status: 'idle', pending: new Map(), guest: null, lastActive: Date.now(), queue: [], turn: false, lastTaken: 0,
     cost: null, model: l.model ?? null, config: [], fresh: !l.started, mcpNames: Object.keys(mcp), modes: null, replay: null, stopping: false, always: loadAlways(l.id), commands: agent.commands,
+    quota: !!init.agentCapabilities?.quota,
     childTranscriber: t, done: exited.then(() => {}),
   }
   const chat = c
@@ -408,11 +433,25 @@ function keepMode(c: Chat) {
     void stopChat(c)
   })
 }
-/** The models a session of an agent without a model list reported, for its profile's model picker. */
-const reported = new Map<string, NonNullable<Config['options']>>()
+/**
+ * The models a session of an agent without a model list reported, for its profile's model picker. Kept in the member's
+ * home, so the picker has them before the agent's first session after a restart too.
+ */
+const modelsFile = () => join(homedir(), '.local', 'share', 'devdash', 'agent-models.json')
+let reportedModels: Map<string, NonNullable<Config['options']>> | null = null
+function reported() {
+  if (!reportedModels) {
+    try { reportedModels = new Map(Object.entries(JSON.parse(readFileSync(modelsFile(), 'utf8')) as Record<string, NonNullable<Config['options']>>)) } catch { reportedModels = new Map() }
+  }
+  return reportedModels
+}
 function remember(c: Chat) {
   const models = option(c, 'model')?.options
-  if (!c.agent.models && models?.length) reported.set(`${c.launch.harness}:${c.launch.profile}`, models)
+  const key = `${c.launch.harness}:${c.launch.profile}`
+  if (c.agent.models || !models?.length || JSON.stringify(reported().get(key)) === JSON.stringify(models)) return
+  reported().set(key, models)
+  mkdirSync(join(homedir(), '.local', 'share', 'devdash'), { recursive: true, mode: 0o700 })
+  writeFileSync(modelsFile(), JSON.stringify(Object.fromEntries(reported())), { mode: 0o600 })
 }
 async function setConfig(c: Chat, configId: string, value: string) {
   const r = await c.rpc.request<{ configOptions?: Config[] }>('session/set_config_option', { sessionId: c.sessionId, configId, value })
@@ -631,8 +670,7 @@ async function runTurns(c: Chat) {
       } catch (err) {
         if (c.stopping) return void c.t.end({ stopReason: 'cancelled', durationMs: Date.now() - started, costUsd: c.cost, fresh: c.fresh })
         const msg = (err as Error).message
-        const auth = /auth/i.test(msg) ? ` Connect the model's provider on the Agent setup page.` : ''
-        c.t.end({ stopReason: 'error', durationMs: Date.now() - started, costUsd: c.cost, error: `${msg}${auth}`.slice(0, 500), fresh: c.fresh })
+        c.t.end({ stopReason: 'error', durationMs: Date.now() - started, costUsd: c.cost, error: c.agent.explain?.(msg) ?? withSignIn(msg).slice(0, 500), fresh: c.fresh })
       }
       c.children.clear()
     }
@@ -642,6 +680,9 @@ async function runTurns(c: Chat) {
     endGuest(c)
   }
 }
+
+/** Signed out (Codex and Antigravity fail at the start, OpenCode in a turn): where the member fixes it. */
+const withSignIn = (msg: string) => (/auth/i.test(msg) ? `${msg.replace(/\.?\s*$/, '.')} Sign in, or connect the model's provider, on the Agent setup page.` : msg)
 
 /** A teammate's turn is over once nothing is queued, waiting or running, and well after the last message was taken. */
 function endGuest(c: Chat) {
@@ -850,7 +891,7 @@ export async function commandsAndModels(harness: string, profile: string) {
   }
   // An agent without a model list: the ones its last session offered (none before its first), as it named them.
   const models = modelCache.get(key)?.models ?? [{ value: '', displayName: 'Default', description: `${agent.name}'s own default` },
-    ...(reported.get(key) ?? []).map((o) => ({ value: o.value, displayName: o.name ?? o.value, group: (o.name ?? o.value).split(/[\s-]/)[0], ...(o.description ? { description: o.description } : {}) }))]
+    ...(reported().get(key) ?? []).map((o) => ({ value: o.value, displayName: o.name ?? o.value, group: (o.name ?? o.value).split(/[\s-]/)[0], ...(o.description ? { description: o.description } : {}) }))]
   return { commands: commandCache.get(key) ?? agent.commands, models }
 }
 
@@ -868,8 +909,62 @@ export async function agents() {
   return Promise.all(Object.entries(AGENTS).map(async ([harness, a]) => {
     if (!a.installed()) return { harness, installed: false, version: null, profiles: [] }
     const profiles = await Promise.all(a.profileNames().map(async (name) => ({ name, providers: await providersOf(harness, a, name) })))
-    return { harness, installed: true, version: await a.version(), profiles, providers: profiles.find((p) => p.name === 'default')?.providers ?? [] }
+    return { harness, installed: true, version: await a.version(), profiles, providers: profiles.find((p) => p.name === 'default')?.providers ?? [], blocked: a.blocked?.() ?? null }
   }))
+}
+
+/** "PT5H" → "5-hour limit", "P7D" → "Weekly limit": an ISO 8601 window as Claude's limits are named. Pure, tested. */
+export function windowName(w: string | null | undefined): string | null {
+  const m = /^P(?:T(\d+)([HM])|(\d+)([DWM]))$/.exec(w ?? '')
+  if (!m) return null
+  const n = Number(m[1] ?? m[3])
+  const unit = { H: 'hour', M: m[1] ? 'minute' : 'month', D: 'day', W: 'week' }[(m[2] ?? m[4])!]!
+  if ((unit === 'day' && n === 7) || (unit === 'week' && n === 1)) return 'Weekly limit'
+  if (n === 1 && (unit === 'day' || unit === 'month')) return unit === 'day' ? 'Daily limit' : 'Monthly limit'
+  return `${n}-${unit} limit`
+}
+/**
+ * Quota pools as the plan limits the web shows for Claude (its /usage shape): one bar per meter that says how much is
+ * used, named by its pool and window. A pool that only has a state (Codex's credits) has nothing to draw. Pure, tested.
+ */
+export function planLimits(pools: Pool[]) {
+  const limits = pools.flatMap((p) => p.meters.filter((m) => typeof m.usedPercent === 'number').map((m) => ({
+    kind: m.meterId,
+    label: [p.label, windowName(m.window) ?? m.label ?? 'Limit'].filter(Boolean).join(', '),
+    percent: m.usedPercent!, resets_at: m.resetsAt ?? null,
+    ...(m.status === 'exceeded' ? { severity: 'critical' } : m.status === 'warning' ? { severity: 'warning' } : {}),
+  })))
+  return { plan: null, available: limits.length > 0, limits: { limits } }
+}
+const limitsCache = new Map<string, { at: number; pools: Pool[] }>()
+/** A profile's plan limits, as its agent reports them (none from an agent that reports none). Cached for 5 minutes. */
+export async function limits(harness: string, profile: string) {
+  if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
+  const agent = agentOf(harness)
+  const key = `${harness}:${profile}`
+  const hit = limitsCache.get(key)
+  // Long enough: its windows are hours and weeks, and a running Codex session pushes changes (quota/status_update).
+  if (hit && Date.now() - hit.at < 5 * 60_000) return planLimits(hit.pools)
+  const pools = agent.limits === 'acp' ? await quotaStatus(harness, agent, profile) : agent.limits ? await agent.limits(profile) : []
+  limitsCache.set(key, { at: Date.now(), pools })
+  return planLimits(pools)
+}
+/** ACP's quota/status: asked of a running session of the profile, or of the agent started for it alone (no session, no prompt). */
+async function quotaStatus(harness: string, agent: Agent, profile: string): Promise<Pool[]> {
+  const running = [...chats.values()].find((c) => c.launch.harness === harness && c.launch.profile === profile && c.quota)
+  if (running) return (await running.rpc.request<{ pools?: Pool[] }>('quota/status', {})).pools ?? []
+  const child = spawn(agent.bin, agent.acpArgs, { cwd: homedir(), env: { ...process.env, ...agent.profileEnv(profile) }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const timer = setTimeout(() => child.kill(), 40_000) // the Rpc rejects once it's gone
+  const rpc = new Rpc(child, { notify: () => {}, request: async (method) => { throw notFound(method) } })
+  try {
+    const init = await rpc.request<{ agentCapabilities?: { quota?: object } }>('initialize', { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } })
+    if (!init.agentCapabilities?.quota) return []
+    return (await rpc.request<{ pools?: Pool[] }>('quota/status', {})).pools ?? []
+  } finally {
+    clearTimeout(timer)
+    child.stdin?.end()
+    setTimeout(() => child.kill(), 5000).unref()
+  }
 }
 
 /**
