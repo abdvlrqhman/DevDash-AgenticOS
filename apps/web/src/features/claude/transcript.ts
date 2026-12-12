@@ -47,6 +47,8 @@ export type Block =
     }
   | { kind: 'note'; key: string; text: string }
   | { kind: 'event'; key: string; text: string; ok: boolean; tone?: EventTone; detail?: string; images?: string[] }
+  /** A task this session handed to another agent (Delegations.tsx), where it happened in the conversation. */
+  | { kind: 'delegation'; key: string; id: number }
 
 /** Text of a tool result or message: text parts, plus names for what isn't text (images, files, loaded tools). */
 export function toText(c: unknown): string {
@@ -94,6 +96,9 @@ function injected(r: Raw, text: string, key: string, images: string[] = []): Blo
   const skill = /^Base directory for this skill:\s*(\S+)/.exec(text.trim())
   if (skill) return ev('skill', `Using the ${skill[1]!.replace(/\/+$/, '').split('/').pop()} skill`)
   if (text.trim() === RESUMED) return ev('system', 'Picked up again after a server restart', '')
+  // DevDash's word on a task this session delegated: its report, a decline, or a start that failed (delegation/service.ts).
+  const delegated = /^\(DevDash\) ((?:Delegated task|.+ declined handing|".+" couldn't start)[^\n]*)/.exec(text.trim())
+  if (delegated) return ev('peer', firstLine(delegated[1]!), text, !/stopped with an error|couldn't start/.test(delegated[1]!))
   if (o?.kind === 'peer') return ev('peer', `Message from ${o.name || o.from || 'another session'}`, o.body ?? text)
   if (o?.kind === 'channel') return ev('peer', `Message via ${o.server ?? 'a channel'}`)
   if (o?.kind === 'task-notification') return ev(o.subkind === 'scheduled-trigger' ? 'schedule' : 'task', o.subkind === 'scheduled-trigger' ? 'A scheduled run started' : firstLine(text) || 'Background task update')
@@ -193,6 +198,23 @@ export function buildTranscript(raws: Raw[]): Block[] {
     if (r.type === 'system' && r.subtype === 'compact_boundary') top.push({ kind: 'note', key, text: 'Conversation compacted to free up context' })
   })
   return top
+}
+
+/**
+ * Delegation cards in the conversation, each where it happened: before the first message or answer that came after it
+ * (so one made mid-turn sits at the end of that turn), or at the end. Pure.
+ */
+export function placeDelegations(blocks: Block[], delegations: { id: number; createdAt: number }[]): Block[] {
+  if (!delegations.length) return blocks
+  const left = [...delegations].sort((a, b) => a.createdAt - b.createdAt)
+  const card = (d: { id: number }): Block => ({ kind: 'delegation', key: `delegation-${d.id}`, id: d.id })
+  const out: Block[] = []
+  for (const b of blocks) {
+    const at = b.kind === 'user' || b.kind === 'result' ? b.at : undefined
+    while (at !== undefined && left.length && left[0]!.createdAt * 1000 < at) out.push(card(left.shift()!))
+    out.push(b)
+  }
+  return [...out, ...left.map(card)]
 }
 
 /** Server-run tool results (web search and the like) as text: titles and links where there are some. */

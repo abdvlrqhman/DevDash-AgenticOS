@@ -70,14 +70,43 @@ so check the terms yourself. DevDash's permission gate is also only verified wit
 Hamasa, autopilot, DevDash's own small jobs and CLI mode don't use it. Each member has one Antigravity sign-in (no extra
 profiles), and its tokens stay in their own account.
 
+Each member can lift that for their own sessions: *Let teammates and automations use my Antigravity sessions*, under
+Antigravity on *Agent setup*, off by default. On, teammates can be let in to send, Hamasa can start, follow and reply
+in them, autopilot tends them by your rules, team roles can run on it, delegations to it follow your own ask setting
+and DevDash's small jobs can use it (CLI mode stays off: it has none). The page says the risk next to the switch:
+Google's terms forbid sharing one person's plan across several people, so letting teammates send in your sessions may
+risk your Antigravity access.
+
 Codex is gated by its own approval modes rather than by a prompt for every step: it asks before every edit and before a
 command leaves its sandbox (Accept edits approves the edits, Bypass asks nothing), and in Plan DevDash refuses whatever
 would change something, which ends that turn. A repository's own `.codex/` settings and rules don't apply in these
 sessions; your `~/.codex` ones do. Because its gate doesn't see every step, teammates watch Codex sessions but only the
-owner and people with full access send, and team roles, Hamasa and autopilot run on Claude Code or OpenCode. Codex's
+owner and people with full access send, and team roles, Hamasa and autopilot run on Claude Code or OpenCode, unless the
+member turns on *Let teammates and automations use my Codex sessions* (off by default, as for Antigravity above; its
+approval prompts haven't been verified with every automation yet, and a teammate's turn isn't asked step by step). Codex's
 Linux sandbox needs unprivileged user namespaces, which Ubuntu 24.04 restricts by default: there every command fails
 inside the sandbox and runs only once you approve it outside (in Plan, not at all), until an admin sets up its
 [sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites).
+
+### Delegation
+
+Any of your sessions can hand a task to another of your agents: Claude Code asks Codex for a review, Codex gives UI work
+to Claude Code. It's off until you turn it on under *Delegation* on *Agent setup*, which offers it once at least two of
+your agents are ready (installed and signed in; Claude Code counts), since delegating needs another agent. The agent calls DevDash's `delegate_task` tool (all four have it, with `agents_available`,
+`delegation_read`, `delegation_message` and `delegation_stop`); DevDash starts a child session of yours in the same
+folder or a fresh worktree, and when the child's turn ends it posts the child's final reply into the parent's queue as a
+quoted report. A turn you type in the child yourself doesn't wake the parent: its reply goes along with the parent's
+next report, or its agent reads it; a failed or stopped turn reports either way. Each delegation shows as a card in the parent's conversation, with its live status and cost, and opens
+the child beside it, where you read it live and type to it; the child links back to its parent. You can also hand a task
+over yourself: type `@codex review the last commit` (or `@claude`, `@opencode`, `@antigravity`) in a message box.
+
+The rules are enforced on the server. Only your own sessions delegate, in your own turns (never a teammate's request,
+never Hamasa or a team role). A child never runs with more permissions than its parent (plan < default < accept edits <
+auto < bypass). By default DevDash asks you to Allow or Deny each delegation in the parent's page (autopilot never
+answers it); Codex and Antigravity always ask unless you let automations use them (Google's terms allow calling
+Antigravity as a subagent from another harness; sharing your plan with other people they don't). Stopping or archiving a parent stops its running children. Limits: two levels deep,
+three delegated sessions running at once and five per session by default. All of it, plus routing hints that every session
+gets with its rules ("Reviews go to Codex; UI work to Claude Code"), is under *Delegation* on *Agent setup*.
 
 More agents that speak ACP (Gemini CLI, Goose and others) can follow: each one is an entry in
 [`apps/agent/src/harness.ts`](apps/agent/src/harness.ts).
@@ -105,7 +134,8 @@ Every member has their own agent, one shortcut away (⌘I or Ctrl+I) or a tap on
   hands it to your chat: Hamasa writes to you there and you get one notification.
 - **Your agent, your access.** It runs as your own Linux user, with a chat on Claude Code and one on OpenCode, each
   with its own conversation, account, model, effort and permission level (switch in its settings or its … menu). It
-  doesn't run on Antigravity, start Antigravity sessions or send in them: those run only by your hand. Reading is free; anything that changes things asks first unless you choose otherwise. It
+  doesn't run on Codex or Antigravity, and starts and sends in sessions on them only if you let automations use them
+  (on *Agent setup*); otherwise those run only by your hand. Reading is free; anything that changes things asks first unless you choose otherwise. It
   can reach your tailnet and your Google Drive when you switch them on. It can't answer another session's questions
   for you: it tells you which one is waiting and links it.
 - **A real session underneath.** Questions, permissions, history and notifications work as in any
@@ -130,7 +160,7 @@ away. It's per member and off until you turn it on at `/autopilot`.
 | **Red** | Never decided, always waits for you | Publishing outside an agreed plan; sending to people; anything paid; deleting what isn't scratch work; accounts, credentials, sharing or security; starting a new project; changing the rules |
 
 **In your sessions.** While autopilot is on, DevDash adds your rules to the messages you send in your own sessions, Claude
-Code, OpenCode and Codex alike (not Antigravity's, which autopilot leaves alone): in full the first time, then as a one-line reminder. A teammate's message in your session never
+Code and OpenCode alike (not Codex's or Antigravity's, which autopilot leaves alone unless you let automations use them): in full the first time, then as a one-line reminder. A teammate's message in your session never
 carries them. Each decision is logged with the `autopilot_log` tool, which refuses red decisions, a teammate's turn and
 autopilot being off. Turning autopilot off reaches running sessions with your next message.
 

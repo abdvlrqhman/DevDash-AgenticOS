@@ -196,8 +196,9 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   useEffect(() => { if (open) { setPrompt(initialPrompt); setCwd(initialCwd ?? sessionFolder()); setProject(initialProject ?? ''); setSharing(null) } }, [open, initialPrompt, initialCwd, initialProject])
 
   const agent = HARNESS[harness]
-  // Only its owner sends in a solo agent's session (Antigravity): shared, it's to watch.
-  const sharing = agent.solo && picked === 'shared_can_send' ? 'shared' : picked
+  // Only its owner sends in a solo agent's session (Antigravity), unless they opened it to teammates: shared, it's to watch.
+  const solo = !!agent.solo && !(setup.data?.opened as string[] | undefined)?.includes(harness)
+  const sharing = solo && picked === 'shared_can_send' ? 'shared' : picked
   const other = (setup.data?.agents as { harness: string; installed: boolean; profiles: { name: string; providers: string[] }[] }[] | undefined)?.find((a) => a.harness === harness)
   // Claude, Codex and Antigravity profiles say whether they're signed in; OpenCode's always work (its free models need no
   // sign-in).
@@ -294,8 +295,8 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
             options={modes.map((p) => ({ value: p.value, label: p.label }))}
             description={PERMISSION_MODES.find((p) => p.value === perm)?.hint} />
           <Choice id="ns-sharing" label="Sharing" value={sharing} onChange={(v) => setSharing(v as SessionSharing)}
-            options={[{ value: 'private', label: 'Private' }, { value: 'shared', label: 'Shared' }, ...(agent.solo ? [] : [{ value: 'shared_can_send', label: 'Anyone can send' }])]}
-            description={`${sharing === 'private' ? 'Only you see it.' : agent.solo ? 'Everyone can watch; only you send: it runs on your own account.' : sharing === 'shared' ? 'Everyone can watch; you choose who else can send.' : 'Everyone can watch and send messages.'}${project && !sharingPick ? ' The project\'s default.' : ''} Change it any time in the session.`} />
+            options={[{ value: 'private', label: 'Private' }, { value: 'shared', label: 'Shared' }, ...(solo ? [] : [{ value: 'shared_can_send', label: 'Anyone can send' }])]}
+            description={`${sharing === 'private' ? 'Only you see it.' : solo ? 'Everyone can watch; only you send: it runs on your own account.' : sharing === 'shared' ? 'Everyone can watch; you choose who else can send.' : 'Everyone can watch and send messages.'}${project && !sharingPick ? ' The project\'s default.' : ''} Change it any time in the session.`} />
           {agent.cli && (
             <Choice id="ns-open" label="Open in" value={openIn} onChange={(v) => setOpenIn(v as 'chat' | 'cli')}
               options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]}

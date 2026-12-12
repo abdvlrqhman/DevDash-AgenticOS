@@ -107,8 +107,9 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
     save.mutate()
   }
   const emptyPick = audience === 'people' && picked.size === 0
-  // An agent only its owner sends to (Antigravity, on their own account): teammates can watch, nothing more.
-  const solo = !!HARNESS[harnessOf(s)].solo
+  // An agent only its owner sends to (Antigravity, on their own account): teammates can watch, nothing more. Unless the
+  // owner opened it to teammates (Agent setup), as Codex then (the server's ownerOnly).
+  const solo = !!HARNESS[harnessOf(s)].solo && !s.openToOthers
 
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title="Share session" description={s.title}>
@@ -120,7 +121,8 @@ export function ShareDialog({ open, onOpenChange, s, me, people, writers, onSave
               {AUDIENCE.map((a) => <ToggleGroupItem key={a.value} value={a.value} className="flex-1">{a.label}</ToggleGroupItem>)}
             </ToggleGroup>
             {HARNESS[harnessOf(s)].ownerOnly && !solo && audience !== 'private' && (
-              <FieldDescription>In a {agentName(s.harness)} session teammates watch: only you, and people you give full access, can send.</FieldDescription>
+              <FieldDescription>{s.openToOthers ? `You let teammates use your ${agentName(s.harness)} sessions. ${HARNESS[harnessOf(s)].openCaution}`
+                : `In a ${agentName(s.harness)} session teammates watch: only you, and people you give full access, can send.`}</FieldDescription>
             )}
           </Field>
 

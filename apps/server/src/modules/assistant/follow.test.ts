@@ -144,6 +144,10 @@ test('Hamasa never replies into a Codex or Antigravity session it follows: it re
     await assert.rejects(t.rpc('follow_reply', t.chat, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' }), /only its owner drives it/)
   }
   assert.equal(t.sends().filter((x) => x.to === 'work').length, 0)
+  // Ann let teammates and automations use her Antigravity sessions: Hamasa replies there like anywhere.
+  t.claude.setOpen(t.ann, 'antigravity', true)
+  await t.rpc('follow_reply', t.chat, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' })
+  assert.equal(t.sends().filter((x) => x.to === 'work').length, 1)
 })
 
 test('off by default, and only an admin turns it on for themself', async () => {

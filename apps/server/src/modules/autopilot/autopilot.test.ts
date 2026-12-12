@@ -207,6 +207,24 @@ for (const harness of ['antigravity', 'codex']) test(`a ${harness} session is le
   assert.equal(t.sent.filter((r) => r.op === 'claude.answer' || r.op === 'claude.complete').length, 0)
 })
 
+for (const harness of ['antigravity', 'codex']) test(`a ${harness} session its owner opened to automations is tended like any other`, async () => {
+  const t = setup()
+  t.session('g1')
+  t.db.prepare("update claude_sessions set harness = ? where id = 'g1'").run(harness)
+  t.autopilot.setEnabled(t.yo, true)
+  t.claude.setOpen(t.yo, harness as 'codex', true)
+  await t.claude.send(t.yo, 'g1', 'go', [], [], [], { typed: true })
+  assert.match(t.sends().at(-1)!.content[0]!.text!, /Autopilot is ON for Yara/, 'its rules ride on her messages')
+  // Waiting on a permission, with "Autopilot handles approvals" on: decided by her rules.
+  t.autopilot.setSettings(t.yo, { approvals: true })
+  t.quiet('g1')
+  t.db.prepare("update claude_sessions set status = 'waiting' where id = 'g1'").run()
+  t.reply.pending = [{ requestId: 'p1', toolName: 'Bash', input: { command: 'npm test' } }]
+  t.reply.decision = '{"action":"approve","tier":"green","why":"test runs are green"}'
+  await t.autopilot.sweep()
+  assert.equal(t.sent.filter((r) => r.op === 'claude.answer').length, 1)
+})
+
 test('the sweep leaves red questions and approvals for the member, and answers green questions', async () => {
   const t = setup()
   t.autopilot.setEnabled(t.yo, true)
@@ -523,6 +541,21 @@ test('a question about something red is never answered, not even with the safe "
   // Archived (or deleted): its Needs you item goes with it.
   t.db.prepare('update claude_sessions set archived = 1 where id = ?').run('pub')
   assert.equal(t.autopilot.state(t.yo).inbox.length, 0)
+})
+
+test("DevDash's own report into a session (a delegated task's) isn't the member's word: Needs you stays, it's never the goal", async () => {
+  const t = setup()
+  t.autopilot.setEnabled(t.yo, true)
+  t.session('s1', { status: 'waiting' })
+  t.reply.pending = [{ requestId: 'q1', toolName: 'AskUserQuestion', input: { questions: [{ question: 'Publish it now?', options: [{ label: 'Yes' }] }] } }]
+  await t.autopilot.sweep()
+  assert.equal(t.autopilot.state(t.yo).inbox.length, 1)
+  const uuid = await t.claude.send(t.yo, 's1', '(DevDash) Delegated task "Review" on Codex finished.', [], [], [], { by: 'devdash' })
+  assert.equal(t.autopilot.state(t.yo).inbox.length, 1, 'still waiting for Yara')
+  assert.ok(t.db.prepare('select 1 from autopilot_sent where uuid = ?').get(uuid), 'never taken as her goal')
+  assert.match(t.sends().at(-1)!.content[0]!.text!, /Autopilot is ON for Yara/, 'it still carries her rules')
+  await t.claude.send(t.yo, 's1', 'no, wait', [])
+  assert.equal(t.autopilot.state(t.yo).inbox.length, 0, 'her own message does clear it')
 })
 
 test('the log: by when it happened, filtered by who, tier, project and words, paged with a total', () => {

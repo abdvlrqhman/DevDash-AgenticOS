@@ -99,7 +99,7 @@ test("picking the agent starts its conversation: unlisted, the member's own, wit
 })
 
 test('a chat per agent: switching keeps each conversation and its own settings, and the one they talk in gets the rest', async () => {
-  const { assistant, session, emit, sent, db, ann } = setup()
+  const { assistant, claude, session, emit, sent, db, ann } = setup()
   const claudeChat = (await assistant.setup(ann, { harness: 'claude', profile: 'default', tz: 'UTC' })).sessionId!
   await assistant.settings(ann, { model: 'opus', effort: 'high' })
 
@@ -123,6 +123,10 @@ test('a chat per agent: switching keeps each conversation and its own settings, 
   await assert.rejects(assistant.switchTo(ann, 'nope'), /Unknown agent/)
   await assert.rejects(assistant.switchTo(ann, 'codex'), /doesn't run on Codex/)
   await assert.rejects(assistant.setup(ann, { harness: 'codex', profile: 'default' }), /doesn't run on Codex/)
+  // Opening Codex to automations lets Hamasa drive sessions on it, not move its own chat there.
+  claude.setOpen(ann, 'codex', true)
+  await assert.rejects(assistant.switchTo(ann, 'codex'), /doesn't run on Codex/)
+  claude.setOpen(ann, 'codex', false)
 
   // Each chat has its own dot; the launchers' shows either. Seeing one clears only its own.
   emit({ ev: 'claude.msg', id: openChat, msg: { type: 'result', subtype: 'success', result: 'Done.' } })
@@ -212,7 +216,7 @@ test('session_archive archives a session (DevDash\'s delete) and brings it back'
 })
 
 test('a new project only on the member\'s own word: made like the Projects page makes it, then a session can start there', async () => {
-  const { assistant, claude, projects, rpc, sent, db, emit, ann, bob } = setup()
+  const { assistant, claude, projects, rpc, sent, db, emit, session, ann, bob } = setup()
   const { sessionId } = await assistant.setup(ann, { harness: 'claude', profile: 'default', tz: 'Europe/Berlin' })
   const id = sessionId!
   const create = (args: Record<string, unknown> = { name: 'Shop app', instructions: 'An online shop. Use TypeScript.' }) =>
@@ -254,6 +258,10 @@ test('a new project only on the member\'s own word: made like the Projects page 
   assert.deepEqual([s.project, s.folder], ['shop-app', '/srv/devdash/projects/shop-app'])
   // Codex and Antigravity run only by their owner's hand: Hamasa doesn't start them.
   for (const agent of ['codex', 'antigravity']) await assert.rejects(rpc('ann', 'session_create', id, { prompt: 'Look around.', agent }), /agent is one of/)
+  // Unless she let teammates and automations use them.
+  claude.setOpen(ann, 'antigravity', true)
+  assert.equal(session((await rpc('ann', 'session_create', id, { prompt: 'Look around.', agent: 'antigravity', folder: '~' }) as { id: string }).id).harness, 'antigravity')
+  claude.setOpen(ann, 'antigravity', false)
 
   // Once her turn is over, the next one isn't hers until she writes again.
   quiet()

@@ -25,12 +25,16 @@ export const agentName = (harness: string) => ({ opencode: 'OpenCode', codex: 'C
  * turn; people with full access, whose messages run as the owner's anyway, still send.
  * `solo` (Antigravity, apps/agent/src/antigravity.ts): by its owner's hand alone, in Chat. Google's terms don't let one
  * person's plan serve others or be a model backend, and its gating is only verified with a person there: so nobody
- * else sends, not even with full access, no CLI mode, and nothing starts or sends in it for them (schedules, autopilot,
- * Hamasa, approved proposals).
+ * else sends, not even with full access, and nothing starts or sends in it for them (schedules, autopilot, Hamasa,
+ * approved proposals).
+ * `opened`: the agents the member let teammates and automations use (Agent setup, agent_open; off by default). On one of
+ * them, their sessions are like any other agent's: these gates open, at the member's own risk (the page says which).
  */
 const OWNER_DRIVEN: Record<string, { solo: boolean }> = { codex: { solo: false }, antigravity: { solo: true } }
-export const ownerOnly = (harness: string | null | undefined) => Object.hasOwn(OWNER_DRIVEN, harness ?? '')
-export const soloAgent = (harness: string | null | undefined) => !!OWNER_DRIVEN[harness ?? '']?.solo
+export const ownerOnly = (harness: string | null | undefined, opened: readonly string[]) => Object.hasOwn(OWNER_DRIVEN, harness ?? '') && !opened.includes(harness!)
+export const soloAgent = (harness: string | null | undefined, opened: readonly string[]) => !!OWNER_DRIVEN[harness ?? '']?.solo && !opened.includes(harness!)
+/** Antigravity has no CLI mode at all (no terminal app takes DevDash's rules), opened or not. */
+const chatOnly = (harness: string | null | undefined) => harness === 'antigravity'
 const SOLO_SHARING = (harness: string) => `Teammates can watch ${agentName(harness)} sessions, not send in them: it runs on your own plan, which Google's terms don't let you share.`
 export const harnessOf = (v: string | null | undefined): Harness => ((HARNESSES as readonly string[]).includes(v ?? '') ? (v as Harness) : 'claude')
 /** Another agent as the member's agent sees it: installed or not, and its profiles with the providers each connected. */
@@ -150,6 +154,8 @@ export function toDto(s: SessionRow) {
     reachTailnet: !!s.reach_tailnet, tailnetMcps: parseTailnetMcps(s),
     guestCaps: capsOf(s), guestCapsFromProject: s.project_id != null && !s.guest_caps_custom,
     origin: s.origin_kind ? { kind: s.origin_kind, role: s.origin_role } : null,
+    // Its owner let teammates and automations use their sessions on this agent (claude/service.ts ownerOnly).
+    openToOthers: !!s.owner_open,
     tasks: live.get(s.id)?.tasks ?? [],
     efforts: live.get(s.id)?.efforts ?? null,
   }
@@ -211,8 +217,11 @@ export type SessionExtras = {
   byHand?: boolean
 }
 
-/** Text blocks a feature puts before the owner's own message (see addPreamble); `role`: a team role's session. */
-export type Preamble = (s: SessionRow, o: { role: boolean }) => { type: string; text: string }[]
+/**
+ * Text blocks a feature puts before the owner's own message (see addPreamble); `role`: a team role's session; `uuid`: the
+ * message's; `by`: DevDash sent it on the owner's behalf (a delegated task's report), not the owner themself.
+ */
+export type Preamble = (s: SessionRow, o: { role: boolean; uuid: string; by?: 'devdash' }) => { type: string; text: string }[]
 
 /** What a feature that starts sessions says about them on a project's page (a team role's chat or one of its shifts). */
 export type SessionLabel = { kind: 'role' | 'shift'; role: { id: number; name: string } }
@@ -304,8 +313,10 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   storageFor?: (userId: number) => LaunchStorage | null
 }) {
   const repo = claudeRepo(db)
+  const opened = (userId: number) => repo.opened(userId)
   // Every launch also says whether the owner's Drive is connected: the agent sets up the remote and tells Claude about it.
-  const launch = (s: SessionRow) => ({ ...baseLaunch(s), storage: s.drive === 0 ? null : storageFor?.(s.owner_id) ?? null, ownerName: s.owner_name })
+  // `openToOthers`: the member's agent lets a teammate's turn into a Codex session only when its owner opened Codex.
+  const launch = (s: SessionRow) => ({ ...baseLaunch(s), storage: s.drive === 0 ? null : storageFor?.(s.owner_id) ?? null, ownerName: s.owner_name, openToOthers: !!s.owner_open })
   // The owner, everyone while it's shared with the team, or the members it's shared with by name.
   // Shared, but never beyond its project's people: a private project's sessions stay inside it (projects/access.ts).
   const seesProject = (userId: number, projectId: number | null | undefined) => projects.access?.sees(userId, projectId) ?? true
@@ -369,6 +380,17 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   // its owner (true), or one came from a schedule, autopilot, another agent or a teammate (false). Not kept over a
   // restart: unknown counts as not typed. Some tools only run on the owner's own word (directly).
   const typedTurn = new Map<string, boolean>()
+  // Per session, in the same stretch: whether someone other than its owner sent a message in it (a teammate's turn).
+  const othersTurn = new Map<string, boolean>()
+  // Features told when a person (or an agent for them) stops a session or archives it: delegation stops its children.
+  const stops = new Set<(s: SessionRow) => void>()
+  // Features that check (and may refuse, by throwing) a new permission mode before it applies: delegation's ceiling.
+  const modeChecks = new Set<(s: SessionRow, mode: string) => void>()
+  const stopped = (s: SessionRow) => {
+    for (const fn of stops) {
+      try { fn(s) } catch (err) { console.error('stop listener:', err) }
+    }
+  }
   function labels(projectId: number) {
     const all = new Map<string, SessionLabel>()
     for (const fn of labellers) {
@@ -457,10 +479,11 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   const accessOf = (u: User, s: SessionRow): 'owner' | 'full' | 'ask' | 'watch' | 'none' => {
     if (s.owner_id === u.id) return 'owner'
     if (!seesProject(u.id, s.project_id) || (!canView(u, s) && !roleLabel(s))) return 'none'
-    if (soloAgent(s.harness)) return 'watch'
+    const open = opened(s.owner_id)
+    if (soloAgent(s.harness, open)) return 'watch'
     const w = repo.writerAccess(s.id, u.id)
     if (w === 'full') return 'full'
-    if (ownerOnly(s.harness)) return 'watch'
+    if (ownerOnly(s.harness, open)) return 'watch'
     if (w === 'ask' || roleLabel(s) || (s.shared === 1 && s.shared_can_send === 1)) return 'ask'
     return 'watch'
   }
@@ -524,7 +547,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         // CLI exited: back to Chat mode, ready to resume.
         const mode = st === 'stopped' ? 'chat' : ev.mode === 'cli' || ev.mode === 'chat' ? ev.mode : s.mode
         repo.setStatus(s.id, st === 'stopped' ? 'idle' : st, typeof ev.detail === 'string' ? ev.detail : null, mode)
-        if (st !== 'working' && st !== 'waiting') typedTurn.delete(s.id)
+        if (st !== 'working' && st !== 'waiting') { typedTurn.delete(s.id); othersTurn.delete(s.id) }
         // Project pages show who is working there right now.
         if (s.project_id && (st === 'stopped' ? 'idle' : st) !== s.status) hub.publish('projects', { type: 'changed' })
         // Claude may have committed: look for "fixes #N" now rather than at the next fetch.
@@ -713,7 +736,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       }
       const mode = l?.mode === 'cli' ? 'cli' : 'chat'
       const status = l?.status && STATUSES.has(l.status) ? l.status : s.status === 'working' || s.status === 'waiting' ? 'idle' : s.status
-      if (!l || (status !== 'working' && status !== 'waiting')) typedTurn.delete(s.id)
+      if (!l || (status !== 'working' && status !== 'waiting')) { typedTurn.delete(s.id); othersTurn.delete(s.id) }
       if (mode !== s.mode || status !== s.status) {
         repo.setStatus(s.id, status, s.status_detail, mode)
         if (s.project_id && status !== s.status) hub.publish('projects', { type: 'changed' })
@@ -774,7 +797,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     return { docs, note }
   }
 
-  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false) {
+  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash') {
     const inline = [...images, ...files].reduce((n, a) => n + (a.data.length * 3) / 4, 0)
     if (inline + uploads.reduce((n, u) => n + u.size, 0) > MAX_ATTACHMENTS_BYTES) {
       throw new AppError(400, 'too_big', 'Attachments can add up to 250 MB per message.')
@@ -783,11 +806,12 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     const { docs, note } = await attach(s, uuid, files, uploads)
     repo.addSender(s.id, uuid, user.id)
     typedTurn.set(s.id, (typedTurn.get(s.id) ?? true) && typed && user.id === s.owner_id)
+    othersTurn.set(s.id, (othersTurn.get(s.id) ?? false) || user.id !== s.owner_id)
     const message = { role: 'user', content: content(`${text}${note}`.trim(), images, docs) }
     const guest = guestOf(user, s)
     const before = user.id === s.owner_id ? [...preambles].flatMap((fn) => {
       try {
-        return fn(s, { role: !!roleLabel(s) })
+        return fn(s, { role: !!roleLabel(s), uuid, ...(by ? { by } : {}) })
       } catch (err) {
         console.error('session preamble:', err)
         return []
@@ -835,6 +859,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         if (s.mode === 'cli') await agents.request(s.owner_username, { op: 'claude.cli.close', id: s.id }).catch(() => {})
         repo.patch(s.id, { archived: 1 })
         publish(s.id)
+        const row = repo.byId(s.id)
+        if (row) stopped(row)
       }
     },
 
@@ -921,8 +947,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       shared?: boolean; sharedCanSend?: boolean
     }, extra: SessionExtras = {}) {
       if (!PROFILE_RE.test(input.profile)) throw new AppError(400, 'bad_profile', 'Unknown profile.')
-      if (soloAgent(input.harness) && input.mode === 'cli') throw new AppError(400, 'no_cli', `${agentName(input.harness!)} sessions run in Chat only.`)
-      if (soloAgent(input.harness) && !extra.byHand) throw new AppError(403, 'solo', `Only you start ${agentName(input.harness!)} sessions, yourself: no schedules, autopilot or agents.`)
+      if (chatOnly(input.harness) && input.mode === 'cli') throw new AppError(400, 'no_cli', `${agentName(input.harness!)} sessions run in Chat only.`)
+      if (soloAgent(input.harness, opened(user.id)) && !extra.byHand) throw new AppError(403, 'solo', `Only you start ${agentName(input.harness!)} sessions, yourself: no schedules, autopilot or agents.`)
       const home = `/home/${user.username}`
       // In a project: its shared checkout, or a fresh worktree on its own branch so parallel sessions don't collide.
       const wt = input.project && input.worktree ? await projects.worktree(user, input.project) : null
@@ -952,7 +978,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         // A role brings its own instructions; otherwise a session follows the project's instructions (like a Claude Project).
         instructions: extra.instructions ?? (project?.instructions?.trim() || undefined), tool_policy: extra.toolPolicy ? JSON.stringify(extra.toolPolicy) : undefined,
         listed: extra.listed === false ? 0 : undefined,
-        shared: sharing.shared ? 1 : undefined, shared_can_send: sharing.shared && sharing.canSend && !soloAgent(input.harness) ? 1 : undefined,
+        shared: sharing.shared ? 1 : undefined, shared_can_send: sharing.shared && sharing.canSend && !soloAgent(input.harness, opened(user.id)) ? 1 : undefined,
         origin_kind: extra.origin?.kind, origin_role: extra.origin && 'role' in extra.origin ? extra.origin.role : undefined,
       })
       const s = repo.byId(id)!
@@ -998,12 +1024,15 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
      * `typed`: the person wrote it themself (the message box), rather than a schedule, autopilot or an agent sending it
      * for them. Only the messages route says so.
      */
-    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false } = {}) {
+    /** `by`: DevDash sends it for the owner (a delegated task's report): features that watch the owner's word skip it. */
+    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by }: { typed?: boolean; by?: 'devdash' } = {}) {
       const s = find(user, id)
       requireSend(user, s)
       if (s.mode === 'cli') throw new AppError(409, 'cli_mode', 'This session is open in the CLI. Switch to Chat to send from here.')
-      if (soloAgent(s.harness) && !typed) throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
-      return sendTo(user, s, text, images, files, uploads, typed)
+      // Delegation's own messages (by 'devdash': a report, or a follow-up to a child its owner allowed) may go in: Google's
+      // terms allow calling Antigravity as a subagent from another harness (antigravity.google/terms §6).
+      if (soloAgent(s.harness, opened(s.owner_id)) && !typed && by !== 'devdash') throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
+      return sendTo(user, s, text, images, files, uploads, typed, by)
     },
 
     /**
@@ -1021,6 +1050,11 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
 
     /** Whether the session's current turn answers only messages its owner typed themself (see typedTurn). */
     typedByOwner: (id: string) => typedTurn.get(id) === true,
+    /** Whether someone other than the owner wrote in the session's current turn; after a restart, who sent the last message. */
+    teammateTurn: (s: Pick<SessionRow, 'id' | 'owner_id'>) => othersTurn.get(s.id) ?? (repo.lastSender(s.id)?.id ?? s.owner_id) !== s.owner_id,
+    /** A session this member may open, as stored (404 otherwise): for features with their own routes about sessions. */
+    session: (user: User, id: string) => find(user, id),
+    canView,
     /** DevDash's notify tool (registered in app.ts as mcp.notify): the agent's own notification, from one of its sessions. */
     notifyFrom,
 
@@ -1051,8 +1085,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     askToJoin(user: User, id: string) {
       const s = find(user, id)
       if (canSend(user, s)) throw new AppError(409, 'already', 'You can already send messages here.')
-      if (soloAgent(s.harness)) throw new AppError(409, 'solo', SOLO_SHARING(s.harness))
-      if (ownerOnly(s.harness)) throw new AppError(409, 'owner_only', `In a ${agentName(s.harness)} session only the owner, and people they give full access, can send.`)
+      if (soloAgent(s.harness, opened(s.owner_id))) throw new AppError(409, 'solo', SOLO_SHARING(s.harness))
+      if (ownerOnly(s.harness, opened(s.owner_id))) throw new AppError(409, 'owner_only', `In a ${agentName(s.harness)} session only the owner, and people they give full access, can send.`)
       const key = `${id}:${user.id}`
       if (Date.now() - (asked.get(key) ?? 0) < 60_000) return
       asked.set(key, Date.now())
@@ -1067,7 +1101,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       requireOwner(user, s)
       if (userId === s.owner_id) throw new AppError(400, 'owner', 'You can always send messages in your own session.')
-      if (allowed && soloAgent(s.harness)) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
+      if (allowed && soloAgent(s.harness, opened(s.owner_id))) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
       const who = db.prepare('select id from users where id = ? and disabled_at is null').get(userId)
       if (!who) throw new AppError(404, 'not_found', 'No such member.')
       repo.setWriter(id, userId, allowed)
@@ -1084,7 +1118,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     setSharing(user: User, id: string, input: Sharing) {
       const s = find(user, id)
       requireOwner(user, s)
-      if (soloAgent(s.harness) && (input.everyoneCanSend || input.people?.some((p) => p.canSend || p.full))) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
+      if (soloAgent(s.harness, opened(s.owner_id)) && (input.everyoneCanSend || input.people?.some((p) => p.canSend || p.full))) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
       const others = db.prepare('select id from users where disabled_at is null and id != ?').all(s.owner_id) as { id: number }[]
       const known = new Set(others.map((u) => u.id))
       const picked = input.audience === 'people' ? (input.people ?? []).filter((p) => p.id !== s.owner_id) : []
@@ -1144,6 +1178,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       requireSend(user, s)
       await agents.request(s.owner_username, { op: 'claude.interrupt', id })
+      stopped(s)
     },
 
     async update(user: User, id: string, p: {
@@ -1156,12 +1191,13 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       if (p.effort && s.harness === 'claude' && !(EFFORTS as readonly string[]).includes(p.effort)) throw new AppError(400, 'bad_effort', 'Unknown effort level.')
       if (p.advisorModel && s.harness !== 'claude') throw new AppError(400, 'no_advisor', 'Only Claude Code sessions have an advisor.')
-      if (p.sharedCanSend && soloAgent(s.harness)) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
+      if (p.sharedCanSend && soloAgent(s.harness, opened(s.owner_id))) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
       const ownerOnly = p.title !== undefined || p.shared !== undefined || p.sharedCanSend !== undefined || p.archived !== undefined
         || p.remoteControl !== undefined || p.reachTailnet !== undefined || p.tailnetMcp !== undefined || p.tailnetMcps !== undefined
         || p.drive !== undefined
       if (ownerOnly) requireOwner(user, s)
       else requireSend(user, s)
+      if (p.permissionMode !== undefined && p.permissionMode !== s.permission_mode) for (const fn of modeChecks) fn(s, p.permissionMode)
       // Tailnet routing (owner-only): only allow turning it on if the owner has a connected tailnet node; validate each
       // MCP URL points at a tailnet address. An empty list clears them. These apply when the session process next starts.
       if (p.reachTailnet && !tailnetConnected?.(user.id)) {
@@ -1209,6 +1245,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         await agents.request(s.owner_username, { op: 'claude.stop', id }).catch(() => {})
         // Its worktree goes too, unless it holds uncommitted work.
         if (s.worktree && s.project_slug) void projects.removeWorktree(s.owner_username, s.project_slug, s.worktree).catch(() => {})
+        stopped(s)
       }
       if (p.shared && !s.shared) {
         for (const { id: uid } of db.prepare('select id from users where disabled_at is null and id != ?').all(s.owner_id) as { id: number }[]) {
@@ -1225,7 +1262,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       requireSend(user, s)
       // The CLI is a terminal running as the owner with nothing between keystrokes and their access (cliAccess).
-      if (mode === 'cli' && soloAgent(s.harness)) throw new AppError(400, 'no_cli', `${agentName(s.harness)} sessions run in Chat only.`)
+      if (mode === 'cli' && chatOnly(s.harness)) throw new AppError(400, 'no_cli', `${agentName(s.harness)} sessions run in Chat only.`)
       if (mode === 'cli' && !['owner', 'full'].includes(accessOf(user, s))) {
         throw new AppError(403, 'forbidden', `Only ${s.owner_name} and people with full access can use the CLI in this session.`)
       }
@@ -1255,6 +1292,18 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     addPreamble(fn: Preamble) {
       preambles.add(fn)
       return () => void preambles.delete(fn)
+    },
+
+    /** `fn` checks a session's new permission mode before it applies: it may throw to refuse it. Returns a function that stops it. */
+    onModeChange(fn: (s: SessionRow, mode: string) => void) {
+      modeChecks.add(fn)
+      return () => void modeChecks.delete(fn)
+    },
+
+    /** Tells `fn` when a session is stopped (its Stop button, an agent's session_stop) or archived. Returns a function that stops it. */
+    onStop(fn: (s: SessionRow) => void) {
+      stops.add(fn)
+      return () => void stops.delete(fn)
     },
 
     /** `fn` says when a feature reports a session to its owner itself: the session's own pings to them don't go out then. */
@@ -1302,6 +1351,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     complete: async (username: string, prompt: string, o: { profile?: string; model?: string; system?: string; harness?: Harness; own?: boolean } = {}) =>
       (await agents.request<{ text: string }>(username, {
         op: 'claude.complete', profile: o.profile ?? 'default', prompt, model: o.model, system: o.system, ...(o.own ? { own: true } : {}), ...(o.harness && o.harness !== 'claude' ? { harness: o.harness } : {}),
+        // The member's agent runs small jobs on Codex or Antigravity only when its owner opened that agent (agent_open).
+        ...(o.harness && repo.openedByName(username).includes(o.harness) ? { open: true } : {}),
       }, 180_000)).text,
 
     /**
@@ -1383,7 +1434,18 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     /** The member's Claude profiles, whether the other agents are installed (and set up for them), and their defaults. */
     profiles: async (user: User) => {
       const r = await agents.request<{ profiles: unknown[]; agents?: AgentInfo[] }>(user.username, { op: 'claude.profiles' })
-      return { profiles: r.profiles, agents: r.agents ?? [], defaults: repo.defaults(user.id) }
+      return { profiles: r.profiles, agents: r.agents ?? [], defaults: repo.defaults(user.id), opened: repo.opened(user.id) }
+    },
+    /** The agents a member let teammates and automations use (ownerOnly's `opened`). */
+    opened,
+    /** Agent setup's "Let teammates and automations use my Codex (Antigravity) sessions". Applies to running sessions at once. */
+    setOpen(user: User, harness: Harness, on: boolean) {
+      if (!Object.hasOwn(OWNER_DRIVEN, harness)) throw new AppError(400, 'bad_harness', 'Only Codex and Antigravity have this setting.')
+      repo.setOpen(user.id, harness, on)
+      for (const s of repo.ownedActive(user.username)) if (s.harness === harness) publish(s.id)
+      // Teammates with a session open ask again what they may do there.
+      for (const s of repo.ownedActive(user.username)) if (s.harness === harness) hub.publish(`session:${s.id}`, { type: 'access' }, (u) => u.id !== user.id)
+      return { opened: repo.opened(user.id) }
     },
     /** The last step of a browser sign-in in the member's terminal tab (agent harness.ts finishSignIn), delivered as them. */
     finishSignIn: (user: User, url: string) => agents.request<{ ok: boolean }>(user.username, { op: 'agent.signin.finish', url }, 20_000),

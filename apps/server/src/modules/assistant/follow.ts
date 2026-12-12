@@ -354,8 +354,8 @@ export function followService({ db, hub, agents, claude, assistant, autopilot, n
     if (!f || !on(user.id)) throw new AppError(400, 'bad_args', "You don't follow that session: tell them instead.")
     const s = sessionOf(sessionId)
     if (!s || s.archived) throw new AppError(404, 'not_found', 'The session is gone.')
-    // Codex and Antigravity run only by their owner's hand (claude/service.ts ownerOnly): Hamasa reports, never replies.
-    if (ownerOnly(s.harness)) throw new AppError(403, 'not_now', `It's a ${agentName(s.harness)} session: only its owner drives it. Report; they decide.`)
+    // Codex and Antigravity run only by their owner's hand unless they opened it (claude/service.ts ownerOnly): Hamasa reports, never replies.
+    if (ownerOnly(s.harness, claude.opened(s.owner_id))) throw new AppError(403, 'not_now', `It's a ${agentName(s.harness)} session: only its owner drives it. Report; they decide.`)
     const w = waking.get(chatId)
     const last = lastMsg(sessionId)
     const no = mayReply({

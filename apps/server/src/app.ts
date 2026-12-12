@@ -17,6 +17,8 @@ import { followService } from './modules/assistant/follow.ts'
 import { voiceRoutes } from './modules/voice/routes.ts'
 import { voiceService } from './modules/voice/service.ts'
 import { registerAutopilotMcp } from './modules/autopilot/mcp.ts'
+import { delegationRoutes } from './modules/delegation/routes.ts'
+import { delegationService } from './modules/delegation/service.ts'
 import { autopilotRoutes } from './modules/autopilot/routes.ts'
 import { autopilotService } from './modules/autopilot/service.ts'
 import { filesRoutes, publicShareRoutes } from './modules/files/routes.ts'
@@ -117,6 +119,8 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
 
   // Autopilot: a member's sessions decide routine things by their rules, and a supervisor keeps their stalled ones moving.
   const autopilot = autopilotService({ db, hub, claude, notify: notifications.notify, team: () => team?.service?.autopilotPort() })
+  // Agent-to-agent delegation: a session hands a task to another agent and gets its report back.
+  const delegation = delegationService({ db, hub, agents, claude, notify: notifications.notify })
   // Hamasa follows sessions the member asked it to, woken when they finish, ask or fail.
   const follow = followService({ db, hub, agents, claude, assistant, autopilot, notify: notifications.notify })
 
@@ -233,7 +237,8 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
       void storage.memberRemoved(id).catch((err) => console.error('storage: forgetting a removed member:', err))
     }, avatars))
     .route('/api/terminals', terminalsRoutes(terms, auth, mw, provisioning, ip))
-    .route('/api/claude', claudeRoutes(claude, mw))
+    .route('/api/claude', claudeRoutes(claude, mw, (u, id, text) => delegation.mention(u, id, text)))
+    .route('/api/delegation', delegationRoutes(delegation, mw))
     .route('/api/assistant', assistantRoutes(assistant, mw, follow))
     .route('/api/voice', voiceRoutes(voice, mw))
     .route('/api/autopilot', autopilotRoutes(autopilot, mw))
@@ -267,6 +272,7 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
   agents.onRpc('mcp.notify', (username, params) => claude.notifyFrom(username, params))
   registerAssistantMcp({ agents, claude, assistant, projects, notify: notifications.notify, follow })
   registerAutopilotMcp({ agents, autopilot })
+  delegation.registerMcp()
   reviews.registerMcp()
   deploys.registerMcp()
   deploys.resume()

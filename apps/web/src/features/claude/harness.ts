@@ -31,8 +31,10 @@ type Info = {
    * autopilot's supervisor don't run on it (the server's ownerOnly).
    */
   ownerOnly?: boolean
-  /** And only by its owner's hand: nobody else sends, not even with full access, and no CLI (the server's soloAgent). */
+  /** And only by its owner's hand: nobody else sends, not even with full access (the server's soloAgent). */
   solo?: boolean
+  /** Unless the member opens it to teammates and automations (Agent setup): what they risk then, said next to the switch. */
+  openCaution?: string
 }
 
 export const HARNESS: Record<Harness, Info> = {
@@ -60,6 +62,7 @@ export const HARNESS: Record<Harness, Info> = {
     defaultModel: "The model in your Codex settings, or Codex's own pick.",
     cli: 'The Codex terminal app',
     ownerOnly: true,
+    openCaution: "Its approval prompts haven't been verified with every automation yet. It asks only for what its permission mode doesn't already allow, so a teammate's message can use your access without asking you.",
   },
   antigravity: {
     label: 'Antigravity', name: 'Antigravity', hint: "Google's coding agent, on your own Google account. Only you can send in its sessions.",
@@ -68,6 +71,7 @@ export const HARNESS: Record<Harness, Info> = {
     modelHint: 'A model ID Antigravity offers, like gemini-4-neon.',
     defaultModel: 'The model in your Antigravity settings, or its own pick.',
     cli: null, ownerOnly: true, solo: true,
+    openCaution: "Google's terms forbid sharing one person's plan across several people, so letting teammates send in your sessions may risk your Antigravity access.",
   },
 }
 export const HARNESSES = Object.keys(HARNESS) as Harness[]

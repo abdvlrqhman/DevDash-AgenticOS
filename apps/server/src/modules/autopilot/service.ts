@@ -251,9 +251,11 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
   /** Who is sending right now on the supervisor's behalf: its own messages don't resolve "Needs you". */
   const supervising = new Set<string>()
   claude.addPreamble((s, o) => {
-    // Codex and Antigravity run only by their owner's hand (claude/service.ts ownerOnly): autopilot neither decides in them nor tends them.
-    if (o.role || s.origin_kind === 'proposal' || ownerOnly(s.harness)) return []
-    if (!supervising.has(s.id)) {
+    // Codex and Antigravity run only by their owner's hand unless they opened it (claude/service.ts ownerOnly): autopilot neither decides in them nor tends them.
+    if (o.role || s.origin_kind === 'proposal' || ownerOnly(s.harness, claude.opened(s.owner_id))) return []
+    // DevDash's own report into the session (a delegated task's result): like autopilot's, never their goal or their word.
+    if (o.by) q.sent.run(o.uuid, s.id, Math.floor(now() / 1000))
+    else if (!supervising.has(s.id)) {
       // The member wrote in it themself: whatever it waited for them on is theirs now.
       if (q.resolveSession.run(Math.floor(now() / 1000), s.id).changes) changed(s.owner_id)
     }
@@ -296,13 +298,14 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
 
   /** The member's sessions as the sweep judges them. */
   function candidates(user: User, r: Row) {
+    const opened = claude.opened(user.id)
     return claude.ownedActive(user.username).map((s) => {
       const mem = q.memory.get(s.id) as Memory | undefined
       const last = q.lastSender.get(s.id) as { user_id: number } | undefined
       const goal = (q.goal.get(s.id, user.id) as { message_uuid: string } | undefined)?.message_uuid ?? null
       const c: Candidate = {
         status: s.status, mode: s.mode, started: !!s.started, archived: !!s.archived,
-        excluded: s.role || s.origin_kind === 'assistant' || s.origin_kind === 'proposal' || ownerOnly(s.harness),
+        excluded: s.role || s.origin_kind === 'assistant' || s.origin_kind === 'proposal' || ownerOnly(s.harness, opened),
         viewers: hub.viewers(`session:${s.id}`).length, lastActivity: s.last_activity_at,
         lastSender: last ? (last.user_id === user.id ? 'owner' : 'teammate') : null,
         goal, statusDetail: s.status_detail,

@@ -5,7 +5,7 @@ import type { Hub } from '../../core/hub.ts'
 import { AppError } from '../../core/http.ts'
 import type { ActivityService } from '../activity/service.ts'
 import type { User } from '../auth/repo.ts'
-import { agentName, harnessOf, ownerOnly, PERMISSION_MODES, soloAgent, type ClaudeService, type Harness, type TurnEnd } from '../claude/service.ts'
+import { agentName, HARNESSES, harnessOf, ownerOnly, PERMISSION_MODES, soloAgent, type ClaudeService, type Harness, type TurnEnd } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import type { ProjectsService } from '../projects/service.ts'
 import type { Priority, TasksService } from '../tasks/service.ts'
@@ -140,19 +140,21 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
   const profileFor = (u: User, harness: string) => { const d = claude.defaults(u); return d.harness === harness ? d.profile : 'default' }
   /** DevDash's own text jobs for a member (a session digest, drafted instructions) run on their default agent. */
   const jobOf = (u: User, claudeModel: string) => {
-    // Not on an agent only its owner drives (Codex, Antigravity: claude/service.ts ownerOnly): Claude Code does them.
-    const harness = ownerOnly(claude.defaults(u).harness) ? 'claude' : harnessOf(claude.defaults(u).harness)
+    // Not on an agent only its owner drives (Codex, Antigravity, unless they opened it: claude/service.ts ownerOnly): Claude Code does them.
+    const harness = ownerOnly(claude.defaults(u).harness, claude.opened(u.id)) ? 'claude' : harnessOf(claude.defaults(u).harness)
     return { harness, profile: profileFor(u, harness), ...(harness === 'claude' ? { model: claudeModel } : {}) }
   }
 
   /**
    * A role's agent. Not one only its owner drives (claude/service.ts ownerOnly): a role works for the whole team, its
    * shifts run unwatched on what its policy allows and everyone talks in its chat, which needs every call asked (Codex
-   * doesn't ask them all); and Antigravity runs on one person's plan.
+   * doesn't ask them all); and Antigravity runs on one person's plan. Unless the member the team runs as opened it to
+   * teammates and automations: checked again at each shift and chat start, so turning that off stops it.
    */
-  const roleHarness = (h: string | undefined) => {
-    if (soloAgent(h)) throw new AppError(400, 'solo', SOLO_ROLE)
-    if (ownerOnly(h)) throw new AppError(400, 'bad_harness', `A team role can't run on ${agentName(h!)}: pick Claude Code or OpenCode.`)
+  const roleHarness = (h: string | undefined, runsAs: User) => {
+    const opened = claude.opened(runsAs.id)
+    if (soloAgent(h, opened)) throw new AppError(400, 'solo', SOLO_ROLE)
+    if (ownerOnly(h, opened)) throw new AppError(400, 'bad_harness', `A team role can't run on ${agentName(h!)}: pick Claude Code or OpenCode.`)
     return harnessOf(h)
   }
 
@@ -275,7 +277,7 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
       const role = repo.role(x.role_id)
       const prompt = `${payload.prompt?.trim() || x.title}\n\n(Proposed by the ${x.role_name} role on the DevDash team, approved by ${user.name}. Work on this branch; commit when done.)`
       // Approved maybe by autopilot, unattended: an agent only its owner drives by hand (Antigravity) hands it to Claude Code.
-      const solo = soloAgent(d.harness)
+      const solo = soloAgent(d.harness, claude.opened(user.id))
       const s = await claude.create(user, {
         prompt, images: [], cwd: '', harness: solo ? 'claude' : harnessOf(d.harness), profile: solo ? 'default' : d.profile, model: solo ? null : d.model, effort: solo ? null : d.effort,
         permissionMode: (role && settingsOf(role).jobPermission) || d.permission_mode, // the role's job setting, else the approver's
@@ -462,7 +464,7 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
     if (settle(r.id)) throw new AppError(409, 'busy', `${r.name} is already on a shift.`)
     const label = trigger === 'manual' ? 'started by hand' : trigger
     const s = await claude.create(runsAs, {
-      prompt: shiftPrompt(label, threadId), images: [], cwd: '', harness: harnessOf(r.harness), profile: profileFor(runsAs, r.harness), model: r.model, effort: null,
+      prompt: shiftPrompt(label, threadId), images: [], cwd: '', harness: roleHarness(r.harness, runsAs), profile: profileFor(runsAs, r.harness), model: r.model, effort: null,
       permissionMode: 'dontAsk', mode: 'chat', project: p.slug,
     }, { title: `${r.name}: shift`, ...sessionTools(r, p.name), listed: false, shared: true })
     const shiftId = repo.insertShift(r.id, s.id, trigger)
@@ -774,7 +776,8 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
         enabled: !!t,
         paused: !!t?.paused,
         tz: t?.tz ?? 'UTC',
-        runsAs: t ? { id: t.runs_as, name: t.name } : null,
+        // `agents`: what its roles may run on (Codex and Antigravity only if that member opened them to automations).
+        runsAs: t ? { id: t.runs_as, name: t.name, agents: HARNESSES.filter((h) => !ownerOnly(h, claude.opened(t.runs_as))) } : null,
         brief: { body: brief?.body ?? '', updatedAt: brief?.updated_at ?? null, updatedBy: brief?.updated_by ?? null },
         priorities: t?.priorities ?? '',
         closeGuard: t ? closeGuardOf(p.id) : DEFAULT_CLOSE_GUARD,
@@ -991,8 +994,8 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
     },
 
     createRole(user: User, slug: string, input: RoleInput & { schedule?: unknown[] }) {
-      const { p } = on(slug)
-      const harness = roleHarness(input.harness)
+      const { p, runsAs } = on(slug)
+      const harness = roleHarness(input.harness, runsAs)
       const id = repo.insertRole(p.id, { ...input, harness, model: roleModel(harness, input.model) }, user.id)
       // The first CEO leads unless someone else already does.
       if (input.name.trim().toUpperCase() === 'CEO' && !repo.lead(p.id)) repo.setLead(p.id, id, true)
@@ -1005,7 +1008,7 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
     },
     updateRole(id: number, input: RoleInput) {
       const { r, p } = findRole(id)
-      const harness = roleHarness(input.harness ?? r.harness)
+      const harness = roleHarness(input.harness ?? r.harness, on(p.slug).runsAs)
       repo.updateRole(id, { ...input, harness, model: roleModel(harness, input.model) })
       const next = repo.role(id)!
       // Its chat picks up the new instructions the next time Claude starts for it.
@@ -1062,7 +1065,7 @@ export function teamService({ db, hub, claude, projects, activity, tasks, notify
       if (r.chat_session_id && repo.session(r.chat_session_id)) return { sessionId: r.chat_session_id }
       const { runsAs } = on(p.slug)
       const s = await claude.create(runsAs, {
-        prompt: '', images: [], cwd: '', harness: harnessOf(r.harness), profile: profileFor(runsAs, r.harness), model: r.model, effort: null,
+        prompt: '', images: [], cwd: '', harness: roleHarness(r.harness, runsAs), profile: profileFor(runsAs, r.harness), model: r.model, effort: null,
         permissionMode: 'dontAsk', mode: 'chat', project: p.slug,
       }, { title: r.name, ...sessionTools(r, p.name), listed: false, shared: true, sharedCanSend: true })
       repo.setChat(r.id, s.id)

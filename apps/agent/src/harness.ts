@@ -50,7 +50,7 @@ type Agent = {
    * in Plan whatever it asks is refused, and it takes no teammate's turn: the guest gate wouldn't see most calls.
    */
   asksBeyondMode?: boolean
-  /** false: never used for DevDash's own one-off jobs (complete): Antigravity's terms; Codex can't be kept to no tools. */
+  /** false: not used for DevDash's own one-off jobs (complete), unless the member opened it to automations: Antigravity's terms; Codex can't be kept to no tools. */
   oneOffs?: false
   acpArgs: string[]
   /** Its terminal app on the same session; `o`: the session's rules, tools, mode and folder, for an app that takes them as flags. None: no CLI mode. */
@@ -714,8 +714,9 @@ function serial<T>(id: string, fn: () => Promise<T>): Promise<T> {
 
 export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null) => serial(l.id, async () => {
   if (await hasSession(cliSession(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
-  // Its gate never sees every call, so a teammate's message can't run as the owner (the server doesn't send one either).
-  if (guest && AGENTS[l.harness ?? '']?.asksBeyondMode) throw new Error(`Only the owner, and people with full access, can send in a ${AGENTS[l.harness!]!.name} session.`)
+  // Its gate never sees every call, so a teammate's message can't run as the owner (the server doesn't send one either),
+  // unless the owner opened this agent to teammates, knowing that (the server's ownerOnly).
+  if (guest && AGENTS[l.harness ?? '']?.asksBeyondMode && !l.openToOthers) throw new Error(`Only the owner, and people with full access, can send in a ${AGENTS[l.harness!]!.name} session.`)
   const c = chats.get(l.id) ?? (await startChat(l))
   c.launch = { ...c.launch, guestCaps: l.guestCaps ?? [] }
   if (guest) c.guest = guest
@@ -971,10 +972,11 @@ async function quotaStatus(harness: string, agent: Agent, profile: string): Prom
  * One answer to one prompt, for small jobs DevDash does with an agent (a digest, drafted instructions): every tool
  * denied, no MCP, and the session it needed deleted afterwards so it never shows in the member's own lists.
  */
-export async function complete(harness: string, profile: string, prompt: string, o: { model?: string; system?: string } = {}) {
+/** `open`: the member opened this agent to automations (the server's agent_open), so its small jobs may run on it. */
+export async function complete(harness: string, profile: string, prompt: string, o: { model?: string; system?: string; open?: boolean } = {}) {
   if (!PROFILE_RE.test(profile)) throw new Error('invalid profile')
   const agent = agentOf(harness)
-  if (agent.oneOffs === false) throw new Error(`${agent.name} isn't used for DevDash's own small jobs: they run on Claude Code or OpenCode.`)
+  if (agent.oneOffs === false && !o.open) throw new Error(`${agent.name} isn't used for DevDash's own small jobs: they run on Claude Code or OpenCode.`)
   const dir = join(homedir(), '.cache', 'devdash', 'complete')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const rulesFile = join(dir, `${randomUUID()}.md`)

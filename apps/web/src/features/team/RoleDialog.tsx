@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
 import { commandsQuery } from '../claude/data'
 import { HARNESS, HARNESSES, harnessOf, type Harness } from '../claude/harness'
-import { DEFAULT_SCHEDULE, slotLabel, TEMPLATES } from './data'
+import { DEFAULT_SCHEDULE, slotLabel, teamQuery, TEMPLATES } from './data'
 
 type Draft = { name: string; summary: string; instructions: string; harness: Harness; model: string | null }
 const EMPTY: Draft = { name: '', summary: '', instructions: '', harness: 'claude', model: null }
@@ -32,6 +32,8 @@ export function RoleDialog({ open, onOpenChange, slug, role, onSaved }: {
     if (open) setD(role ? { name: role.name, summary: role.summary, instructions: role.instructions, harness: harnessOf(role), model: role.model ?? null } : EMPTY)
   }, [open, role])
   const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }))
+  // What roles may run on: Codex and Antigravity only if the member the team runs as opened them (the server's ownerOnly).
+  const allowed = useQuery({ ...teamQuery(slug), enabled: open }).data?.runsAs?.agents
   // OpenCode's models are every provider the account connected; Claude's are the three families.
   const openModels = (useQuery({ ...commandsQuery('default', 'opencode'), enabled: open && d.harness === 'opencode' }).data?.models as { value: string }[] | undefined ?? []).filter((m) => m.value)
   // A new role starts with its template's rhythm (or weekdays at 9); change it on the role's Schedule tab.
@@ -102,8 +104,7 @@ export function RoleDialog({ open, onOpenChange, slug, role, onSaved }: {
           <Field>
             <FieldLabel htmlFor="role-agent">Agent</FieldLabel>
             <NativeSelect id="role-agent" value={d.harness} onChange={(e) => set({ harness: e.target.value as Harness, model: null })}>
-              {/* Not Codex or Antigravity: a role works for the whole team (the server's ownerOnly). */}
-              {HARNESSES.filter((h) => !HARNESS[h].ownerOnly).map((h) => <option key={h} value={h}>{HARNESS[h].label}</option>)}
+              {HARNESSES.filter((h) => h === d.harness || (allowed ? allowed.includes(h) : !HARNESS[h].ownerOnly)).map((h) => <option key={h} value={h}>{HARNESS[h].label}</option>)}
             </NativeSelect>
             <FieldDescription>What its shifts and its chat run on, with the default profile of the account the team works as.</FieldDescription>
           </Field>

@@ -123,7 +123,7 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
     const own = r.own === true ? claude.ownInstructions(harness.isAcp(r.harness) ? 'default' : str(r.profile, 'profile')) : ''
     const system = [typeof r.system === 'string' ? r.system : '', own && `# Their own instructions (their CLAUDE.md, which their sessions follow)\n\n${own}`].filter(Boolean).join('\n\n')
     const o = { model: typeof r.model === 'string' ? r.model : undefined, system: system || undefined }
-    return { text: harness.isAcp(r.harness) ? await harness.complete(r.harness, str(r.profile, 'profile'), str(r.prompt, 'prompt'), o) : await claude.complete(str(r.profile, 'profile'), str(r.prompt, 'prompt'), o) }
+    return { text: harness.isAcp(r.harness) ? await harness.complete(r.harness, str(r.profile, 'profile'), str(r.prompt, 'prompt'), { ...o, open: r.open === true }) : await claude.complete(str(r.profile, 'profile'), str(r.prompt, 'prompt'), o) }
   },
   'claude.files': async (r) => ({ paths: await mentions.search(str(r.cwd, 'cwd'), typeof r.q === 'string' ? r.q : '') }),
   'sqlite.query': (r) => sqlite.query(r.path, r.sql),

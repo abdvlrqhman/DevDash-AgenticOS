@@ -7,6 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { lineDirs, textDir } from '@/lib/dir'
 import { cn } from '@/lib/utils'
 import { CopyButton } from './CopyButton'
+import { DelegationSlot } from './Delegations'
 import { Prose } from './Prose'
 import { ToolSteps, type StepBlock } from './ToolSteps'
 import type { Block, EventTone } from './transcript'
@@ -125,6 +126,8 @@ export const Blocks = memo(function Blocks({ blocks, senders, nested, live = tru
             return <Event key={b.key} text={b.text} ok={b.ok} tone={b.tone} detail={b.detail} images={b.images} />
           case 'note':
             return <p key={b.key} className="py-1.5 text-center text-xs text-muted-foreground">{b.text}</p>
+          case 'delegation':
+            return <DelegationSlot key={b.key} id={b.id} />
         } })()
         // Top-level items carry their key, so what arrives while you watch can land (SessionPage, useArrivals).
         return nested || !el ? el : <div key={b.key} data-key={b.key} className="flex flex-col">{el}</div>

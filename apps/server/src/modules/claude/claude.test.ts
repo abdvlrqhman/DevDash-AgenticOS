@@ -556,6 +556,43 @@ test('an Antigravity session: only what its owner types, teammates watch, Chat o
   assert.match(notified.at(-1)!.title, /^Antigravity stopped with an error/)
 })
 
+test("Ann lets teammates and automations use her Codex sessions: Ask access, a teammate's turn reaches her agent; off again, only watching", async () => {
+  const { claude, db, sent, ann, bob } = setup()
+  db.prepare("update claude_sessions set harness = 'codex', shared = 1, shared_can_send = 1 where id = 's1'").run()
+  assert.equal((await claude.get(ann, 's1')).session.openToOthers, false)
+  assert.throws(() => claude.setOpen(ann, 'claude', true), /Only Codex and Antigravity/)
+  assert.deepEqual(claude.setOpen(ann, 'codex', true), { opened: ['codex'] })
+  assert.equal((await claude.get(ann, 's1')).session.openToOthers, true)
+  assert.equal((await claude.get(bob, 's1')).access, 'ask')
+  sent.length = 0
+  await claude.send(bob, 's1', 'hi', [], [], [], { typed: true })
+  const req = sent.find((r) => r.op === 'claude.send')!
+  assert.deepEqual(req.guest, { id: 2, name: 'Bob' }, "a teammate's turn, under the guest gate")
+  assert.equal((req.launch as { openToOthers: boolean }).openToOthers, true, 'her agent takes it')
+  // Off: exactly as before.
+  claude.setOpen(ann, 'codex', false)
+  assert.equal((await claude.get(bob, 's1')).access, 'watch')
+  await assert.rejects(() => claude.send(bob, 's1', 'hi', []), /Only the owner can send/)
+  assert.throws(() => claude.askToJoin(bob, 's1'), /only the owner, and people they give full access/)
+})
+
+test('Ann lets teammates and automations use her Antigravity sessions: others and automations send, still Chat only', async () => {
+  const { claude, db, ann, bob } = setup()
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd, harness, shared, shared_can_send, started) values ('g1', 1, 'Try Antigravity', '/home/ann', 'antigravity', 1, 1, 0)").run()
+  claude.setOpen(ann, 'antigravity', true)
+  await claude.send(ann, 'g1', 'from a schedule', [])
+  assert.equal((await claude.get(bob, 'g1')).canSend, true)
+  await claude.send(bob, 'g1', 'hi', [], [], [], { typed: true })
+  assert.deepEqual(claude.setWriter(ann, 'g1', 2, true).writers.map((w) => w.id), [2])
+  claude.setSharing(ann, 'g1', { audience: 'everyone', everyoneCanSend: true })
+  await assert.rejects(() => claude.switchMode(ann, 'g1', 'cli', 80, 24), /Chat only/, 'it has no CLI, opened or not')
+  // Off again: only what she types.
+  claude.setOpen(ann, 'antigravity', false)
+  await assert.rejects(() => claude.send(ann, 'g1', 'from a schedule', []), /only what their owner types/)
+  assert.equal((await claude.get(bob, 'g1')).canSend, false)
+  assert.throws(() => claude.setWriter(ann, 'g1', 2, true), /not send/)
+})
+
 test('the advisor is off unless the owner picks one; a pick applies live and on the next start, and only in Claude Code', async () => {
   const { claude, db, sent, ann } = setup()
   assert.equal((await claude.get(ann, 's1')).session.advisorModel, null)

@@ -8,7 +8,10 @@ import { StatusLight } from '@/components/app/brand'
 import { PageBody, PageHeader } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -87,9 +90,10 @@ export function SetupPage() {
         </Group>
         {!q.isPending && profiles.length > 0 && <MemorySection profiles={profiles} />}
         {q.data && <OpenCodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'opencode')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `oc-${kind}-${p}` } })} />}
-        {q.data && <CodexSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'codex')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `cx-${kind}-${p}` } })} />}
-        {q.data && <AntigravitySection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'antigravity')} onSignIn={() => navigate({ to: '/terminal', search: { open: 'agy-login-default' } })} />}
+        {q.data && <CodexSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'codex')} opened={q.data.opened} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `cx-${kind}-${p}` } })} />}
+        {q.data && <AntigravitySection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'antigravity')} opened={q.data.opened} onSignIn={() => navigate({ to: '/terminal', search: { open: 'agy-login-default' } })} />}
         {q.data && <DefaultsCard profiles={profiles} agents={q.data.agents as Agent[]} initial={q.data.defaults} />}
+        {q.data && <DelegationCard agents={q.data.agents as Agent[]} opened={q.data.opened} />}
       </PageBody>
     </>
   )
@@ -178,7 +182,7 @@ const CODEX_SIGN_INS = [
 ] as const
 
 /** Codex: whether it's installed, and per profile whether it's signed in (its login stays in the member's account). */
-function CodexSection({ agent, onConnect }: { agent: Agent | undefined; onConnect: (profile: string, kind: string) => void }) {
+function CodexSection({ agent, opened, onConnect }: { agent: Agent | undefined; opened: string[]; onConnect: (profile: string, kind: string) => void }) {
   const qc = useQueryClient()
   const [name, setName] = useState('')
   const create = useMutation({
@@ -236,9 +240,10 @@ function CodexSection({ agent, onConnect }: { agent: Agent | undefined; onConnec
             Signing in opens a terminal running Codex's own sign-in. Its login is saved in your account only, never in DevDash. Codex {agent.version}.
           </p>
           <p className="text-sm text-pretty text-muted-foreground">
-            Codex asks before every edit and before a command leaves its sandbox, except in Bypass. Teammates can watch its sessions; only you and people you give full access send, and team roles and {AGENT_NAME} run on Claude Code or OpenCode. Your ~/.codex settings, AGENTS.md and Codex skills apply as they are (a repository's own .codex/ settings don't); the Skills page manages Claude Code's and OpenCode's.
+            Codex asks before every edit and before a command leaves its sandbox, except in Bypass. Your ~/.codex settings, AGENTS.md and Codex skills apply as they are (a repository's own .codex/ settings don't); the Skills page manages Claude Code's and OpenCode's.
           </p>
           <FinishSignIn id="cx-callback" />
+          <OpenSwitch harness="codex" opened={opened} />
         </>
       )}
     </Group>
@@ -255,10 +260,10 @@ const blockedNote = (b: NonNullable<Agent['blocked']>) => {
  * Antigravity (Google's agy): installed or not, and whether the member signed in (one Google account each: its sign-in
  * has no profiles). Its tokens stay in their account; DevDash only asks `agy login --status`.
  */
-function AntigravitySection({ agent, onSignIn }: { agent: Agent | undefined; onSignIn: () => void }) {
+function AntigravitySection({ agent, opened, onSignIn }: { agent: Agent | undefined; opened: string[]; onSignIn: () => void }) {
   const signedIn = !!agent?.profiles[0]?.providers.length
   return (
-    <Group title="Antigravity" description="Google's coding agent (its CLI, agy), on your own Google account. Pick Antigravity as the agent when you start a session. Its sessions run in Chat, and only you send in them: teammates can watch. Team roles, your personal agent and autopilot don't use it.">
+    <Group title="Antigravity" description="Google's coding agent (its CLI, agy), on your own Google account. Pick Antigravity as the agent when you start a session. Its sessions run in Chat.">
       {!agent?.installed ? (
         <div className="flex items-center gap-3 rounded-2xl bg-surface px-4 py-3.5 text-sm">
           <span className="flex size-5 shrink-0 items-center justify-center"><StatusLight state="idle" /></span>
@@ -283,9 +288,43 @@ function AntigravitySection({ agent, onSignIn }: { agent: Agent | undefined; onS
           <p className="text-sm text-pretty text-muted-foreground">
             DevDash never changes your Antigravity settings: your settings.json, rules, skills and MCP servers apply here as they are, and DevDash adds its own rules and tools to each session. Google's terms allow running it through a tool like DevDash on your own account, not sharing your plan with others.
           </p>
+          <OpenSwitch harness="antigravity" opened={opened} />
         </>
       )}
     </Group>
+  )
+}
+
+/**
+ * "Let teammates and automations use my Codex (Antigravity) sessions": off by default, when only the member drives them,
+ * by hand. The server's gates read it (claude/service.ts ownerOnly).
+ */
+function OpenSwitch({ harness, opened }: { harness: 'codex' | 'antigravity'; opened: string[] }) {
+  const qc = useQueryClient()
+  const name = HARNESS[harness].label
+  const save = useMutation({
+    mutationFn: (open: boolean) => unwrap(api.api.claude.agents[':harness'].open.$put({ param: { harness }, json: { open } })),
+    onSuccess: (_r, open) => {
+      toast.success(open ? `Teammates and automations can use your ${name} sessions.` : `Only you drive your ${name} sessions again.`)
+      void qc.invalidateQueries({ queryKey: profilesQuery.queryKey })
+    },
+  })
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl bg-surface p-4 md:p-5">
+      <Field orientation="horizontal">
+        <div className="flex-1">
+          <FieldLabel htmlFor={`open-${harness}`}>Let teammates and automations use my {name} sessions</FieldLabel>
+          <FieldDescription>
+            Off: only you drive them, by hand, and teammates only watch. On: you can let teammates send in them, {AGENT_NAME} can
+            start, follow and reply in them, autopilot tends them by your rules, team roles can run on {name}, delegations to it
+            follow your choice under Delegation, and DevDash's small jobs can use it.
+          </FieldDescription>
+        </div>
+        <Switch id={`open-${harness}`} checked={opened.includes(harness)} disabled={save.isPending} onCheckedChange={(v) => save.mutate(v)} />
+      </Field>
+      <p className="rounded-xl border border-attention/50 bg-attention-soft px-3 py-2 text-xs text-pretty text-attention-foreground">{HARNESS[harness].openCaution}</p>
+      <ErrorAlert error={save.error} />
+    </div>
   )
 }
 
@@ -470,6 +509,94 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
           <Row id="d-perm" label="Permissions" value={d.permission_mode} onPick={(v) => set({ permission_mode: v })}
             options={PERMISSION_MODES.filter((p) => HARNESS[harness].modes.includes(p.value)).map((p) => ({ value: p.value, label: p.label }))} description={PERMISSION_MODES.find((p) => p.value === d.permission_mode)?.hint} />
           {HARNESS[harness].cli && <Row id="d-open" label="Open sessions in" value={d.open_in} onPick={(v) => set({ open_in: v as 'chat' | 'cli' })} options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]} />}
+          <ErrorAlert error={save.error} />
+        </FieldGroup>
+      </div>
+    </Group>
+  )
+}
+
+type DelegationSettings = { enabled: boolean; targets: string[]; hints: string; ask: boolean; maxDepth: number; maxRunning: number; maxChildren: number }
+const delegationSettingsQuery = { queryKey: ['delegation', 'settings'], queryFn: () => unwrap(api.api.delegation.settings.$get()) }
+// The most each limit goes to (the server's LIMITS).
+const DELEGATION_LIMITS = [
+  { key: 'maxDepth', label: 'Levels', hint: 'A delegated session may delegate again, up to this many levels.', max: 3 },
+  { key: 'maxRunning', label: 'Running at once', hint: 'Delegated sessions working at the same time, across all your sessions.', max: 10 },
+  { key: 'maxChildren', label: 'Per session', hint: 'Tasks one session may hand out in all.', max: 20 },
+] as const
+
+/** Agent-to-agent delegation: whether agents may hand tasks to each other, to which, how, and within what limits. */
+function DelegationCard({ agents, opened }: { agents: Agent[]; opened: string[] }) {
+  const qc = useQueryClient()
+  const q = useQuery(delegationSettingsQuery)
+  const [hints, setHints] = useState<string | null>(null)
+  const save = useMutation({
+    mutationFn: (json: DelegationSettings) => unwrap(api.api.delegation.settings.$put({ json })),
+    // Keeps `ready`, which only the GET reports.
+    onSuccess: (r) => { qc.setQueryData(delegationSettingsQuery.queryKey, (old: typeof q.data) => (old ? { ...old, ...r } : old)); toast.success('Delegation settings saved') },
+  })
+  if (q.isPending) return <Skeleton className="h-40 rounded-2xl" />
+  if (!q.data) return <ErrorAlert error={q.error} />
+  const d = q.data.settings
+  const set = (patch: Partial<DelegationSettings>) => save.mutate({ ...d, ...patch })
+  const targets = offeredHarnesses(agents)
+  // Delegating hands work to another agent: offered once two are ready (the server checks it too). Already on: it can go off.
+  const offered = d.enabled || q.data.ready >= 2
+  return (
+    <Group title="Delegation" description={<>Your agents can hand a task to another agent of yours: it runs as its own session, and its report comes back to the session that asked. You can also type <code>@codex</code> (or another agent's name) and a task at the start of any of your messages.</>}>
+      <div className="rounded-2xl bg-surface p-4 md:p-5">
+        <FieldGroup>
+          <Field orientation="horizontal">
+            <div className="flex-1">
+              <FieldLabel htmlFor="dl-on">Agents can delegate</FieldLabel>
+              <FieldDescription>
+                {offered
+                  ? 'Off by default. Off: no agent hands tasks to another, and @agent is an ordinary message.'
+                  : `Delegating needs another agent to hand work to, so this is offered once at least two of your agents are ready: installed and signed in, Claude Code included. ${q.data.ready === 1 ? 'One is ready now.' : 'None is ready now.'}`}
+              </FieldDescription>
+            </div>
+            {offered && <Switch id="dl-on" checked={d.enabled} disabled={save.isPending} onCheckedChange={(v) => set({ enabled: v })} />}
+          </Field>
+          {d.enabled && <>
+            <Field>
+              <FieldLabel id="dl-ask">Before each delegation</FieldLabel>
+              <ToggleGroup type="single" spacing={1} aria-labelledby="dl-ask" value={d.ask ? 'ask' : 'auto'} onValueChange={(v) => v && set({ ask: v === 'ask' })} className={`w-full ${track}`}>
+                <ToggleGroupItem value="ask" className={`flex-1 ${pill}`}>Ask me</ToggleGroupItem>
+                <ToggleGroupItem value="auto" className={`flex-1 ${pill}`}>Start it</ToggleGroupItem>
+              </ToggleGroup>
+              <FieldDescription>Asking shows Allow and Deny in the session that wants to delegate. Your own @agent never asks.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel>Agents that can take tasks</FieldLabel>
+              {targets.map((h) => (
+                <label key={h} className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={d.targets.includes(h)} disabled={save.isPending}
+                    onCheckedChange={(v) => set({ targets: v ? [...d.targets, h] : d.targets.filter((x) => x !== h) })} />
+                  {HARNESS[h].label}
+                </label>
+              ))}
+              {targets.some((h) => HARNESS[h].ownerOnly && !opened.includes(h)) && <FieldDescription>
+                {targets.filter((h) => HARNESS[h].ownerOnly && !opened.includes(h)).map((h) => HARNESS[h].label).join(' and ')} always
+                ask you first, even when delegations start right away, unless you let teammates and automations use them (above).
+              </FieldDescription>}
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="dl-hints">Routing hints</FieldLabel>
+              <Textarea id="dl-hints" rows={3} maxLength={2000} placeholder="Reviews go to Codex; UI work to Claude Code." value={hints ?? d.hints}
+                onChange={(e) => setHints(e.target.value)} onBlur={() => { if (hints !== null && hints !== d.hints) set({ hints }); setHints(null) }} />
+              <FieldDescription>Every session that can delegate gets these with its rules, so agents know when to hand off and to whom.</FieldDescription>
+            </Field>
+            <div className="grid gap-4 sm:grid-cols-3">
+              {DELEGATION_LIMITS.map((l) => (
+                <Field key={l.key}>
+                  <FieldLabel htmlFor={`dl-${l.key}`}>{l.label}</FieldLabel>
+                  <Input id={`dl-${l.key}`} type="number" min={1} max={l.max} defaultValue={d[l.key]} key={`${l.key}-${d[l.key]}`} className="h-9"
+                    onBlur={(e) => { const v = Math.min(l.max, Math.max(1, Math.round(Number(e.target.value)) || 1)); if (v !== d[l.key]) set({ [l.key]: v }) }} />
+                  <FieldDescription>{l.hint} Up to {l.max}.</FieldDescription>
+                </Field>
+              ))}
+            </div>
+          </>}
           <ErrorAlert error={save.error} />
         </FieldGroup>
       </div>

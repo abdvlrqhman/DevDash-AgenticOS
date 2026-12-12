@@ -285,12 +285,13 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
   /**
    * Hamasa's agents: not one only its owner drives (claude/service.ts ownerOnly). Its tools that reach past its own chat
    * (other sessions, schedules) must ask, which Codex doesn't do for every call, its scheduled runs nobody watches, and
-   * Antigravity runs only by its owner's hand.
+   * Antigravity runs only by its owner's hand. Opening an agent to automations (Agent setup) lets Hamasa start and drive
+   * sessions on it, not run its own chat there: [] for "whatever they opened".
    */
   const checkHarness = (h: string) => {
     if (!(HARNESSES as readonly string[]).includes(h)) throw new AppError(400, 'bad_harness', 'Unknown agent.')
-    if (soloAgent(h)) throw new AppError(400, 'solo', SOLO)
-    if (ownerOnly(h)) throw new AppError(400, 'bad_harness', `${AGENT_NAME} doesn't run on ${agentName(h)}: pick Claude Code or OpenCode.`)
+    if (soloAgent(h, [])) throw new AppError(400, 'solo', SOLO)
+    if (ownerOnly(h, [])) throw new AppError(400, 'bad_harness', `${AGENT_NAME} doesn't run on ${agentName(h)}: pick Claude Code or OpenCode.`)
   }
   /**
    * Picks the agent (and its account) to talk in, and makes it the chat they're in. Its first chat, or another account

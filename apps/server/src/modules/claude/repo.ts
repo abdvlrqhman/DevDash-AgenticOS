@@ -50,6 +50,8 @@ export type SessionRow = {
   origin_role: string | null
   /** How many members it's shared with by name (claude_session_viewers); 0 unless shared with chosen people. */
   people: number
+  /** 1: its owner let teammates and automations use their sessions on its agent (agent_open). */
+  owner_open: number
   project_slug: string | null
   project_name: string | null
 }
@@ -62,7 +64,8 @@ export type Comment = { id: number; body: string; createdAt: number; user: { id:
 export type Defaults = { harness: string; profile: string; model: string | null; effort: string | null; permission_mode: string; open_in: 'chat' | 'cli' }
 
 const SELECT = `select s.*, u.username as owner_username, u.name as owner_name, p.slug as project_slug, p.name as project_name,
-  (select count(*) from claude_session_viewers v where v.session_id = s.id) as people, pg.caps as project_guest_caps
+  (select count(*) from claude_session_viewers v where v.session_id = s.id) as people, pg.caps as project_guest_caps,
+  exists (select 1 from agent_open o where o.user_id = s.owner_id and o.harness = s.harness) as owner_open
   from claude_sessions s join users u on u.id = s.owner_id left join projects p on p.id = s.project_id
   left join project_guest_caps pg on pg.user_id = s.owner_id and pg.project_id = s.project_id`
 /**
@@ -127,6 +130,10 @@ export function claudeRepo(db: Db) {
     defaults: db.prepare(`select harness, profile, model, effort, permission_mode, open_in from claude_defaults where user_id = ?`),
     saveDefaults: db.prepare(`insert into claude_defaults (user_id, profile, model, effort, permission_mode, open_in, harness) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
       on conflict(user_id) do update set profile = ?2, model = ?3, effort = ?4, permission_mode = ?5, open_in = ?6, harness = ?7`),
+    opened: db.prepare(`select harness from agent_open where user_id = ? order by harness`),
+    openedByName: db.prepare(`select o.harness from agent_open o join users u on u.id = o.user_id where u.username = ?`),
+    open: db.prepare(`insert or ignore into agent_open (user_id, harness) values (?, ?)`),
+    close: db.prepare(`delete from agent_open where user_id = ? and harness = ?`),
   }
   return {
     byId: (id: string) => s.byId.get(id) as SessionRow | undefined,
@@ -204,5 +211,9 @@ export function claudeRepo(db: Db) {
     defaults: (userId: number): Defaults =>
       (s.defaults.get(userId) as Defaults | undefined) ?? { harness: 'claude', profile: 'default', model: null, effort: null, permission_mode: 'bypassPermissions', open_in: 'chat' },
     saveDefaults: (userId: number, d: Defaults) => void s.saveDefaults.run(userId, d.profile, d.model, d.effort, d.permission_mode, d.open_in, d.harness ?? 'claude'),
+    /** The agents this member let teammates and automations use. */
+    opened: (userId: number) => (s.opened.all(userId) as { harness: string }[]).map((r) => r.harness),
+    openedByName: (username: string) => (s.openedByName.all(username) as { harness: string }[]).map((r) => r.harness),
+    setOpen: (userId: number, harness: string, on: boolean) => void (on ? s.open : s.close).run(userId, harness),
   }
 }

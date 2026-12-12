@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, File, FileText, Folder, Paperclip, Square, X } from 'lucide-react'
+import { ArrowUp, File, FileText, Folder, Paperclip, Split, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { api, unwrap } from '@/lib/api'
@@ -55,9 +55,11 @@ function mentionAt(text: string, caret: number) {
 
 type Item = { key: string; label: string; hint?: string; icon?: ReactNode; apply: () => void }
 
-export function Composer({ sessionId, profile, harness = 'claude', name, working, disabledReason, footer, tools, onSend, onStop }: {
+export function Composer({ sessionId, profile, harness = 'claude', name, agents, working, disabledReason, footer, tools, onSend, onStop }: {
   sessionId: string
   profile: string
+  /** Agents "@codex <task>" at the start of a message hands the task to (delegation); none: @ is only for files. */
+  agents?: { value: string; label: string }[]
   /** The session's agent: its slash commands are its own. */
   harness?: Harness
   /** Who the message goes to, when not the agent's own name (the personal agent's). */
@@ -139,8 +141,13 @@ export function Composer({ sessionId, profile, harness = 'claude', name, working
         apply: () => insert(`/${c.name} `, 0, text.length),
       }))
     }
-    if (!mention || mentionKey === dismissed || query === null || !found.data) return []
-    return found.data.paths.slice(0, 12).map((p) => {
+    if (!mention || mentionKey === dismissed) return []
+    const handOff: Item[] = mention.start === 0 ? (agents ?? []).filter((a) => a.value.startsWith(mention.query.toLowerCase())).map((a) => ({
+      key: `agent:${a.value}`, label: `@${a.value}`, hint: `Hand the task to ${a.label}`,
+      icon: <Split className="size-4 shrink-0 text-muted-foreground" />, apply: () => insert(`@${a.value} `, 0, caret),
+    })) : []
+    if (query === null || !found.data) return handOff
+    return [...handOff, ...found.data.paths.slice(0, 12).map((p) => {
       const dir = p.endsWith('/')
       const name = dir ? p.slice(0, -1).split('/').pop()! : p.split('/').pop()!
       const parent = p.slice(0, p.length - name.length - (dir ? 1 : 0))
@@ -149,8 +156,8 @@ export function Composer({ sessionId, profile, harness = 'claude', name, working
         icon: dir ? <Folder className="size-4 shrink-0 text-muted-foreground" /> : <File className="size-4 shrink-0 text-muted-foreground" />,
         apply: () => insert(`@${/\s/.test(p) ? `"${p}"` : p}${dir ? '' : ' '}`, mention.start, caret),
       }
-    })
-  }, [text, caret, cmds.data, found.data, mention, mentionKey, dismissed, query])
+    })]
+  }, [text, caret, cmds.data, found.data, mention, mentionKey, dismissed, query, agents])
 
   useEffect(() => setSel(0), [items.length, mentionKey])
 
@@ -326,7 +333,7 @@ export function Composer({ sessionId, profile, harness = 'claude', name, working
       <Textarea ref={area} dir={textDir(text)} value={text} rows={1} onKeyDown={onKey} onPaste={onPaste} aria-label="Message Claude"
         onChange={(e) => { write(e.target.value); setCaret(e.target.selectionStart) }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-        placeholder={working ? `Add a message for ${name ?? HARNESS[harness].name}` : `Message ${name ?? HARNESS[harness].name}, @ to mention a file`}
+        placeholder={working ? `Add a message for ${name ?? HARNESS[harness].name}` : `Message ${name ?? HARNESS[harness].name}, @ to mention a file${agents?.length ? ' or hand off to an agent' : ''}`}
         className="max-h-[40vh] min-h-9 resize-none rounded-none border-0 bg-transparent px-1.5 py-1 text-base leading-6 shadow-none [field-sizing:content] placeholder:truncate focus-visible:ring-0 md:text-sm md:leading-6 dark:bg-transparent" />
       <div className="flex items-center gap-1">
         <Button size="icon" variant="ghost" className="size-9 shrink-0 rounded-full text-muted-foreground" aria-label="Attach files" title="Attach images, PDFs or any file" onClick={() => picker.current?.click()}><Paperclip /></Button>

@@ -222,6 +222,7 @@ test('Antigravity: its own sign-in, one profile, and no one-off jobs or CLI mode
   assert.deepEqual(H.loginCommand('antigravity', 'default'), { env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }, args: [join(dir, 'bin', 'agy'), 'login', '--no-browser'] })
   assert.throws(() => H.createProfile('antigravity', 'work'), /one sign-in per member/)
   await assert.rejects(H.complete('antigravity', 'default', 'What is 2+2?'), /isn't used for DevDash's own small jobs/)
+  assert.equal(await H.complete('antigravity', 'default', 'What is 2+2?', { open: true }), '4', 'once Ann opened it to automations')
   const l = { id: randomUUID(), harness: 'antigravity', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
   await assert.rejects(H.openCli(l, 80, 24), /no CLI mode/)
   // Signed in: `agy login --status` exits 0 (the stand-in does). Not asked of someone who never ran agy.
@@ -263,6 +264,9 @@ test("Codex: its mode is the session's, Plan refuses what it asks to run, DevDas
   assert.ok(received().some((m) => m.method === 'session/set_config_option' && m.params?.value === 'agent-full-access'))
   await assert.rejects(H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'hi' }], randomUUID(), { id: 2, name: 'Bob' }), /Only the owner/)
   await assert.rejects(H.complete('codex', 'default', 'What is 2+2?'), /isn't used for DevDash's own small jobs/)
+  // Unless Ann opened Codex to teammates and automations: the server says so on the launch, and on the job.
+  await new Promise<void>((done) => { ended = done; void H.send({ ...l, nativeId: 'ses_fake', started: true, openToOthers: true }, [{ type: 'text', text: 'hi' }], randomUUID(), { id: 2, name: 'Bob' }) })
+  assert.equal(await H.complete('codex', 'default', 'What is 2+2?', { open: true }), '4')
   // The models its session reported are offered for new sessions, and kept for after a restart (0600, in the member's home).
   assert.deepEqual((await H.commandsAndModels('codex', 'default')).models.map((m) => m.value), ['', 'fake/one', 'fake/two'])
   const modelsFile = join(dir, '.local', 'share', 'devdash', 'agent-models.json')

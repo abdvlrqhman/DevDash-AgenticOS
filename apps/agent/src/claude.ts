@@ -64,6 +64,8 @@ export type Launch = {
   ownerName?: string
   /** What the owner shared with teammates here: their requests use it without asking (guest.ts GUEST_CAPS). */
   guestCaps?: string[] | null
+  /** The owner let teammates and automations use their sessions on this agent (Agent setup): a Codex session takes a teammate's turn. */
+  openToOthers?: boolean
   /** Tailnet MCPs (e.g. IDA Pro at http://100.x:13337/mcp) to expose to the session, each reached over the proxy. */
   tailnetMcps?: { name: string; url: string }[] | null
   /** The owner's connected cloud storage (their Google Drive), set up as an rclone remote before the session starts. */

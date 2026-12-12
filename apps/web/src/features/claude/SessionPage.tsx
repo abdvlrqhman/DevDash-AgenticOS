@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -39,10 +40,11 @@ import { useArchiveSession } from './ArchiveSession'
 import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
 import { PlanUsage } from './Usage'
-import { agentName, HARNESS, harnessOf, type Harness } from './harness'
+import { agentName, HARNESS, harnessOf, offeredHarnesses, type Harness } from './harness'
+import { DelegationCtx, delegationsQuery } from './Delegations'
 import { servicesQuery, stateOf } from '../services/data'
 import { tailnetStatusQuery } from '../network/NetworkPage'
-import { buildTranscript, lastTurnSpoken, mergePage, mergeRaw, sessionFacts, touchedFiles, type Raw } from './transcript'
+import { buildTranscript, lastTurnSpoken, mergePage, mergeRaw, placeDelegations, sessionFacts, touchedFiles, type Raw } from './transcript'
 import { SubagentCtx } from './ToolSteps'
 import { useTopic } from '@/lib/live'
 import { usePageTitle } from '@/lib/title'
@@ -101,6 +103,9 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   const navigateTo = useNavigate()
   const toVoiceSettings = () => openVoiceSettings(navigateTo, { path: `/sessions/${id}`, label: 'the session' })
   const [pending, setPending] = useState<PendingRequest[]>([])
+  // Tasks this session handed to other agents (their cards), where it came from, and the child open beside it.
+  const delegations = useQuery(delegationsQuery(id))
+  const [child, setChild] = useState<string | null>(null)
   const [settings, setSettings] = useState(false)
   const [usage, setUsage] = useState(false)
   const [tailnet, setTailnet] = useState(false)
@@ -152,6 +157,8 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
       recentlyChanged.current.set(r.requestId, 'added')
       setPending((p) => [...p.filter((x) => x.requestId !== r.requestId), r]) // appears instantly, before info catches up
       void info.refetch() // pull the authoritative snapshot; the live add above wins until it lands
+    } else if (e.type === 'delegation') {
+      void delegations.refetch()
     } else if (e.type === 'permission_done') {
       const requestId = e.requestId as string
       recentlyChanged.current.set(requestId, 'removed')
@@ -172,6 +179,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   }, () => {
     void info.refetch()
     void history.refetch()
+    void delegations.refetch()
   })
 
   useEffect(() => {
@@ -224,11 +232,12 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
     setCommentCount(info.data.comments)
   }, [info.data])
   const blocks = useMemo(() => buildTranscript(all), [all])
+  const shown = useMemo(() => placeDelegations(blocks, delegations.data?.children ?? []), [blocks, delegations.data])
   const spokenTurn = useMemo(() => lastTurnSpoken(all), [all])
   const touched = useMemo(() => touchedFiles(blocks), [blocks])
   // What arrives while you watch (your message, Claude's reply, the turn's result) lands instead of popping in.
   const transcript = useRef<HTMLDivElement>(null)
-  useArrivals(transcript, history.isSuccess ? blocks.map((b) => b.key) : undefined)
+  useArrivals(transcript, history.isSuccess ? shown.map((b) => b.key) : undefined)
   // So a Task step can fetch its subagent's activity and know, from the live task list, whether it is still running.
   const subagentCtx = useMemo(() => ({ sessionId: id, tasks: s?.tasks ?? [] }), [id, s?.tasks])
   const lastPromptAt = useMemo(() => blocks.findLast((b) => b.kind === 'user')?.at, [blocks]) as number | undefined
@@ -272,7 +281,17 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
     onSuccess: (r) => setSession(r.session),
     onError: (e) => toast.error(e.message),
   })
-  const defaults = useQuery(profilesQuery).data?.defaults
+  const profiles = useQuery(profilesQuery).data
+  const defaults = profiles?.defaults
+  // @agent in the message box: the installed agents, in the member's own sessions that may delegate.
+  const handOff = useMemo(() => (!embedded && delegations.data?.handOff ? offeredHarnesses(profiles?.agents as { harness: string; installed: boolean }[] | undefined).map((h) => ({ value: h, label: HARNESS[h].label })) : undefined),
+    [embedded, delegations.data?.handOff, profiles?.agents])
+  // In the side panel a child's own children open as pages: one panel at a time.
+  const delegationCtx = useMemo(() => ({
+    byId: new Map((delegations.data?.children ?? []).map((d) => [d.id, d])), isOwner: !!delegations.data?.isOwner,
+    owner: info.data?.session.owner.name.split(' ')[0] ?? 'the owner',
+    open: (sessionId: string) => (embedded ? void navigateTo({ to: '/sessions/$id', params: { id: sessionId } }) : setChild(sessionId)),
+  }), [delegations.data, info.data?.session.owner.name, embedded, navigateTo])
   const afterPlanApproved = () => unwrap(api.api.claude.sessions[':id'].$patch({
     param: { id }, json: { permissionMode: defaults && defaults.permission_mode !== 'plan' ? defaults.permission_mode as PermissionMode : 'acceptEdits' },
   }))
@@ -303,7 +322,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
     <div className="flex h-full flex-col">
       {embedded ? embedded.header : <PageHeader back="/sessions" backOnSmall
         title={s.title}
-        description={
+        description={<>
           <span className="flex items-center gap-1.5">
             <StatusLight state={light(s.status)} />
             {s.status === 'waiting' && pending[0]
@@ -321,7 +340,13 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
               {watching > 0 && <span className="sm:hidden">, {watching} watching</span>}
             </span>
           </span>
-        }
+          {/* A delegated session links back to the one that handed it the task (when they may open it). */}
+          {delegations.data?.parent && (
+            <Link to="/sessions/$id" params={{ id: delegations.data.parent.id }} className="block truncate hover:text-foreground hover:underline">
+              Delegated from {delegations.data.parent.title}
+            </Link>
+          )}
+        </>}
         actions={<>
           <div className="hidden xl:flex"><Watchers viewers={viewers} me={me.id} /></div>
           {showComments && <CommentsButton count={commentCount} onClick={() => setCommentsOpen(true)} />}
@@ -354,7 +379,9 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
               <ErrorAlert error={history.error} />
               {!s.started && !raw.length && (embedded?.empty?.((t) => void send(t, []).catch((err: Error) => toast.error(err.message))) ?? <p className="py-10 text-center text-muted-foreground">Tell {agentName(s.harness)} what to work on.</p>)}
               <SubagentCtx.Provider value={subagentCtx}>
-                <div ref={transcript}><Blocks blocks={blocks} senders={history.data?.senders} live={working || s.status === 'waiting'} /></div>
+                <DelegationCtx.Provider value={delegationCtx}>
+                  <div ref={transcript}><Blocks blocks={shown} senders={history.data?.senders} live={working || s.status === 'waiting'} /></div>
+                </DelegationCtx.Provider>
               </SubagentCtx.Provider>
               <LiveText store={liveText} working={working} since={lastPromptAt} onGrow={toBottom} agent={embedded?.name ?? agentName(s.harness)} spoken={spokenTurn} />
               {s.status === 'error' && s.statusDetail && <ErrorAlert error={s.statusDetail} />}
@@ -363,7 +390,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
           </div>
           <div className={cn('bg-background px-2 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]', embedded ? 'md:pb-3' : 'md:px-6 md:pb-4')}>
             <div className="mx-auto max-w-4xl">
-              {embedded?.composer ?? (!embedded && canSend && voiceSnap.phase !== 'off' ? <VoiceBar client={voice} snap={voiceSnap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : <Composer sessionId={id} profile={s.profile} harness={harnessOf(s)} name={embedded?.name} working={working || s.status === 'waiting'} onSend={send} onStop={() => interrupt.mutate()}
+              {embedded?.composer ?? (!embedded && canSend && voiceSnap.phase !== 'off' ? <VoiceBar client={voice} snap={voiceSnap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : <Composer sessionId={id} profile={s.profile} harness={harnessOf(s)} name={embedded?.name} agents={handOff} working={working || s.status === 'waiting'} onSend={send} onStop={() => interrupt.mutate()}
                 // Voice mode where they can send (their own keys and voice; a voice message is them typing). Watching only: disabled, saying why.
                 tools={embedded ? embedded.voiceTool : <VoiceButton v={voiceSettings} snap={voiceSnap} onStart={() => void voice.start()} onSetup={toVoiceSettings} />}
                 disabledReason={canSend ? undefined : <div className="flex items-center gap-1">
@@ -379,6 +406,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
         </div>
       )}
       <Comments id={id} open={commentsOpen} onOpenChange={setCommentsOpen} me={me.id} />
+      {!embedded && <DelegationSheet id={child} onClose={() => setChild(null)} />}
       {isOwner && <RenameDialog open={settings} onOpenChange={setSettings} s={s} onSave={(title) => update.mutate({ title })} />}
       {isOwner && <TailnetDialog open={tailnet} onOpenChange={setTailnet} s={s} onUpdate={(v) => update.mutateAsync(v)} />}
       {isOwner && <ShareDialog open={share} onOpenChange={setShare} s={s} me={me.id} people={info.data!.people} writers={info.data!.writers} onSaved={() => void info.refetch()} />}
@@ -389,6 +417,28 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
       )}
     </div>
     </FileViewerProvider>
+  )
+}
+
+/** A delegated session beside its parent, live, with its own message box (the session view itself). */
+function DelegationSheet({ id, onClose }: { id: string | null; onClose: () => void }) {
+  const s = useQuery({ ...sessionQuery(id ?? ''), enabled: !!id }).data?.session
+  return (
+    <Sheet open={!!id} onOpenChange={(v) => !v && onClose()}>
+      <SheetContent side="right" className="w-full gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl data-[side=right]:xl:max-w-3xl">
+        {id && <SessionView key={id} id={id} embedded={{
+          header: (
+            <SheetHeader className="gap-1 border-b px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-3">
+              <SheetTitle className="truncate pr-9">{s?.title ?? 'Delegated session'}</SheetTitle>
+              <SheetDescription className="flex items-center gap-1.5">
+                {s && <><StatusLight state={light(s.status)} />{HARNESS[harnessOf(s)].label} · {STATUS_LABEL[s.status]} · </>}
+                <Link to="/sessions/$id" params={{ id }} className="hover:text-foreground hover:underline">Open as a page</Link>
+              </SheetDescription>
+            </SheetHeader>
+          ),
+        }} />}
+      </SheetContent>
+    </Sheet>
   )
 }
 

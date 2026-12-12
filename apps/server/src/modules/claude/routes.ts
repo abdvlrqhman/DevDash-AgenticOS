@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { AppError, json, query } from '../../core/http.ts'
 import type { AuthEnv, authMiddleware } from '../auth/routes.ts'
+import type { User } from '../auth/repo.ts'
 import { ADVISORS, EFFORTS, GUEST_CAPS, HARNESSES, PERMISSION_MODES, type ClaudeService } from './service.ts'
 
 const MB = 1024 * 1024
@@ -83,7 +84,8 @@ const DefaultsInput = z.object({
   harness: Harness.default('claude'), profile: z.string().max(21), model: Model, effort: Effort, permission_mode: Mode, open_in: z.enum(['chat', 'cli']),
 })
 
-export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMiddleware>) {
+/** `mention`: "@codex review the last commit" typed in a session hands it to that agent (delegation); null: not one. */
+export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMiddleware>, mention?: (user: User, id: string, text: string) => Promise<string | null>) {
   return new Hono<AuthEnv>()
     .use(mw.requireUser)
     .get('/sessions', query(z.object({ archived: z.enum(['0', '1']).default('0') })), (c) =>
@@ -113,8 +115,10 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     })
     .post('/sessions/:id/messages', json(SendInput), async (c) => {
       const { text, images, files, uploads } = c.req.valid('json')
-      // /model and /effort are run here (claude.command), not sent to Claude.
-      const done = !images.length && !files.length && !uploads.length ? await claude.command(c.get('user'), c.req.param('id'), text) : null
+      // /model and /effort are run here (claude.command), not sent to Claude; so is an @agent hand-over.
+      const done = !images.length && !files.length && !uploads.length
+        ? await claude.command(c.get('user'), c.req.param('id'), text) ?? await mention?.(c.get('user'), c.req.param('id'), text) ?? null
+        : null
       const sent: { uuid: string | null; command: string | null } = done
         ? { uuid: null, command: done }
         : { uuid: await claude.send(c.get('user'), c.req.param('id'), text, images, files, uploads, { typed: true }), command: null }
@@ -169,4 +173,7 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
       return c.json(await claude.setMemory(c.get('user'), c.req.param('name'), c.req.valid('json').enabled))
     })
     .put('/defaults', json(DefaultsInput), (c) => c.json({ defaults: claude.saveDefaults(c.get('user'), c.req.valid('json')) }))
+    // "Let teammates and automations use my Codex (Antigravity) sessions" (claude/service.ts ownerOnly).
+    .put('/agents/:harness/open', json(z.object({ open: z.boolean() })), (c) =>
+      c.json(claude.setOpen(c.get('user'), c.req.param('harness') as z.infer<typeof Harness>, c.req.valid('json').open)))
 }

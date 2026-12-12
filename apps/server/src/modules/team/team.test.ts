@@ -78,6 +78,15 @@ test('a role works a shift: its own unlisted session, read-only tools, a report,
   // Not on Codex: its shifts and chat need every call asked, which Codex doesn't do.
   assert.throws(() => team.createRole(omar, 'shop', { name: 'QA', summary: '', instructions: '', model: null, harness: 'codex' }), /can't run on Codex/)
   assert.throws(() => team.updateRole(cto.id, { name: 'CTO', summary: '', instructions: '', model: null, harness: 'codex' }), /can't run on Codex/)
+  // Unless the member the team runs as (Yara, who turned it on) opened Codex to teammates and automations.
+  assert.deepEqual(team.overview('shop').runsAs?.agents, ['claude', 'opencode'])
+  claude.setOpen(yara, 'codex', true)
+  assert.deepEqual(team.overview('shop').runsAs?.agents, ['claude', 'opencode', 'codex'])
+  const qa = team.createRole(omar, 'shop', { name: 'QA', summary: '', instructions: '', model: null, harness: 'codex' })
+  // Closed again: its shifts don't start on Codex any more.
+  claude.setOpen(yara, 'codex', false)
+  await assert.rejects(team.runShift(qa.id), /can't run on Codex/)
+  team.archiveRole(qa.id)
 
   await team.runShift(cto.id)
   const create = sent.find((r) => r.op === 'claude.send')!
@@ -173,6 +182,12 @@ test('the journal: a quiet session in a Team project gets a short summary, once 
   await team.digest(s.id)
   const last = sent.filter((r) => r.op === 'claude.complete').at(-1)!
   assert.deepEqual([last.harness, last.model], [undefined, 'haiku'])
+  // Once he opened Codex to automations, its small jobs run there, and his agent is told so.
+  claude.setOpen(yara, 'codex', true)
+  replies['claude.history'] = { messages: [...work, { type: 'user', message: { content: 'and the retry?' } }, { type: 'user', message: { content: 'And the logs: read last night\'s server logs, then say what failed, when it failed and why it failed.' } }] }
+  await team.digest(s.id)
+  const job = sent.filter((r) => r.op === 'claude.complete').at(-1)!
+  assert.deepEqual([job.harness, job.open], ['codex', true])
 })
 
 test('transcript text keeps what people said and what Claude did, not system reminders or tool output', () => {
