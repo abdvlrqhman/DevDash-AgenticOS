@@ -27,7 +27,7 @@ import { useArchiveSession } from './ArchiveSession'
 import { ModelField } from './ModelChoices'
 import type { ModelInfo } from './models'
 import { byFolder, commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, type PermissionMode, type Session } from './data'
-import { HARNESS, HARNESSES, harnessOf, type Harness } from './harness'
+import { HARNESS, harnessOf, offeredHarnesses, type Harness } from './harness'
 
 export function SessionsPage() {
   const me = useQuery(meQuery).data!
@@ -266,7 +266,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
             </Field>
           )}
           <Choice id="ns-agent" label="Agent" value={harness} onChange={(v) => { setHarness(v as Harness); setProfile('default'); setModel(''); setCustomModel(false) }}
-            options={HARNESSES.map((h) => ({ value: h, label: HARNESS[h].label }))} description={agent.hint} />
+            options={offeredHarnesses(setup.data?.agents as { harness: string; installed: boolean }[] | undefined, harness).map((h) => ({ value: h, label: HARNESS[h].label }))} description={agent.hint} />
           {missing && (
             <Alert variant="destructive">
               <AlertDescription>{agent.label} isn't installed on this server yet. An admin can install it from the <Link to="/server" className="underline" onClick={onClose}>Server page</Link>.</AlertDescription>

@@ -16,7 +16,7 @@ import { api, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
 import { commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, type PermissionMode } from './data'
 import { describeMemory, memoryQuery } from './memory'
-import { HARNESS, HARNESSES, harnessOf } from './harness'
+import { HARNESS, harnessOf, offeredHarnesses } from './harness'
 import { AGENT_NAME } from '../assistant/store'
 import { ModelField } from './ModelChoices'
 import type { ModelInfo } from './models'
@@ -449,7 +449,7 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
       <div className="rounded-2xl bg-surface p-4 md:p-5">
         <FieldGroup>
           <Row id="d-agent" label="Agent" value={harness} onPick={(v) => (setCustomModel(false), set({ harness: v, profile: 'default', model: null, permission_mode: HARNESS[harnessOf({ harness: v })].modes.includes(d.permission_mode as PermissionMode) ? d.permission_mode : 'bypassPermissions' }))}
-            options={HARNESSES.map((h) => ({ value: h, label: HARNESS[h].label }))} />
+            options={offeredHarnesses(agents, harness).map((h) => ({ value: h, label: HARNESS[h].label }))} />
           {profiles.length > 1 && <Row id="d-profile" label="Profile" value={d.profile} onPick={(v) => set({ profile: v })} options={profiles.map((p) => ({ value: p, label: p === 'default' ? 'Default' : p }))} />}
           <Field>
             <FieldLabel htmlFor="d-model">Model</FieldLabel>

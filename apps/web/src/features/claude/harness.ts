@@ -71,6 +71,9 @@ export const HARNESS: Record<Harness, Info> = {
   },
 }
 export const HARNESSES = Object.keys(HARNESS) as Harness[]
+/** The agents to offer: Claude Code, the others installed on this server, and `keep` (a choice already made) so it stays visible. */
+export const offeredHarnesses = (agents: { harness: string; installed: boolean }[] | undefined, keep?: string) =>
+  HARNESSES.filter((h) => h === 'claude' || h === keep || !!agents?.find((a) => a.harness === h)?.installed)
 
 export const harnessOf = (s: { harness?: string | null } | undefined): Harness => (s?.harness && Object.hasOwn(HARNESS, s.harness) ? s.harness as Harness : 'claude')
 export const agentName = (h: string | null | undefined) => HARNESS[harnessOf({ harness: h })].name
