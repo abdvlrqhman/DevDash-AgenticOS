@@ -22,6 +22,7 @@ import { describeMemory, memoryQuery } from './memory'
 import { HARNESS, harnessOf, offeredHarnesses } from './harness'
 import { AGENT_NAME } from '../assistant/store'
 import { ModelField } from './ModelChoices'
+import { AgentUpdateNotice } from './AgentUpdate'
 import type { ModelInfo } from './models'
 
 type Profile = { name: string; loggedIn: boolean; authMethod: string | null; email: string | null; plan: string | null; memory: boolean }
@@ -30,7 +31,11 @@ type Defaults = { harness: string; profile: string; model: string | null; effort
  * Another coding agent on this server, as the member's agent sees it (apps/agent/src/harness.ts). `blocked`: Google
  * refused this server's location when Antigravity last started (its own log says so, and the country it detected).
  */
-type Agent = { harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[]; blocked?: { country: string | null; at: string } | null }
+type Agent = {
+  harness: string; installed: boolean; version: string | null; profiles: { name: string; providers: string[] }[]; blocked?: { country: string | null; at: string } | null
+  /** Whether its own sandbox runs commands on this server (Codex). */
+  sandbox?: boolean | null
+}
 
 const profileName = (p: Profile) => (p.name === 'default' ? 'Default' : p.name)
 
@@ -54,6 +59,7 @@ export function SetupPage() {
     <>
       <PageHeader title="Agent setup" back="/sessions" />
       <PageBody className="gap-12 py-8 md:py-12">
+        <AgentUpdateNotice />
         <Group title="Claude Code profiles" description="A profile is its own Claude configuration: settings, skills, agents, plugins, memory and sign-in. The same Claude account can sign in to any number of profiles.">
           <ErrorAlert error={q.error} />
           {/* Whether Claude can work at all: each profile's sign-in, the boldest thing on the page. */}
@@ -240,8 +246,13 @@ function CodexSection({ agent, opened, onConnect }: { agent: Agent | undefined; 
             Signing in opens a terminal running Codex's own sign-in. Its login is saved in your account only, never in DevDash. Codex {agent.version}.
           </p>
           <p className="text-sm text-pretty text-muted-foreground">
-            Codex asks before every edit and before a command leaves its sandbox, except in Bypass. Your ~/.codex settings, AGENTS.md and Codex skills apply as they are (a repository's own .codex/ settings don't); the Skills page manages Claude Code's and OpenCode's.
+            Codex asks before every edit and before a command leaves its sandbox, except in Bypass. Your ~/.codex settings, AGENTS.md and Codex skills apply as they are, and so do a project's own .codex/ settings, rules and hooks: its rules can let commands run without asking, as a project's Claude Code allow rules can. The Skills page manages Claude Code's and OpenCode's.
           </p>
+          {agent.sandbox === false && (
+            <p className="text-sm text-pretty text-muted-foreground">
+              Codex's sandbox can't run commands on this server, so every command asks before it runs, and in Plan none can. On Ubuntu 24.04 it needs the AppArmor profile DevDash's deploy loads: an admin can check that it loaded.
+            </p>
+          )}
           <FinishSignIn id="cx-callback" />
           <OpenSwitch harness="codex" opened={opened} />
         </>

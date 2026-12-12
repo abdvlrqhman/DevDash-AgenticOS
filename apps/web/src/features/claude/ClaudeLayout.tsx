@@ -15,6 +15,7 @@ import { meQuery } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { byFolder, relativeTime, sessionsQuery, type Session } from './data'
 import { useArchiveSession } from './ArchiveSession'
+import { AgentUpdateNotice } from './AgentUpdate'
 import { NewSession, SessionsPage } from './SessionsPage'
 import { FollowGlyph } from '../assistant/Following'
 
@@ -81,6 +82,7 @@ function SessionsPane({ active }: { active?: string }) {
         <Button variant="ghost" size="icon-sm" asChild aria-label="Agent setup"><Link to="/sessions/setup"><Settings2 /></Link></Button>
         <Button size="sm" onClick={() => setCreating(true)}><Plus />New</Button>
       </div>
+      <AgentUpdateNotice className="mx-3 mt-3" />
       <div className="p-3 pb-2">
         <InputGroup className="h-8">
           <InputGroupAddon><Search /></InputGroupAddon>

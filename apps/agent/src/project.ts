@@ -42,10 +42,10 @@ const importing = new Map<string, Promise<{ defaultBranch: string }>>()
 /** Written into a finished import's .git, so asking again after a lost answer says it's done instead of failing. */
 const MARKER = 'devdash-import'
 const QUIET_MS = 2 * 60_000
-/** Whether an upload is in progress (a piece in the last two minutes) or an archive is being unpacked (main.ts). */
+/** How many uploads are in progress (a piece in the last two minutes) or archives being unpacked (main.ts). */
 export function busy(now = Date.now()) {
   for (const [id, at] of arriving) if (now - at > QUIET_MS) arriving.delete(id)
-  return unpacking > 0 || arriving.size > 0
+  return unpacking + arriving.size
 }
 
 const checkedId = (v: unknown) => {

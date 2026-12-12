@@ -1,0 +1,14 @@
+# Codex's Linux sandbox runs each command under the bubblewrap that comes with Codex (deploy/codex-update.sh), which
+# needs unprivileged user namespaces. Ubuntu 24.04 allows those only to programs a profile names, as it does for Chrome:
+# this one names that bubblewrap, in every Codex version installed, and grants it `userns`. Nothing else is confined.
+# deploy/install.sh installs it to /etc/apparmor.d/ and loads it.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile devdash-codex-sandbox /opt/devdash/codex/*/node_modules/@openai/codex-linux-*/vendor/*/codex-resources/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/devdash-codex-sandbox>
+}

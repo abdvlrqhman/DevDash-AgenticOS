@@ -128,6 +128,18 @@ for unit in system-devdash-agent.slice devdash-server.service devdash-helper.soc
 done
 install -m 755 "$REL/deploy/devdash-cli" /usr/local/bin/devdash
 
+# Codex's sandbox: where AppArmor restricts user namespaces (Ubuntu 24.04), only the bubblewrap Codex ships may make
+# them, by this profile. Checked before it's installed, and a load that fails only warns: Codex then asks to run
+# commands outside its sandbox, as before.
+if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && command -v apparmor_parser >/dev/null; then
+  AA=/etc/apparmor.d/devdash-codex-sandbox
+  if ! { apparmor_parser -Q -K "$REL/deploy/apparmor/devdash-codex-sandbox" 2>/dev/null \
+         && install -m 644 "$REL/deploy/apparmor/devdash-codex-sandbox" "$AA" && apparmor_parser -r "$AA"; }; then
+    rm -f "$AA"
+    echo "could not load the AppArmor profile for Codex's sandbox: its commands ask before running outside it" >&2
+  fi
+fi
+
 # Caddy: domain via env, TLS mode from what's on disk.
 install -m 644 "$REL/deploy/Caddyfile" /etc/caddy/Caddyfile
 install -d /etc/systemd/system/caddy.service.d

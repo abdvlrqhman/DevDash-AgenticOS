@@ -248,7 +248,7 @@ test("Codex: its mode is the session's, Plan refuses what it asks to run, DevDas
   assert.equal(start.initialMode, 'read-only', 'never the adapter\'s own default, Auto review')
   assert.match(start.codexConfig!.developer_instructions, /\S/, "DevDash's rules go in as developer instructions")
   assert.equal(start.codexConfig!['mcp_servers.devdash']!.command, process.execPath)
-  assert.deepEqual(start.codexConfig!.projects, { [dir]: { trust_level: 'untrusted' } }, "a repository's .codex/ rules don't apply")
+  assert.deepEqual(start.codexConfig!.projects, { [dir]: { trust_level: 'trusted' } }, "the project's own .codex/ settings apply")
   assert.ok(received().some((m) => m.method === 'session/set_config_option' && m.params?.configId === 'collaboration_mode' && m.params.value === 'plan'))
   assert.ok(!events.some((e) => e.ev === 'claude.permission'), 'Plan refuses it without asking')
   const stopped = events.filter((e) => e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result').at(-1)!.msg as { terminal_reason?: string }

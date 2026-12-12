@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cliArgs, modeFor, signedInWith, toml } from './codex.ts'
+import { cliArgs, modeFor, projectRoot, sandboxWorks, signedInWith, toml } from './codex.ts'
 
 test("Codex's mode is never looser than the member's: only Bypass runs unasked, and never Auto review", () => {
   assert.equal(modeFor('bypassPermissions'), 'agent-full-access')
@@ -24,7 +24,7 @@ test("its terminal app resumes the same session in the session's mode, with DevD
     writeFileSync(rulesFile, 'Say "hi".\nThen stop.')
     const mcp = { devdash: { type: 'local' as const, command: ['/usr/bin/node', '/x/devdash.mjs'], environment: { DEVDASH_SESSION_ID: 's1' } } }
     const args = cliArgs('019a-thread', { rulesFile, mcp, cliMode: 'default', cwd: '/srv/p/x' })
-    assert.ok(args.includes('projects={ "/srv/p/x" = { "trust_level" = "untrusted" } }'), "a repository's .codex/ rules don't apply")
+    assert.ok(args.includes('projects={ "/srv/p/x" = { "trust_level" = "trusted" } }'), "the project's own .codex/ settings apply")
     assert.deepEqual(args.slice(0, 8), ['cli', 'resume', '019a-thread', '--no-daemon', '--sandbox', 'read-only', '--ask-for-approval', 'on-request'])
     assert.ok(args.includes('developer_instructions="Say \\"hi\\".\\nThen stop."'))
     assert.ok(args.includes('mcp_servers.devdash={ "command" = "/usr/bin/node", "args" = ["/x/devdash.mjs"], "env" = { "DEVDASH_SESSION_ID" = "s1" } }'))
@@ -34,4 +34,40 @@ test("its terminal app resumes the same session in the session's mode, with DevD
     rmSync(dir, { recursive: true, force: true })
   }
   assert.equal(toml({ a: [1, true, 'x'] }), '{ "a" = [1, true, "x"] }')
+})
+
+test("Codex's sandbox counts as working only once it ran the harmless probe, asked per installed version", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dd-codex-sandbox-'))
+  try {
+    // As on Ubuntu 24.04 before the AppArmor profile: bubblewrap can't set up its namespaces.
+    const broken = join(dir, 'broken')
+    writeFileSync(broken, '#!/bin/sh\necho "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted" >&2\nexit 1\n', { mode: 0o755 })
+    // Works only for exactly the harmless probe: no model, no prompt.
+    const works = join(dir, 'works')
+    writeFileSync(works, '#!/bin/sh\n[ "$*" = "cli sandbox -- true" ]\n', { mode: 0o755 })
+    assert.equal(await sandboxWorks(join(dir, 'missing')), null, 'not installed')
+    assert.equal(await sandboxWorks(broken), false)
+    assert.equal(await sandboxWorks(works), true, 'another install is asked afresh')
+    writeFileSync(works, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    assert.equal(await sandboxWorks(works), true, 'a "yes" is kept for its install')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the project Codex trusts is the session's repository (a checkout or a worktree), else the session's own folder", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dd-codex-root-'))
+  try {
+    mkdirSync(join(dir, 'repo', '.git'), { recursive: true })
+    mkdirSync(join(dir, 'repo', 'app', 'src'), { recursive: true })
+    mkdirSync(join(dir, 'wt', 'app'), { recursive: true })
+    writeFileSync(join(dir, 'wt', '.git'), 'gitdir: ../repo/.git/worktrees/wt\n') // a worktree's .git is a file
+    mkdirSync(join(dir, 'plain', 'notes'), { recursive: true })
+    assert.equal(projectRoot(join(dir, 'repo')), join(dir, 'repo'))
+    assert.equal(projectRoot(join(dir, 'repo', 'app', 'src')), join(dir, 'repo'), "a subfolder's .codex/ goes by the repository's trust")
+    assert.equal(projectRoot(join(dir, 'wt', 'app')), join(dir, 'wt'))
+    assert.equal(projectRoot(join(dir, 'plain', 'notes')), join(dir, 'plain', 'notes'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

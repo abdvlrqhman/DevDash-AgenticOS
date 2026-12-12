@@ -79,14 +79,18 @@ risk your Antigravity access.
 
 Codex is gated by its own approval modes rather than by a prompt for every step: it asks before every edit and before a
 command leaves its sandbox (Accept edits approves the edits, Bypass asks nothing), and in Plan DevDash refuses whatever
-would change something, which ends that turn. A repository's own `.codex/` settings and rules don't apply in these
-sessions; your `~/.codex` ones do. Because its gate doesn't see every step, teammates watch Codex sessions but only the
-owner and people with full access send, and team roles, Hamasa and autopilot run on Claude Code or OpenCode, unless the
-member turns on *Let teammates and automations use my Codex sessions* (off by default, as for Antigravity above; its
-approval prompts haven't been verified with every automation yet, and a teammate's turn isn't asked step by step). Codex's
-Linux sandbox needs unprivileged user namespaces, which Ubuntu 24.04 restricts by default: there every command fails
-inside the sandbox and runs only once you approve it outside (in Plan, not at all), until an admin sets up its
-[sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing#prerequisites).
+would change something, which ends that turn. Your `~/.codex` settings apply, and so do the project's own `.codex/`
+config, rules and hooks, as a project's own Claude Code settings do: the session's repository counts as trusted. So a
+repository's rules can let commands run without asking (in Plan too), like a project's Claude Code allow rules, and in a
+shared project they are whatever a teammate committed. Because its gate doesn't see every step, teammates watch Codex
+sessions but only the owner and people with full access send, and team roles, Hamasa and autopilot run on Claude Code or
+OpenCode, unless the member turns on *Let teammates and automations use my Codex sessions* (off by default, as for
+Antigravity above; its approval prompts haven't been verified with every automation yet, and a teammate's turn isn't
+asked step by step). Codex's Linux sandbox needs unprivileged user namespaces, which Ubuntu 24.04 allows only to programs
+an AppArmor profile names: DevDash's deploy loads one for the bubblewrap Codex ships
+([`deploy/apparmor/devdash-codex-sandbox`](deploy/apparmor/devdash-codex-sandbox)), and the system-wide restriction
+stays on. Where it isn't loaded, every command fails inside the sandbox and runs only once you approve it outside (in
+Plan, not at all), and Agent setup says so.
 
 ### Delegation
 

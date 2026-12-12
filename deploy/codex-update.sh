@@ -26,6 +26,10 @@ if ! runs; then
   runs || { rm -rf "$DIR"; echo "codex $VER doesn't run here: removed it, nothing changed" >&2; exit 1; }
 fi
 ln -sfn "$DIR" "$BASE/current.new" && mv -T "$BASE/current.new" "$BASE/current"
+# Codex runs sandboxed commands with the bubblewrap it ships (none is on PATH here), found next to its binary, so it
+# can't be moved. deploy/apparmor/devdash-codex-sandbox names that path for every version: say so if this one moved it.
+compgen -G "$DIR/node_modules/@openai/codex-linux-*/vendor/*/codex-resources/bwrap" >/dev/null \
+  || echo "warning: Codex $VER keeps its bubblewrap elsewhere: update deploy/apparmor/devdash-codex-sandbox, or its sandbox can't run commands" >&2
 # The `codex` command in members' shells, unless one is there already that isn't DevDash's (a member's own install,
 # with its own version): that one stays. DevDash itself always runs $BASE/current/bin/codex-acp.
 LINK=/usr/local/bin/codex

@@ -112,10 +112,10 @@ test('a .zip over 20 GB is refused before it uploads; the disk keeps room for ev
 test("a deploy's restart waits for an upload in progress, and asking again for an import never imports twice", async () => {
   const root = newRoot()
   const zip = makeZip([{ name: 'README.md', data: Buffer.from('# hi\n') }])
-  assert.equal(busy(), false)
+  assert.equal(busy(), 0)
   await ops.zipChunk({ id: 'a1b2c3d4', offset: 0, data: zip.toString('base64') })
-  assert.equal(busy(), true) // a piece just arrived
-  assert.equal(busy(Date.now() + 3 * 60_000), false) // two quiet minutes: the page gave up
+  assert.equal(busy(), 1) // a piece just arrived
+  assert.equal(busy(Date.now() + 3 * 60_000), 0) // two quiet minutes: the page gave up
   await ops.zipChunk({ id: 'a1b2c3d4', offset: 0, data: zip.toString('base64') })
 
   // The server restarted mid-import and asks again: both calls get the one import, which runs once.
@@ -125,7 +125,7 @@ test("a deploy's restart waits for an upload in progress, and asking again for a
   // Asked again after it finished (the answer was lost): it's done, not "the folder already exists".
   assert.deepEqual(await ops.fromZip({ id: 'a1b2c3d4', dest }), { defaultBranch: 'main' })
   assert.equal(execFileSync('git', ['-C', dest, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).trim(), '1')
-  assert.equal(busy(), false)
+  assert.equal(busy(), 0)
   // A different upload into that folder is still refused.
   await ops.zipChunk({ id: 'e5f6a7b8', offset: 0, data: zip.toString('base64') })
   await assert.rejects(ops.fromZip({ id: 'e5f6a7b8', dest }), /already exists/)

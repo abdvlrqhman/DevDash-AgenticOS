@@ -1182,7 +1182,16 @@ export function loginCommand(profile: string) {
 }
 
 /** Something would be cut off if this agent restarted now. */
-export const busy = () => [...chats.values()].some((c) => c.status === 'working' || c.status === 'waiting' || c.bg > 0)
+/** Sessions a restart onto new code waits for (main.ts): answering, waiting for an answer, running background commands. */
+export function busy() {
+  const n = { answering: 0, waiting: 0, background: 0 }
+  for (const c of chats.values()) {
+    if (c.status === 'working') n.answering++
+    else if (c.status === 'waiting') n.waiting++
+    else if (c.bg > 0) n.background++
+  }
+  return n
+}
 
 setInterval(() => {
   for (const c of chats.values()) {

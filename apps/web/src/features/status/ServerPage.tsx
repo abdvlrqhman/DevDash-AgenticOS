@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowUpCircle, ChevronRight, DatabaseBackup } from 'lucide-react'
+import { ArrowUpCircle, ChevronRight, DatabaseBackup, RotateCw } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { StatusLight } from '@/components/app/brand'
 import { PageBody, PageHeader } from '@/components/app/page'
@@ -13,6 +13,8 @@ import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
 import { relativeTime } from '../claude/data'
 import { describeMemory } from '../claude/memory'
+import { waitsFor } from '../claude/agent-update'
+import { useRestartAgent } from '../claude/AgentUpdate'
 import { bytes } from '../files/FilesPage'
 import { Updates } from './Updates'
 
@@ -34,6 +36,7 @@ export function ServerPage() {
     onSuccess: () => { toast.success('Backup started. It takes a few seconds.'); setTimeout(() => void qc.invalidateQueries({ queryKey: ['status'] }), 8000) },
     onError: (e) => toast.error(e.message),
   })
+  const restart = useRestartAgent()
   const d = q.data
   return (
     <>
@@ -93,7 +96,16 @@ export function ServerPage() {
                 </Link>
                 {d.services.crashed.length > 0 && <Line label="Crashed" value={<span className="text-destructive">{d.services.crashed.join(', ')}</span>} />}
                 <Line label="Team browser" value={<Lit on={d.browser.running ? 'live' : 'idle'}>{d.browser.running ? 'Running' : 'Stopped'}</Lit>} />
-                {d.agents.map((a) => (
+                {d.agents.map((a) => a.update?.behind ? (
+                  // After a deploy: its agent still runs older code, until what it waits for finishes or someone restarts it.
+                  <div key={a.username}>
+                    <Line label={a.name} value={<span className="inline-flex items-center gap-2">
+                      <Lit on="idle">Waiting to update</Lit>
+                      {d.canAct && a.update.holds && <Button size="xs" variant="outline" disabled={restart.pending} onClick={() => void restart.ask(a.username, a.name)}><RotateCw />Restart now</Button>}
+                    </span>} />
+                    {a.update.holds && waitsFor(a.update.holds) && <p className="-mt-1.5 px-3 pb-2 text-right text-xs text-pretty text-muted-foreground">{waitsFor(a.update.holds).replace(/^./, (c) => c.toUpperCase())}.</p>}
+                  </div>
+                ) : (
                   <Line key={a.username} label={a.name} value={<Lit on={a.ok ? 'live' : 'error'}>{a.ok ? 'Server account ready' : 'Not responding'}</Lit>} />
                 ))}
               </Panel>

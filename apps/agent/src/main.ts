@@ -5,6 +5,7 @@
 // both ways ({d} data, {r} resize); `subscribe` keeps the connection open for events.
 import { execFile } from 'node:child_process'
 import { createServer, type Socket } from 'node:net'
+import { basename, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import * as claude from './claude.ts'
@@ -109,6 +110,13 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   hook: (r) => ((r.payload as { agent?: unknown })?.agent ? harness.cliHook(r.payload as Parameters<typeof harness.cliHook>[0]) : claude.hook(r.payload as Parameters<typeof claude.hook>[0]), { ok: true }),
   upgrade: () => {
     upgrading = true
+    return { ok: true }
+  },
+  // After a deploy the server compares this with its own release, to say when this agent still runs older code.
+  'agent.state': () => ({ release: RELEASE, upgrading, ...holds() }),
+  // "Restart now": the member chose to cut running answers short; the server resumes them once the new code is back.
+  'agent.restart': () => {
+    setTimeout(() => process.exit(0), 300) // once this answer is out; systemd starts the new code
     return { ok: true }
   },
   // The member's cloud storage remote (apps/agent/src/storage.ts): set up when they connect, removed when they disconnect.
@@ -314,8 +322,14 @@ async function handle(conn: Socket) {
 // Deploys ask agents to restart; wait until no Chat turn is running and no .zip is uploading or unpacking, so nobody's
 // Claude is cut off mid-answer and nobody's 20 GB upload dies halfway.
 let upgrading = false
+/** The release this agent's code came from (/opt/devdash/releases/<id>; node runs main.ts from its real path). */
+const RELEASE = basename(resolve(import.meta.dirname, '../../..'))
+function holds() {
+  const c = claude.busy(), h = harness.busy()
+  return { answering: c.answering + h.answering, waiting: c.waiting + h.waiting, background: c.background, uploads: projectBusy() }
+}
 setInterval(() => {
-  if (upgrading && !claude.busy() && !harness.busy() && !projectBusy()) process.exit(0) // systemd starts the new code
+  if (upgrading && !Object.values(holds()).some(Boolean)) process.exit(0) // systemd starts the new code
 }, 5_000).unref()
 
 // Apply the current tmux.conf and environment to an already running tmux server (no-op when none is running).

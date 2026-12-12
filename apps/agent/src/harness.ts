@@ -42,12 +42,13 @@ type Agent = {
   sessionParams?: (o: { rules: string; mcp: SessionOptions['mcp'] }) => Record<string, unknown>
   /**
    * Its own mode is part of its gate (Codex, Antigravity): checked, and kept, so a session doesn't run in any other (its
-   * own default may ask less than the member chose), and in Plan nothing edits.
+   * own default may ask less than the member chose), and in Plan its edits are refused.
    */
   strictMode?: boolean
   /**
-   * It asks only for what its mode doesn't already allow, not about every call (Codex: its sandbox decides the rest). So
-   * in Plan whatever it asks is refused, and it takes no teammate's turn: the guest gate wouldn't see most calls.
+   * It asks only for what its mode doesn't already allow, not about every call (Codex: its sandbox and the project's own
+   * rules decide the rest). So in Plan whatever it asks is refused, and it takes no teammate's turn: the guest gate
+   * wouldn't see most calls.
    */
   asksBeyondMode?: boolean
   /** false: not used for DevDash's own one-off jobs (complete), unless the member opened it to automations: Antigravity's terms; Codex can't be kept to no tools. */
@@ -73,6 +74,8 @@ type Agent = {
   explain?: (text: string, reply?: boolean) => string | null
   /** Something about this server that stops its sessions, for Agent setup (Antigravity: Google blocks the location). */
   blocked?: () => { country: string | null; at: string } | null
+  /** Whether its own sandbox runs commands on this server, for Agent setup (Codex). */
+  sandbox?: () => Promise<boolean | null>
 }
 /** ACP's quota pools (unstable quota/status), as agents report them: every value optional, none made up. */
 type Pool = {
@@ -94,7 +97,7 @@ export const AGENTS: Record<string, Agent> = {
     name: 'Codex', bin: codex.CODEX_BIN, installed: codex.installed, version: codex.version,
     profileNames: codex.profileNames, createProfile: codex.createProfile, profileEnv: codex.profileEnv, providers: codex.providers,
     sessionEnv: ({ rulesFile, mcp, permissionMode, cwd }) => ({ CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
-    strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp',
+    strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp', sandbox: codex.sandboxWorks,
     acpArgs: codex.acpArgs, cliArgs: codex.cliArgs, loginArgs: codex.loginArgs, signIns: codex.SIGN_INS, modeFor: codex.modeFor, commands: codex.COMMANDS,
   },
   // No CLI mode: its terminal app takes neither DevDash's rules and tools nor a mode that asks (`--mode default` isn't one).
@@ -875,7 +878,11 @@ export const snapshot = () => [...chats.values()].map((c) => ({
   pending: [...c.pending.values()].map(({ resolve: _, ...p }) => p),
 }))
 export const pendingFor = (id: string) => [...(chats.get(id)?.pending.values() ?? [])].map(({ resolve: _, ...p }) => p)
-export const busy = () => [...chats.values()].some((c) => c.status === 'working' || c.status === 'waiting')
+/** Sessions a restart onto new code waits for (main.ts): answering, or waiting for an answer. */
+export const busy = () => ({
+  answering: [...chats.values()].filter((c) => c.status === 'working').length,
+  waiting: [...chats.values()].filter((c) => c.status === 'waiting').length,
+})
 
 const commandCache = new Map<string, Command[]>()
 const modelCache = new Map<string, { at: number; models: { value: string; displayName: string; description?: string; group?: string }[] }>()
@@ -910,7 +917,10 @@ export async function agents() {
   return Promise.all(Object.entries(AGENTS).map(async ([harness, a]) => {
     if (!a.installed()) return { harness, installed: false, version: null, profiles: [] }
     const profiles = await Promise.all(a.profileNames().map(async (name) => ({ name, providers: await providersOf(harness, a, name) })))
-    return { harness, installed: true, version: await a.version(), profiles, providers: profiles.find((p) => p.name === 'default')?.providers ?? [], blocked: a.blocked?.() ?? null }
+    return {
+      harness, installed: true, version: await a.version(), profiles, providers: profiles.find((p) => p.name === 'default')?.providers ?? [],
+      blocked: a.blocked?.() ?? null, sandbox: (await a.sandbox?.()) ?? null,
+    }
   }))
 }
 

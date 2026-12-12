@@ -24,6 +24,7 @@ import { NativeSelect } from '@/components/app/native-select'
 import { Switch } from '@/components/ui/switch'
 import { projectsQuery, type SessionSharing } from '../work/data'
 import { useArchiveSession } from './ArchiveSession'
+import { AgentUpdateNotice } from './AgentUpdate'
 import { ModelField } from './ModelChoices'
 import type { ModelInfo } from './models'
 import { byFolder, commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, type PermissionMode, type Session } from './data'
@@ -53,6 +54,7 @@ export function SessionsPage() {
           <Button size="sm" onClick={() => setCreating(true)}><Plus />New</Button>
         </>} />
       <PageBody className="gap-10 py-6 md:py-8">
+        <AgentUpdateNotice />
         <ErrorAlert error={list.error} />
         {list.isPending && (
           <div className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-13 rounded-xl bg-surface-2" />)}</div>

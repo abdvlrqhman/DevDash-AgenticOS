@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
 import { readFileSync, readlinkSync, statfsSync, statSync } from 'node:fs'
 import { cpus, loadavg, uptime } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { Db } from '../../core/db.ts'
+import { AppError } from '../../core/http.ts'
 import { requestLine } from '../../core/unix.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { ServicesService } from '../services/service.ts'
@@ -14,6 +15,8 @@ const run = promisify(execFile)
 /** Google's release manifests for Antigravity's CLI, as its own installer reads them (antigravity.google/cli/install.sh). */
 const AGY_MANIFESTS = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
 const read = (path: string) => { try { return readFileSync(path, 'utf8') } catch { return null } }
+/** The release this server runs (/opt/devdash/releases/<id>, the real path it started from): agents should run it too. */
+export const RELEASE = basename(resolve(import.meta.dirname, '../../../../..'))
 
 /**
  * The newest release with a major version on GitHub's registry: for ghcr.io/m1k1o/neko/chromium and 3, the highest
@@ -53,6 +56,21 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
       const target = readlinkSync('/opt/devdash/current')
       return { id: target.split('/').pop() ?? target, since: Math.floor(statSync(target).mtimeMs / 1000) }
     } catch { return null }
+  }
+
+  type Holds = { answering: number; waiting: number; background: number; uploads: number }
+  /**
+   * Whether a member's agent still runs older code than this server after a deploy, and what it waits for before it
+   * restarts onto the new (apps/agent/src/main.ts). Null holds: an agent from before it could say, older by definition,
+   * which can't be restarted from here either.
+   */
+  async function agentUpdate(username: string, timeoutMs = 10_000): Promise<{ behind: boolean; holds: Holds | null }> {
+    const s = await agents.request<Partial<Holds> & { release?: string; upgrading?: boolean }>(username, { op: 'agent.state' }, timeoutMs)
+      .catch((err: Error) => { if (err.message === 'unknown op') return null; throw err })
+    const behind = s?.release !== RELEASE
+    // The deploy's request to restart can miss an agent (it was starting): asked again, it does update by itself.
+    if (behind && !s?.upgrading) void agents.request(username, { op: 'upgrade' }, 10_000).catch(() => {})
+    return { behind, holds: s && { answering: s.answering ?? 0, waiting: s.waiting ?? 0, background: s.background ?? 0, uploads: s.uploads ?? 0 } }
   }
   const helper = <T>(cmd: string, args?: Record<string, unknown>, timeoutMs = 15_000) => requestLine<{ ok: boolean; error?: string } & T>(join(runDir, 'helper.sock'), { cmd, args }, timeoutMs)
     .then((r) => { if (!r.ok) throw new Error(r.error ?? `${cmd} failed`); return r })
@@ -158,11 +176,11 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
     async get(admin: boolean) {
       const [agentStates, browserState] = await Promise.all([
         Promise.all((members.all() as { username: string; name: string }[]).map(async (m) => {
-          const [ok, memory] = await Promise.all([
-            agents.request(m.username, { op: 'terminals.list' }, 5000).then(() => true, () => false),
+          const [update, memory] = await Promise.all([
+            agentUpdate(m.username, 5000).catch(() => null),
             memoryHealth(agents, m.username, 5000).catch(() => null),
           ])
-          return { name: m.name, username: m.username, ok, memory }
+          return { name: m.name, username: m.username, ok: !!update, update, memory }
         })),
         browser.status().catch(() => ({ running: false })),
       ])
@@ -184,6 +202,20 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
         browser: browserState,
         canAct: admin,
       }
+    },
+
+    agentUpdate: (username: string) => agentUpdate(username),
+    /**
+     * "Restart now": a member's agent onto this server's code without waiting. Answers it was running are cut short and
+     * resumed when it's back (claude/service.ts reconcile; one waiting for an answer isn't). Only that member, or an admin
+     * for anyone.
+     */
+    async restartAgent(by: { username: string; role: string }, username: string) {
+      if (by.username !== username && by.role !== 'admin') throw new AppError(403, 'forbidden', "Only an admin can restart someone else's agent.")
+      if (!(members.all() as { username: string }[]).some((m) => m.username === username)) throw new AppError(404, 'not_found', 'There is no such member.')
+      await agents.request(username, { op: 'agent.restart' }, 10_000).catch((err: Error) => {
+        throw err.message === 'unknown op' ? new AppError(409, 'agent_too_old', 'This agent is from before it could be restarted from here. It updates by itself once its sessions finish.') : err
+      })
     },
 
     /** Admins: Claude Code to the latest version for everyone. Running sessions keep their version until they restart. */

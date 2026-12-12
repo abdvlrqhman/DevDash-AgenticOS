@@ -9,6 +9,13 @@ export function statusRoutes(status: StatusService, deploys: ReturnType<typeof d
   return new Hono<AuthEnv>()
     .use(mw.requireUser)
     .get('/', async (c) => c.json(await status.get(c.get('user').role === 'admin')))
+    // The member's own agent after a deploy: whether it still runs older code, and what it waits for. One that can't be
+    // reached (restarting, or no server here) has nothing to say, not an error on every page that asks.
+    .get('/agent', async (c) => c.json(await status.agentUpdate(c.get('user').username).catch(() => ({ behind: false, holds: null }))))
+    .post('/agents/:username/restart', async (c) => {
+      await status.restartAgent(c.get('user'), c.req.param('username'))
+      return c.json({ ok: true })
+    })
     .post('/claude-update', mw.requireAdmin, async (c) => {
       await status.updateClaude()
       return c.json({ ok: true })
