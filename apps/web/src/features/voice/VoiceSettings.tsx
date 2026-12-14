@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NativeSelect } from '@/components/app/native-select'
@@ -258,7 +259,7 @@ function Diagnostics() {
           </>
         )}
         <div>
-          <Button type="button" variant="outline" size="sm" disabled={!events.length} onClick={() => void navigator.clipboard.writeText(JSON.stringify({ turns: turns.map((e) => ({ at: e.at, ...(e.data as object) })), events: events.slice(-300) }))
+          <Button type="button" variant="outline" size="sm" disabled={!events.length} onClick={() => void writeClipboard(JSON.stringify({ turns: turns.map((e) => ({ at: e.at, ...(e.data as object) })), events: events.slice(-300) }))
             .then(() => toast.success('Copied: the last ten voice turns and today\'s voice events, timings only, no words or audio.'), (e: Error) => toast.error(e.message))}>
             Copy diagnostics
           </Button>

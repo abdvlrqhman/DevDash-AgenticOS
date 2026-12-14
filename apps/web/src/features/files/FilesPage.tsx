@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
@@ -161,7 +162,7 @@ export function FilesPage() {
                           <DropdownMenuContent align="end">
                             {!e.dir && <DropdownMenuItem asChild><a href={`/api/files/download?${new URLSearchParams({ path: p })}`} download={e.name}><Download />Download</a></DropdownMenuItem>}
                             {!e.dir && <DropdownMenuItem onSelect={() => setSharing(p)}><Link2 />Share link</DropdownMenuItem>}
-                            <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(p).then(() => toast.success('Path copied'))}><Copy />Copy path</DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => void writeClipboard(p).then(() => toast.success('Path copied'))}><Copy />Copy path</DropdownMenuItem>
                             <DropdownMenuItem onSelect={() => setRenaming(e)}><Pencil />Rename</DropdownMenuItem>
                             <DropdownMenuSeparator />
                             <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(e)}><Trash2 />Delete</DropdownMenuItem>
@@ -263,7 +264,7 @@ export function ShareDialog({ path, onClose }: { path: string; onClose: () => vo
         <div className="flex flex-col gap-3 pb-2">
           <div className="flex gap-2">
             <Input readOnly value={share.url} className="h-10 font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
-            <Button className="h-10" onClick={() => void navigator.clipboard.writeText(share.url).then(() => toast.success('Link copied'))}><Copy />Copy</Button>
+            <Button className="h-10" onClick={() => void writeClipboard(share.url).then(() => toast.success('Link copied'))}><Copy />Copy</Button>
           </div>
           <p className="text-xs text-muted-foreground">{bytes(share.size)}{share.hasPassword ? ', password protected' : ''}{share.expiresAt ? `, works until ${new Date(share.expiresAt * 1000).toLocaleString()}` : ''}.</p>
         </div>
@@ -316,7 +317,7 @@ function ShareLinks() {
               {bytes(s.size)}, {s.downloads}{s.maxDownloads ? ` of ${s.maxDownloads}` : ''} {s.downloads === 1 ? 'download' : 'downloads'}, {s.active ? (s.expiresAt ? `works until ${new Date(s.expiresAt * 1000).toLocaleDateString()}` : 'no expiry') : 'no longer works'}, by {s.creator} {relativeTime(s.createdAt)}
             </span>
           </span>
-          {s.active && <Button size="icon-sm" variant="ghost" aria-label="Copy link" onClick={() => void navigator.clipboard.writeText(s.url).then(() => toast.success('Link copied'))}><Copy /></Button>}
+          {s.active && <Button size="icon-sm" variant="ghost" aria-label="Copy link" onClick={() => void writeClipboard(s.url).then(() => toast.success('Link copied'))}><Copy /></Button>}
           <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={revoke.isPending} onClick={() => revoke.mutate(s.id)}>Turn off</Button>
         </li>
       ))}

@@ -16,6 +16,7 @@ import { setTheme, useTheme, type ThemePref } from '@/lib/theme'
 import { CodeInput, ErrorAlert } from '../auth/LoginPage'
 import { NtfyPanel } from '../notifications/Ntfy'
 import { AvatarCropDialog } from './AvatarCrop'
+import { TokenUsage } from './TokenUsage'
 import { NotificationsPanel } from '../notifications/Notifications'
 import { GitHubConnection } from '../work/GitHub'
 import { voiceReturn } from '../voice/VoiceMode'
@@ -106,6 +107,9 @@ export function AccountPage() {
       <PageHeader title="Account" />
       <PageBody className="gap-12 py-8 md:py-12">
         <Profile />
+        <Panel title="Token usage" description="What your agents used, by agent, model, where it ran and project. Only you see yours.">
+          <TokenUsage />
+        </Panel>
         <Panel title="Notifications" description="Choose what DevDash tells you about. These apply to all your devices.">
           <NotificationsPanel />
         </Panel>

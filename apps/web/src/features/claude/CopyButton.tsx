@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { toast } from '@/lib/toast'
@@ -6,7 +7,7 @@ import { cn } from '@/lib/utils'
 
 /** Puts `text` on the clipboard; says so when the browser refuses. */
 export const copyText = (text: string): Promise<boolean> =>
-  navigator.clipboard.writeText(text).then(() => true, () => { toast.error("Couldn't copy"); return false })
+  writeClipboard(text).then(() => true, () => { toast.error("Couldn't copy"); return false })
 
 /** Copies `text`; the icon turns into a tick for a moment. Used on messages, replies and code blocks. */
 export function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {

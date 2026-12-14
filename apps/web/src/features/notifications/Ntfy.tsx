@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BellRing, Check, Copy, ExternalLink, RefreshCw } from 'lucide-react'
@@ -14,7 +15,7 @@ const statusQuery = { queryKey: ['notifications', 'ntfy'], queryFn: () => unwrap
 
 function CopyValue({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
-  const copy = () => void navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })
+  const copy = () => void writeClipboard(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })
   return (
     <div className="flex items-center gap-2">
       <Input readOnly aria-label={label} value={value} className="h-10 font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />

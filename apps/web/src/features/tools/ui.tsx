@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -32,7 +33,7 @@ export function CopyButton({ value, className, label = 'Copy', size = 'sm', vari
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const copy = useCallback(() => {
     if (!value) return
-    void navigator.clipboard.writeText(value).then(() => {
+    void writeClipboard(value).then(() => {
       setDone(true)
       clearTimeout(timer.current)
       timer.current = setTimeout(() => setDone(false), 1400)

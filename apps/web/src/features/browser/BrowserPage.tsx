@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, Globe, Maximize, Power, UserPlus } from 'lucide-react'
@@ -93,14 +94,14 @@ function Invites({ onClose }: { onClose: () => void }) {
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ['browser', 'invites'] })
       setLabel('')
-      void navigator.clipboard.writeText(r.invite.url).then(() => toast.success('Invite link copied'), () => {})
+      void writeClipboard(r.invite.url).then(() => toast.success('Invite link copied'), () => {})
     },
   })
   const revoke = useMutation({
     mutationFn: (id: number) => unwrap(api.api.browser.invites[':id'].$delete({ param: { id: String(id) } })),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['browser', 'invites'] }),
   })
-  const copy = (u: string) => void navigator.clipboard.writeText(u).then(() => toast.success('Invite link copied'))
+  const copy = (u: string) => void writeClipboard(u).then(() => toast.success('Invite link copied'))
   return (
     <ResponsiveDialog open onOpenChange={(v) => !v && onClose()} title="Invite people to watch"
       description="Anyone with the link sees the shared browser live, without a DevDash account. They can't control it or reach anything else in DevDash.">

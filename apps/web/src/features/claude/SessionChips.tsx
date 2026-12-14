@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { BadgeCheck, Copy, ExternalLink, Eye, Network, Smartphone, Zap } from 'lucide-react'
@@ -213,7 +214,7 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
             ) : s.remoteUrl ? (
               <div className="mt-3 flex gap-2">
                 <Button size="sm" className="flex-1" onClick={() => openExternal(s.remoteUrl!)}><ExternalLink />Open in Claude</Button>
-                <Button size="sm" variant="outline" aria-label="Copy link" onClick={() => void navigator.clipboard.writeText(s.remoteUrl!).then(() => toast.success('Link copied'))}><Copy /></Button>
+                <Button size="sm" variant="outline" aria-label="Copy link" onClick={() => void writeClipboard(s.remoteUrl!).then(() => toast.success('Link copied'))}><Copy /></Button>
               </div>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">{s.mode === 'cli' ? 'On in the CLI. The link shows in the terminal.' : 'Connects when Claude next starts in this session.'}</p>

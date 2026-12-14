@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
@@ -97,7 +98,7 @@ function ProjectPageView() {
         )}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <button className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-full px-2 py-1 transition-colors duration-150 hover:bg-surface hover:text-foreground"
-            title="Copy the path" onClick={() => void navigator.clipboard.writeText(p.path).then(() => toast.success('Path copied'))}>
+            title="Copy the path" onClick={() => void writeClipboard(p.path).then(() => toast.success('Path copied'))}>
             <Copy className="size-3.5 shrink-0" /><span className="truncate font-mono">{p.path}</span>
           </button>
           {p.repoUrl && <span>{p.fetchedAt ? `Fetched ${relativeTime(p.fetchedAt)}` : 'Not fetched yet'}, every 5 minutes</span>}

@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from '@tanstack/react-router'
@@ -96,7 +97,7 @@ function AcceptForm({ token, invite, onDone }: { token: string; invite: Invite; 
             {qr && <img src={qr} alt="QR code for your authenticator app" className="mx-auto hidden size-40 rounded-xl bg-white p-1.5 md:block" />}
             <div className="flex items-center gap-2 rounded-xl bg-background py-1.5 pr-1.5 pl-3">
               <code className="flex-1 font-mono text-xs break-words text-muted-foreground">{invite.totpSecret.match(/.{1,4}/g)!.join(' ')}</code>
-              <Button type="button" size="sm" variant="ghost" onClick={() => navigator.clipboard.writeText(invite.totpSecret).then(() => setCopied(true))}>
+              <Button type="button" size="sm" variant="ghost" onClick={() => writeClipboard(invite.totpSecret).then(() => setCopied(true))}>
                 {copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy key'}
               </Button>
             </div>
@@ -135,7 +136,7 @@ function BackupCodes({ codes, space }: { codes: string[]; space: string }) {
         </ul>
         <div className="mt-4 grid grid-cols-2 gap-2">
           <Button variant="outline" className="h-10 bg-background hover:bg-background/70" onClick={download}><Download />Download</Button>
-          <Button variant="outline" className="h-10 bg-background hover:bg-background/70" onClick={() => navigator.clipboard.writeText(text).then(() => setSaved(true))}><Copy />Copy</Button>
+          <Button variant="outline" className="h-10 bg-background hover:bg-background/70" onClick={() => writeClipboard(text).then(() => setSaved(true))}><Copy />Copy</Button>
         </div>
         <Button size="lg" className="mt-3 h-10 w-full" disabled={!saved} onClick={() => navigate({ to: '/' })}>
           {saved ? 'Continue to DevDash' : 'Download or copy the codes first'}

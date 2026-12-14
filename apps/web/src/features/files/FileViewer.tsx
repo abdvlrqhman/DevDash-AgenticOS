@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -87,7 +88,7 @@ export function FileViewer({ file, username, onClose, onOpen }: { file: FileRef 
             {kind === 'markdown' && <Toggle size="sm" pressed={source} onPressedChange={setSource} aria-label="Show the source"><Code />Source</Toggle>}
             {(kind === 'text' || (kind === 'markdown' && source)) && <Toggle size="sm" pressed={wrap} onPressedChange={setWrap} aria-label="Wrap long lines"><WrapText />Wrap</Toggle>}
             <span className="flex-1" />
-            <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(path).then(() => toast.success('Path copied'))}><Copy />Copy path</Button>
+            <Button size="sm" variant="ghost" onClick={() => void writeClipboard(path).then(() => toast.success('Path copied'))}><Copy />Copy path</Button>
             <Button size="sm" variant="ghost" asChild><a href={download(path)} download={nameOf(path)}><Download />Download</a></Button>
             <Button size="sm" variant="ghost" asChild>
               <Link to="/files" search={{ path: folderOf(path) }} onClick={onClose}><FolderOpen /><span className="hidden sm:inline">Open in Files</span><span className="sm:hidden">Files</span></Link>

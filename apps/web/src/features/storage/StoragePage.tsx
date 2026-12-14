@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
@@ -187,7 +188,7 @@ function HowClaudeUsesIt() {
 /** A read-only value with a copy button (addresses to paste into Google Cloud). */
 function CopyField({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
-  const copy = () => void navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })
+  const copy = () => void writeClipboard(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })
   return (
     <div className="flex items-center gap-2">
       <Input readOnly aria-label={label} value={value} className="h-10 border-transparent bg-background font-mono text-xs dark:bg-background" onFocus={(e) => e.currentTarget.select()} />

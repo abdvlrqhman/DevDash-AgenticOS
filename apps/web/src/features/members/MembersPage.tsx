@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { UserAvatar } from '@/components/app/user-avatar'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -135,7 +136,7 @@ function InviteDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
     e.preventDefault()
     invite.mutate()
   }
-  const copy = (link: string) => navigator.clipboard.writeText(link).then(() => { setCopied(true); toast.success('Invite link copied') })
+  const copy = (link: string) => writeClipboard(link).then(() => { setCopied(true); toast.success('Invite link copied') })
 
   return (
     <ResponsiveDialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) reset() }}

@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
@@ -156,7 +157,7 @@ function ShareArtifact({ slug, artifact, runNumber, onClose }: { slug: string; a
       {s ? (
         <div className="flex gap-2 pb-2">
           <Input readOnly value={s.url} className="h-10 font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
-          <Button className="h-10" onClick={() => void navigator.clipboard.writeText(s.url).then(() => toast.success('Link copied'))}><Copy />Copy</Button>
+          <Button className="h-10" onClick={() => void writeClipboard(s.url).then(() => toast.success('Link copied'))}><Copy />Copy</Button>
         </div>
       ) : (
         <form onSubmit={(e) => { e.preventDefault(); share.mutate() }}>

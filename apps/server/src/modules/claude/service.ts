@@ -1,3 +1,4 @@
+import { tokenUsage, type TokenWindow } from './tokens.ts'
 import { randomUUID } from 'node:crypto'
 import { transaction, type Db } from '../../core/db.ts'
 import type { Hub } from '../../core/hub.ts'
@@ -940,6 +941,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
 
     /** This session's own usage so far (cost + tokens + turns). Same visibility as any other session read. */
     sessionUsage: (user: User, id: string) => (find(user, id), sumTurns(repo.turns(id))),
+    /** The member's own token use over the last `days` days, bucketed by day in their time zone `tz`. */
+    tokens: (user: User, days: TokenWindow, tz: string) => tokenUsage(db, user.id, days, tz),
 
     async create(user: User, input: {
       prompt: string; images: Image[]; cwd: string; profile: string; model: string | null; effort: string | null

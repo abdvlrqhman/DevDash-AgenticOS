@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { AppError, json, query } from '../../core/http.ts'
 import type { AuthEnv, authMiddleware } from '../auth/routes.ts'
 import type { User } from '../auth/repo.ts'
+import { validTz } from '../../core/schedule.ts'
+import type { TokenWindow } from './tokens.ts'
 import { ADVISORS, EFFORTS, GUEST_CAPS, HARNESSES, PERMISSION_MODES, type ClaudeService } from './service.ts'
 
 const MB = 1024 * 1024
@@ -157,6 +159,10 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     .get('/commands', query(z.object({ profile: z.string().max(21).default('default'), harness: Harness.default('claude') })), async (c) =>
       c.json(await claude.commands(c.get('user'), c.req.valid('query').profile, c.req.valid('query').harness)))
     .get('/profiles', async (c) => c.json(await claude.profiles(c.get('user'))))
+    .get('/tokens', query(z.object({ days: z.enum(['7', '30', '90', '365']).transform((d) => Number(d) as TokenWindow), tz: z.string().max(64).refine(validTz).default('UTC') })), (c) => {
+      const { days, tz } = c.req.valid('query')
+      return c.json({ usage: claude.tokens(c.get('user'), days, tz) })
+    })
     .get('/usage/:profile', query(z.object({ harness: Harness.default('claude') })), async (c) =>
       c.json({ usage: await claude.usage(c.get('user'), c.req.param('profile'), c.req.valid('query').harness) }))
     .post('/signin-callback', json(z.object({ url: z.string().min(1).max(4000) })), async (c) => c.json(await claude.finishSignIn(c.get('user'), c.req.valid('json').url)))

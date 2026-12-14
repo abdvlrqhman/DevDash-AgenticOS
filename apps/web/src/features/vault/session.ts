@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useSyncExternalStore } from 'react'
 
 /**
@@ -118,6 +119,6 @@ export const useVault = () => useSyncExternalStore(vault.subscribe, vault.get)
 
 /** Copies a secret and clears the clipboard 30 seconds later (best effort: browsers only allow it while focused). */
 export async function copySecret(value: string) {
-  await navigator.clipboard.writeText(value)
+  await writeClipboard(value)
   setTimeout(() => { if (document.hasFocus()) void navigator.clipboard.writeText('').catch(() => {}) }, 30_000)
 }

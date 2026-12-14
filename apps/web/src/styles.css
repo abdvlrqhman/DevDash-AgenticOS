@@ -51,6 +51,11 @@
   /* Panels sit one tone step off the ground, and step again under the pointer: no hairlines, no resting shadows. */
   --surface: oklch(0.966 0 0);
   --surface-2: oklch(0.94 0 0);
+  /* Chart series in fixed order (one per coding agent), checked for colour-blind separation on --surface in each mode. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
 }
 
 .dark {
@@ -91,6 +96,10 @@
   --logo-bg: oklch(0.32 0 0);
   --surface: oklch(0.192 0 0);
   --surface-2: oklch(0.232 0 0);
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
 }
 
 @theme inline {

@@ -1,3 +1,4 @@
+import { writeClipboard } from '@/lib/clipboard'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -134,7 +135,7 @@ export function TerminalView({ path, onStatus, onMods, ref }: {
     const copySelection = () => {
       const text = term.getSelection()
       if (!text) return false
-      void navigator.clipboard.writeText(text)
+      void writeClipboard(text)
       term.clearSelection()
       return true
     }
@@ -202,7 +203,7 @@ function SelectText({ text, onDone }: { text: string; onDone: () => void }) {
   useEffect(() => { pre.current?.scrollTo(0, pre.current.scrollHeight) }, [])
   const copy = () => {
     const sel = window.getSelection()?.toString()
-    void navigator.clipboard.writeText(sel || text).then(onDone, () => {})
+    void writeClipboard(sel || text).then(onDone, () => {})
   }
   return (
     <div className="absolute inset-0 z-10 flex flex-col bg-term-bg">
