@@ -247,15 +247,18 @@ test('a new project only on the member\'s own word: made like the Projects page 
   // Straight on: a session in the new project.
   const s = await rpc('ann', 'session_create', id, { prompt: 'Set up the repo with a README.', project: 'shop-app', worktree: false }) as { project: string; folder: string }
   assert.deepEqual([s.project, s.folder], ['shop-app', '/srv/devdash/projects/shop-app'])
-  // Codex and Antigravity run only by their owner's hand: Hamasa doesn't start them.
-  for (const agent of ['codex', 'antigravity']) await assert.rejects(rpc('ann', 'session_create', id, { prompt: 'Look around.', agent }), /agent is one of/)
-  // Unless she let teammates and automations use them.
-  claude.setOpen(ann, 'antigravity', true)
-  assert.equal(session((await rpc('ann', 'session_create', id, { prompt: 'Look around.', agent: 'antigravity', folder: '~' }) as { id: string }).id).harness, 'antigravity')
-  claude.setOpen(ann, 'antigravity', false)
+  // Codex and Antigravity run only by their owner's hand: Ann asking for one in this chat is hers, so Hamasa starts it.
+  for (const agent of ['codex', 'antigravity']) {
+    assert.equal(session((await rpc('ann', 'session_create', id, { prompt: 'Look around.', agent, folder: '~' }) as { id: string }).id).harness, agent)
+  }
 
   // Once her turn is over, the next one isn't hers until she writes again.
   quiet()
+  // Then Hamasa on its own doesn't start them, unless she let teammates and automations use them.
+  for (const agent of ['codex', 'antigravity']) await assert.rejects(rpc('ann', 'session_create', id, { prompt: 'Look around.', agent }), /agent is one of: claude, opencode\. .* starts from here only when they ask/)
+  claude.setOpen(ann, 'antigravity', true)
+  assert.equal(session((await rpc('ann', 'session_create', id, { prompt: 'Look around.', agent: 'antigravity', folder: '~' }) as { id: string }).id).harness, 'antigravity')
+  claude.setOpen(ann, 'antigravity', false)
   await assert.rejects(create({ name: 'Another' }), /Only Ann/)
 
   // A teammate's message, even typed, never counts as hers; nor does her agent writing to a session for her.
