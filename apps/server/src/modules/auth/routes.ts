@@ -50,6 +50,11 @@ const AcceptInput = z.object({
   code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
 })
 
+const ResetInput = z.object({
+  password: z.string().min(1).max(256),
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+})
+
 const EmailInput = z.object({
   password: z.string().min(1).max(256),
   email: z.email().max(254),
@@ -89,6 +94,12 @@ export function authRoutes(auth: AuthService, mw: ReturnType<typeof authMiddlewa
     .post('/invites/:token', json(AcceptInput), async (c) => {
       const r = await auth.acceptInvite(c.req.param('token'), c.req.valid('json'), meta(c))
       onUserChanged(r.user)
+      setSessionCookie(c, r.token, false)
+      return c.json({ user: r.user, backupCodes: r.backupCodes })
+    })
+    .get('/resets/:token', (c) => c.json(auth.getReset(c.req.param('token'))))
+    .post('/resets/:token', json(ResetInput), async (c) => {
+      const r = await auth.redeemReset(c.req.param('token'), c.req.valid('json'), meta(c))
       setSessionCookie(c, r.token, false)
       return c.json({ user: r.user, backupCodes: r.backupCodes })
     })

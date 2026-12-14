@@ -235,7 +235,7 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
       voice.memberRemoved(id)
       avatars.remove(id)
       void storage.memberRemoved(id).catch((err) => console.error('storage: forgetting a removed member:', err))
-    }, avatars))
+    }, avatars, (id, title, body) => void notifications.notify(id, 'needs_you', { title, body }, true).catch(() => {})))
     .route('/api/terminals', terminalsRoutes(terms, auth, mw, provisioning, ip))
     .route('/api/claude', claudeRoutes(claude, mw, (u, id, text) => delegation.mention(u, id, text)))
     .route('/api/delegation', delegationRoutes(delegation, mw))

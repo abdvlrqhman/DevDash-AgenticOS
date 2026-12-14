@@ -109,6 +109,7 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     .get('/sessions/:id/messages', query(z.object({ before: z.string().max(64).optional() })), async (c) =>
       c.json(await claude.history(c.get('user'), c.req.param('id'), c.req.valid('query').before)))
     .get('/sessions/:id/usage', (c) => c.json({ usage: claude.sessionUsage(c.get('user'), c.req.param('id')) }))
+    .get('/sessions/:id/limits', async (c) => c.json({ usage: await claude.sessionLimits(c.get('user'), c.req.param('id')) }))
     // By the Agent step's tool_use id, or by a background task's id (which is its subagent's id).
     .get('/sessions/:id/subagent', query(z.object({ toolUseId: z.string().min(1).max(100).optional(), agentId: z.string().regex(/^[\w-]{1,64}$/).optional() })
       .refine((q) => !!(q.toolUseId || q.agentId), 'toolUseId or agentId is required')), async (c) =>

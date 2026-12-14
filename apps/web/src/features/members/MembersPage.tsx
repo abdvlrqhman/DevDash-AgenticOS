@@ -2,12 +2,13 @@ import { writeClipboard } from '@/lib/clipboard'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { UserAvatar } from '@/components/app/user-avatar'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Copy, UserPlus, Ellipsis, Mail, UserMinus } from 'lucide-react'
+import { Check, Copy, UserPlus, Ellipsis, KeyRound, Mail, UserMinus } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { PageBody, PageHeader } from '@/components/app/page'
 import { ResponsiveDialog } from '@/components/app/responsive-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -25,6 +26,7 @@ export function MembersPage() {
   const { data, error } = useQuery(membersQuery)
   const [inviting, setInviting] = useState(false)
   const [removing, setRemoving] = useState<{ id: number; name: string } | null>(null)
+  const [resetting, setResetting] = useState<{ id: number; name: string } | null>(null)
   const users = (data?.users ?? []).filter((u) => !u.disabled_at)
 
   return (
@@ -62,6 +64,7 @@ export function MembersPage() {
                       <Button size="icon-sm" variant="ghost" className="-mr-1.5 self-start hover:bg-surface-2 dark:hover:bg-surface-2" aria-label={`Options for ${u.name}`}><Ellipsis /></Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      <DropdownMenuItem onSelect={() => setResetting({ id: u.id, name: u.name })}><KeyRound />Reset sign-in…</DropdownMenuItem>
                       <DropdownMenuItem variant="destructive" onSelect={() => setRemoving({ id: u.id, name: u.name })}><UserMinus />Remove from the team</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -90,6 +93,7 @@ export function MembersPage() {
         )}
       </PageBody>
       {removing && <RemoveMember member={removing} onClose={() => setRemoving(null)} />}
+      {resetting && <ResetSignIn member={resetting} onClose={() => setResetting(null)} />}
       {me.role === 'admin' && <InviteDialog open={inviting} onOpenChange={setInviting} />}
     </>
   )
@@ -196,6 +200,39 @@ function RemoveMember({ member, onClose }: { member: { id: number; name: string 
           <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate()}>Remove {member.name.split(' ')[0]}</Button>
         </div>
       </div>
+    </ResponsiveDialog>
+  )
+}
+
+/** A one-time link for a member who can't sign in; the admin sends it to them privately (DevDash sends no email). */
+function ResetSignIn({ member, onClose }: { member: { id: number; name: string }; onClose: () => void }) {
+  const [resetTotp, setResetTotp] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const reset = useMutation({ mutationFn: () => unwrap(api.api.members[':id'].reset.$post({ param: { id: String(member.id) }, json: { resetTotp } })) })
+  const copy = (link: string) => writeClipboard(link).then(() => { setCopied(true); toast.success('Reset link copied') })
+  return (
+    <ResponsiveDialog open onOpenChange={(v) => !v && onClose()} title={reset.data ? `Reset link for ${member.name}` : `Reset ${member.name}'s sign-in?`}
+      description={reset.data
+        ? `Send it to ${member.name} privately. It works once, expires in 24 hours, and replaces any earlier link.`
+        : `${member.name} sets a new password with a one-time link and is signed out everywhere. They're told you made it.`}>
+      {reset.data ? (
+        <div className="flex flex-col gap-3">
+          <code className="block rounded-xl bg-surface px-3 py-2.5 font-mono text-xs break-all">{reset.data.link}</code>
+          <Button onClick={() => copy(reset.data.link)}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy link'}</Button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <label className="flex items-start gap-3 rounded-xl bg-surface p-3.5 text-sm text-pretty">
+            <Checkbox checked={resetTotp} onCheckedChange={(v) => setResetTotp(v === true)} className="mt-0.5" />
+            <span>Also reset two-step sign-in<span className="block text-xs text-muted-foreground">Only if they lost their authenticator. Otherwise the link also needs a code from it, so the link alone can't open their account.</span></span>
+          </label>
+          <ErrorAlert error={reset.error} />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={onClose}>Cancel</Button>
+            <Button disabled={reset.isPending} onClick={() => reset.mutate()}>Create reset link</Button>
+          </div>
+        </div>
+      )}
     </ResponsiveDialog>
   )
 }

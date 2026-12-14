@@ -562,6 +562,13 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     const name = model ?? `${agentName(harness)}'s default model`
     throw new AppError(400, 'bad_effort', levels.length ? `${effort} isn't one of ${name}'s effort levels. Choose ${levels.join(', ')} or Auto.` : `${name} has no separate effort control: it runs on Auto.`)
   }
+  /** Plan limits of a member's profile: Claude's /usage, or another agent's as it reports them, in its shape. */
+  const planUsage = async (username: string, profile: string, harness: Harness) =>
+    (await agents.request<{ usage: unknown }>(username, { op: 'claude.usage', profile, ...(harness !== 'claude' ? { harness } : {}) }, 45_000)).usage as {
+      plan: string | null
+      available: boolean
+      limits: Record<string, { utilization: number | null; resets_at: string | null } | { display_name: string; utilization: number | null; resets_at: string | null }[] | { is_enabled: boolean; monthly_limit: number | null; used_credits: number | null; utilization: number | null; currency?: string | null } | null> | null
+    }
   function requireSend(user: User, s: SessionRow) {
     if (!canSend(user, s)) throw new AppError(403, 'forbidden', 'Only the owner can send messages in this session.')
   }
@@ -1526,12 +1533,18 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     commands: (user: User, profile: string, harness: Harness = 'claude') =>
       agents.request<{ commands: unknown[]; models: unknown[] }>(user.username, { op: 'claude.commands', profile, ...(harness !== 'claude' ? { harness } : {}) }),
     /** Plan limits of one of the member's own profiles: Claude's /usage, or another agent's as it reports them, in its shape. */
-    usage: async (user: User, profile: string, harness: Harness = 'claude') =>
-      (await agents.request<{ usage: unknown }>(user.username, { op: 'claude.usage', profile, ...(harness !== 'claude' ? { harness } : {}) }, 45_000)).usage as {
-        plan: string | null
-        available: boolean
-        limits: Record<string, { utilization: number | null; resets_at: string | null } | { display_name: string; utilization: number | null; resets_at: string | null }[] | { is_enabled: boolean; monthly_limit: number | null; used_credits: number | null; utilization: number | null; currency?: string | null } | null> | null
-      },
+    usage: (user: User, profile: string, harness: Harness = 'claude') => planUsage(user.username, profile, harness),
+    /**
+     * The plan limits a session runs on, its owner's, for whoever may send in it (their messages spend that plan); not
+     * for people who only watch. Only the session's own profile, and not the owner's extra-usage spending.
+     */
+    async sessionLimits(user: User, id: string) {
+      const s = find(user, id)
+      requireSend(user, s)
+      const u = await planUsage(s.owner_username, s.profile, harnessOf(s.harness))
+      if (s.owner_id === user.id || !u.limits) return u
+      return { ...u, limits: Object.fromEntries(Object.entries(u.limits).filter(([, v]) => !(v && !Array.isArray(v) && 'used_credits' in v))) }
+    },
     /** The member's Claude profiles, whether the other agents are installed (and set up for them), and their defaults. */
     profiles: async (user: User) => {
       const r = await agents.request<{ profiles: unknown[]; agents?: AgentInfo[] }>(user.username, { op: 'claude.profiles' })

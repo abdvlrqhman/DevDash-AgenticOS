@@ -408,7 +408,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
             </div>
           </div>
         </div>
-        {!embedded && <SessionAside s={s} blocks={blocks} isOwner={isOwner} />}
+        {!embedded && <SessionAside s={s} blocks={blocks} isOwner={isOwner} canSend={canSend} />}
         </div>
       )}
       <Comments id={id} open={commentsOpen} onOpenChange={setCommentsOpen} me={me.id} />
@@ -417,9 +417,10 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
       {isOwner && <RenameDialog open={settings} onOpenChange={setSettings} s={s} onSave={(title) => update.mutate({ title })} />}
       {isOwner && <TailnetDialog open={tailnet} onOpenChange={setTailnet} s={s} onUpdate={(v) => update.mutateAsync(v)} />}
       {isOwner && <ShareDialog open={share} onOpenChange={setShare} s={s} me={me.id} people={info.data!.people} writers={info.data!.writers} onSaved={() => void info.refetch()} />}
-      {isOwner && (
-        <ResponsiveDialog open={usage} onOpenChange={setUsage} title="Usage" description={USAGE_NOTE[harnessOf(s)]}>
-          <PlanUsage profile={s.profile} harness={harnessOf(s)} sessionId={s.id} className="pb-2 text-sm" />
+      {(isOwner || canSend) && (
+        <ResponsiveDialog open={usage} onOpenChange={setUsage} title="Usage"
+          description={isOwner ? USAGE_NOTE[harnessOf(s)] : `This session's own usage${HARNESS[harnessOf(s)].planLimits ? `, and ${s.owner.name}'s plan limits it runs on` : ''}. Your messages here use ${s.owner.name}'s account.`}>
+          <PlanUsage profile={s.profile} harness={harnessOf(s)} sessionId={s.id} owner={isOwner ? undefined : s.owner.name} className="pb-2 text-sm" />
         </ResponsiveDialog>
       )}
     </div>
@@ -498,7 +499,7 @@ function Elapsed({ since }: { since?: number }) {
 }
 
 /** Wide screens: what Claude is doing at a glance, beside the conversation. */
-function SessionAside({ s, blocks, isOwner }: { s: Session; blocks: ReturnType<typeof buildTranscript>; isOwner: boolean }) {
+function SessionAside({ s, blocks, isOwner, canSend }: { s: Session; blocks: ReturnType<typeof buildTranscript>; isOwner: boolean; canSend: boolean }) {
   const { todos, files } = useMemo(() => sessionFacts(blocks), [blocks])
   const services = useQuery(servicesQuery).data?.services.filter((x) => x.session?.id === s.id) ?? []
   const done = todos.filter((t) => t.status === 'completed').length
@@ -547,10 +548,10 @@ function SessionAside({ s, blocks, isOwner }: { s: Session; blocks: ReturnType<t
           </ul>
         ) : <p className="text-muted-foreground">Nothing yet.</p>}
       </section>
-      {isOwner && (
+      {(isOwner || canSend) && (
         <section className="flex flex-col gap-2">
           <h2 className="font-medium">Usage</h2>
-          <PlanUsage profile={s.profile} harness={harnessOf(s)} sessionId={s.id} />
+          <PlanUsage profile={s.profile} harness={harnessOf(s)} sessionId={s.id} owner={isOwner ? undefined : s.owner.name} />
         </section>
       )}
       <section className="flex flex-col gap-2">
@@ -755,6 +756,7 @@ function SessionMenu({ s, isOwner, canSend, access, onUpdate, onShare, onRename,
             {access === 'full' ? '; you have full access.' : canSend ? `; you can ask it, and ${s.owner.name} approves anything that uses their access.` : '.'}
           </p>
         )}
+        {!isOwner && canSend && <DropdownMenuItem onSelect={onUsage}><Gauge />Usage</DropdownMenuItem>}
         <DropdownMenuSeparator />
         <PinMenuItem kind="session" id={s.id} />
         <DropdownMenuItem asChild><Link to="/sessions/setup">Agent setup</Link></DropdownMenuItem>

@@ -11,7 +11,10 @@ const InviteInput = z.object({
   role: z.enum(['admin', 'member']),
 })
 
-export function membersRoutes(auth: AuthService, mw: ReturnType<typeof authMiddleware>, ip: (c: Context) => string, origin: string, onRemoved: (userId: number) => void, avatars: AvatarsService) {
+const ResetInput = z.object({ resetTotp: z.boolean() })
+
+export function membersRoutes(auth: AuthService, mw: ReturnType<typeof authMiddleware>, ip: (c: Context) => string, origin: string, onRemoved: (userId: number) => void, avatars: AvatarsService,
+  tell: (userId: number, title: string, body: string) => void) {
   return new Hono<AuthEnv>()
     .use(mw.requireUser)
     .get('/', (c) => {
@@ -41,6 +44,14 @@ export function membersRoutes(auth: AuthService, mw: ReturnType<typeof authMiddl
     .post('/invites', mw.requireAdmin, json(InviteInput), (c) => {
       const { token } = auth.createInvite(c.req.valid('json'), c.get('user').id, ip(c))
       return c.json({ link: `${origin}/invite/${token}` })
+    })
+    .post('/:id/reset', mw.requireAdmin, json(ResetInput), (c) => {
+      const { resetTotp } = c.req.valid('json')
+      const { token, user } = auth.createReset(c.get('user'), Number(c.req.param('id')), resetTotp, ip(c))
+      // Never silent: the member hears of it on their devices, so a link they didn't ask for doesn't go unnoticed.
+      tell(user.id, `${c.get('user').name} made a sign-in reset link for you`,
+        `It sets a new password${resetTotp ? ' and a new authenticator' : ''} and signs you out everywhere. If you didn't ask for it, tell another admin.`)
+      return c.json({ link: `${origin}/reset/${token}` })
     })
     .post('/:id/remove', mw.requireAdmin, (c) => {
       const id = Number(c.req.param('id'))

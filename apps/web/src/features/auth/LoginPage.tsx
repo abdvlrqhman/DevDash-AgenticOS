@@ -59,6 +59,7 @@ export function LoginPage() {
   const [code, setCode] = useState('')
   const [useBackup, setUseBackup] = useState(false)
   const [remember, setRemember] = useState(true)
+  const [forgot, setForgot] = useState(false)
 
   const signIn = useMutation({
     mutationFn: () => unwrap(api.api.auth.login.$post({ json: { login, password, code, remember } })),
@@ -121,6 +122,14 @@ export function LoginPage() {
           <Button type="button" variant="link" className="h-auto p-0 text-muted-foreground" onClick={() => { setUseBackup(!useBackup); setCode('') }}>
             {useBackup ? 'Use my authenticator instead' : 'Use a backup code'}
           </Button>
+          <Button type="button" variant="link" className="h-auto p-0 text-muted-foreground" aria-expanded={forgot} onClick={() => setForgot(!forgot)}>
+            Forgot your password?
+          </Button>
+          {forgot && (
+            <p className="text-center text-xs text-pretty text-muted-foreground">
+              Ask an admin of this space for a sign-in reset link (DevDash sends no email). It lets you set a new password; if you lost your authenticator too, they can reset that as well.
+            </p>
+          )}
         </FieldGroup>
       </form>
       <p className="mt-5 text-center text-xs text-muted-foreground">Invite only. Ask an admin of this space for a link.</p>

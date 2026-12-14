@@ -49,7 +49,7 @@ test('through the API: upload your own picture, everyone sees who has one, and i
     requireAdmin: async (_c: unknown, next: () => Promise<void>) => next(),
   } as unknown as Parameters<typeof membersRoutes>[1]
   const auth = { members: () => ({ users: [{ id: 1, name: 'Ann' }, { id: 2, name: 'Bob' }], invites: [] }) } as unknown as Parameters<typeof membersRoutes>[0]
-  const app = new Hono().route('/m', membersRoutes(auth, mw, () => '1.2.3.4', 'https://x', () => {}, avatars))
+  const app = new Hono().route('/m', membersRoutes(auth, mw, () => '1.2.3.4', 'https://x', () => {}, avatars, () => {}))
   app.onError((err, c) => c.json({ error: (err as Error).message }, err instanceof AppError ? err.status : 500))
 
   const put = await app.request('/m/me/avatar', { method: 'PUT', headers: { 'content-type': 'image/jpeg' }, body: WEBP })

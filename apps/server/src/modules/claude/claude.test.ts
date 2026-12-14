@@ -18,10 +18,12 @@ function setup({ tailnetConnected, reply }: { tailnetConnected?: (userId: number
   db.prepare("insert into claude_sessions (id, owner_id, title, cwd, shared, started) values ('s1', 1, 'Fix login', '/home/ann', 1, 1)").run()
   const notified: { userId: number; title: string }[] = []
   const sent: Record<string, unknown>[] = []
+  const to: string[] = [] // whose agent each request went to
   let onEvent: ((username: string, ev: Record<string, unknown>) => void) | undefined
   const agents = {
     onEvent: (fn: (username: string, ev: Record<string, unknown>) => void) => { onEvent = fn },
-    request: async (_u: string, req: Record<string, unknown>) => {
+    request: async (u: string, req: Record<string, unknown>) => {
+      to.push(u)
       sent.push(req)
       return reply?.(req) ?? { ok: true }
     },
@@ -34,7 +36,7 @@ function setup({ tailnetConnected, reply }: { tailnetConnected?: (userId: number
   const user = (id: number, name: string): User => ({ id, name, username: name.toLowerCase(), email: '', role: 'member' })
   /** Fires an agent event as Ann's agent would, so the reconcile/notify path can be exercised. */
   const emit = (ev: Record<string, unknown>) => onEvent?.('ann', ev)
-  return { claude, db, notified, sent, emit, ann: user(1, 'Ann'), bob: user(2, 'Bob'), cat: user(3, 'Cat') }
+  return { claude, db, notified, sent, to, emit, ann: user(1, 'Ann'), bob: user(2, 'Bob'), cat: user(3, 'Cat') }
 }
 
 test('/model and /effort typed in Chat are run by DevDash, like its model menu; anything else is a message', async () => {
@@ -755,4 +757,21 @@ test("removing an OpenCode or Codex profile: only one they added, by a plain nam
   // Its idle sessions stop first (not the archived one), then the agent archives the folder.
   assert.deepEqual(sent.map((r) => [r.op, r.id ?? r.name]), [['claude.stop', 'o1'], ['claude.stop', 'o3'], ['claude.profile.remove', 'work']])
   assert.equal(removes()[0]!.harness, 'opencode')
+})
+
+test("a session's plan limits: the owner's, for that session's profile, to whoever may send there; not to watchers", async () => {
+  const limits = { five_hour: { utilization: 40, resets_at: null }, extra_usage: { is_enabled: true, monthly_limit: 100, used_credits: 42, utilization: 42 } }
+  const { claude, db, sent, to, ann, bob, cat } = setup({ reply: (req) => (req.op === 'claude.usage' ? { usage: { plan: 'max', available: true, limits } } : { ok: true }) })
+  db.prepare("update claude_sessions set profile = 'work' where id = 's1'").run()
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd, started) values ('p1', 1, 'Private', '/home/ann', 1)").run()
+
+  await assert.rejects(claude.sessionLimits(bob, 's1'), /Only the owner can send/, 'watching only')
+  await assert.rejects(claude.sessionLimits(cat, 'p1'), /does not exist or is private/)
+  assert.equal(sent.length, 0, "the owner's agent isn't asked for them")
+
+  claude.setWriter(ann, 's1', 2, true)
+  const u = await claude.sessionLimits(bob, 's1')
+  assert.deepEqual([to.at(-1), sent.at(-1)], ['ann', { op: 'claude.usage', profile: 'work' }], "the owner's agent, the session's profile")
+  assert.deepEqual(u.limits, { five_hour: limits.five_hour }, "not the owner's extra-usage spending")
+  assert.deepEqual((await claude.sessionLimits(ann, 's1')).limits, limits, 'the owner sees it all')
 })

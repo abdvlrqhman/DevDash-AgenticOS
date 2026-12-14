@@ -42,6 +42,7 @@ const login = createRoute({
 })
 
 const invite = createRoute({ getParentRoute: () => root, path: '/invite/$token', component: lazy(() => import('./features/auth/InvitePage'), 'InvitePage') })
+const reset = createRoute({ getParentRoute: () => root, path: '/reset/$token', component: lazy(() => import('./features/auth/InvitePage'), 'ResetPage') })
 
 const app = createRoute({
   getParentRoute: () => root,
@@ -132,7 +133,7 @@ const legacyClaude = createRoute({
 })
 
 const router = createRouter({
-  routeTree: root.addChildren([login, invite, storageCallback, app.addChildren([home, claude.addChildren([claudeIndex, claudeSetup, claudeSession]), legacyClaude, terminal, files, vaultRoute, network, storage, browserRoute, serverRoute, services, service, serviceView, projects, project, projectSkill, skills, skillReview, skill, teamRole, teamThreads, teamThread, approvals, approvalsProject, buildRun, tasks, task, tools, tool, notes, note, members, account, more, autopilot, autopilotActivity])]),
+  routeTree: root.addChildren([login, invite, reset, storageCallback, app.addChildren([home, claude.addChildren([claudeIndex, claudeSetup, claudeSession]), legacyClaude, terminal, files, vaultRoute, network, storage, browserRoute, serverRoute, services, service, serviceView, projects, project, projectSkill, skills, skillReview, skill, teamRole, teamThreads, teamThread, approvals, approvalsProject, buildRun, tasks, task, tools, tool, notes, note, members, account, more, autopilot, autopilotActivity])]),
   context: { queryClient },
   defaultPreload: 'intent',
 })

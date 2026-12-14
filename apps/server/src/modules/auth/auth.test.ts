@@ -14,18 +14,31 @@ function setup() {
   const db = openDb(':memory:')
   const config = { origin: ORIGIN, spaceName: 'Test', dataDir: mkdtempSync(join(tmpdir(), 'dd-')), port: 0, masterKey: randomBytes(32), trustCfIp: false, runDir: '', projectsRoot: '/tmp/devdash-test', servicesPort: 8443, version: '0.0.0', repo: 'example/devdash', githubToken: null }
   const { app, auth } = createApp({ db, config })
-  let cookie = ''
-  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
-    const res = await app.request(path, {
-      method,
-      headers: { origin: ORIGIN, 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    })
-    const set = res.headers.get('set-cookie')
-    if (set) cookie = set.split(';')[0]!
-    return { status: res.status, body: (await res.json()) as any, setCookie: set }
+  /** A browser of its own: its own session cookie. */
+  const client = () => {
+    let cookie = ''
+    const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const res = await app.request(path, {
+        method,
+        headers: { origin: ORIGIN, 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+      const set = res.headers.get('set-cookie')
+      if (set) cookie = set.split(';')[0]!
+      return { status: res.status, body: (await res.json()) as any, setCookie: set }
+    }
+    return { call, clearCookie: () => (cookie = '') }
   }
-  return { auth, call, clearCookie: () => (cookie = '') }
+  /** Someone who accepted an invite, signed in in their own browser. */
+  const enrol = async (email: string, username: string, role: 'admin' | 'member') => {
+    const { token } = auth.createInvite({ email, username, role }, null, null)
+    const b = client()
+    const secret = base32Decode((await b.call('GET', `/api/auth/invites/${token}`)).body.totpSecret)
+    const acc = await b.call('POST', `/api/auth/invites/${token}`, { name: username, password: 'old password', code: hotp(secret, totpStep()) })
+    assert.equal(acc.status, 200)
+    return { ...b, id: acc.body.user.id as number, secret, backupCodes: acc.body.backupCodes as string[] }
+  }
+  return { auth, db, client, enrol, ...client() }
 }
 
 test('invite → accept → me → logout → login with backup code', async () => {
@@ -121,4 +134,72 @@ test('change password: needs the current one, signs out other devices, short pas
   assert.equal((await call('POST', '/api/auth/email', { password: 'wrong', email: 'pat@new.com' })).status, 400)
   const changed = await call('POST', '/api/auth/email', { password: 'new', email: 'pat@new.com' })
   assert.equal(changed.body.user.email, 'pat@new.com')
+})
+
+test('sign-in reset: admins only, one link at a time, needs the member\'s authenticator, single use, signs out everywhere', async () => {
+  const { auth, db, client, enrol } = setup()
+  const admin = await enrol('ad@example.com', 'adm', 'admin')
+  const mem = await enrol('me@example.com', 'mem', 'member')
+  const meta = { ip: 'x', ua: 'x' }
+  const other = await auth.login({ login: 'mem', password: 'old password', code: mem.backupCodes[0]!, remember: true }, meta)
+
+  assert.equal((await mem.call('POST', `/api/members/${admin.id}/reset`, { resetTotp: false })).status, 403, 'members can\'t')
+  assert.equal((await admin.call('POST', `/api/members/${admin.id}/reset`, { resetTotp: false })).status, 400, 'not for yourself')
+  assert.equal((await admin.call('POST', `/api/members/${mem.id}/reset`, { resetTotp: 'yes' })).status, 400, 'validated')
+  const first = await admin.call('POST', `/api/members/${mem.id}/reset`, { resetTotp: false })
+  const link = await admin.call('POST', `/api/members/${mem.id}/reset`, { resetTotp: false })
+  assert.match(link.body.link, /^https:\/\/space\.test\/reset\/.+/)
+  const token = link.body.link.split('/').pop()
+  assert.equal((await client().call('GET', `/api/auth/resets/${first.body.link.split('/').pop()}`)).status, 404, 'a new link replaces the earlier one')
+  assert.ok(db.prepare("select 1 from audit where actor_id = ? and action = 'member.reset_link' and target = 'mem'").get(admin.id), 'in the audit log')
+  assert.match((db.prepare('select title from notifications where user_id = ?').get(mem.id) as { title: string }).title, /adm made a sign-in reset link for you/, 'the member is told')
+  assert.equal((db.prepare('select count(*) n from password_resets').get() as { n: number }).n, 1)
+  assert.notEqual((db.prepare('select token_hash from password_resets').get() as { token_hash: string }).token_hash, token, 'stored hashed')
+
+  const anon = client()
+  const info = await anon.call('GET', `/api/auth/resets/${token}`)
+  assert.deepEqual([info.body.username, info.body.resetTotp, info.body.totpSecret], ['mem', false, null], 'their current authenticator is never shown')
+  assert.equal((await anon.call('POST', `/api/auth/resets/${token}`, { password: 'new password' })).status, 400, 'a code is required')
+  assert.equal((await anon.call('POST', `/api/auth/resets/${token}`, { password: 'new password', code: '000000' })).status, 400, 'the link alone is not enough')
+  const ok = await anon.call('POST', `/api/auth/resets/${token}`, { password: 'new password', code: hotp(mem.secret, totpStep() + 1) })
+  assert.equal(ok.status, 200, JSON.stringify(ok.body))
+  assert.equal(ok.body.backupCodes, null)
+  assert.equal((await anon.call('GET', '/api/auth/me')).body.user.username, 'mem', 'signed in')
+  assert.equal(auth.sessionUser(other.token), null, 'their other devices are signed out')
+  assert.equal((await mem.call('GET', '/api/auth/me')).status, 401)
+  assert.equal((await client().call('POST', `/api/auth/resets/${token}`, { password: 'again', code: hotp(mem.secret, totpStep() + 1) })).status, 410, 'single use')
+
+  await assert.rejects(auth.login({ login: 'mem', password: 'old password', code: mem.backupCodes[1]!, remember: false }, meta))
+  assert.ok(await auth.login({ login: 'mem', password: 'new password', code: mem.backupCodes[2]!, remember: false }, meta), 'kept backup codes')
+})
+
+test('sign-in reset with a new authenticator; links expire; wrong codes use a link up', async () => {
+  const { auth, db, client, enrol } = setup()
+  const admin = await enrol('ad@example.com', 'adm', 'admin')
+  const mem = await enrol('me@example.com', 'mem', 'member')
+  const meta = { ip: 'x', ua: 'x' }
+  const tokenOf = async (id: number, resetTotp: boolean) => (await admin.call('POST', `/api/members/${id}/reset`, { resetTotp })).body.link.split('/').pop() as string
+
+  const token = await tokenOf(mem.id, true)
+  const b = client()
+  const info = await b.call('GET', `/api/auth/resets/${token}`)
+  assert.equal(info.body.resetTotp, true)
+  const secret = base32Decode(info.body.totpSecret)
+  assert.equal((await b.call('POST', `/api/auth/resets/${token}`, { password: 'new password', code: hotp(mem.secret, totpStep() + 1) })).status, 400, 'the old authenticator no longer counts')
+  const ok = await b.call('POST', `/api/auth/resets/${token}`, { password: 'new password', code: hotp(secret, totpStep()) })
+  assert.equal(ok.status, 200, JSON.stringify(ok.body))
+  assert.equal(ok.body.backupCodes.length, 10)
+  await assert.rejects(auth.login({ login: 'mem', password: 'new password', code: mem.backupCodes[0]!, remember: false }, meta), 'old backup codes are gone')
+  assert.ok(await auth.login({ login: 'mem', password: 'new password', code: ok.body.backupCodes[0], remember: false }, meta))
+
+  const expired = await tokenOf(mem.id, false)
+  db.prepare('update password_resets set expires_at = unixepoch() - 1').run()
+  assert.equal((await client().call('GET', `/api/auth/resets/${expired}`)).status, 410)
+
+  // A leaked link with the authenticator kept: only a few guesses at the code, then it's used up.
+  const third = await enrol('th@example.com', 'third', 'member')
+  const guessed = await tokenOf(third.id, false)
+  const thief = client()
+  for (let i = 0; i < 5; i++) assert.equal((await thief.call('POST', `/api/auth/resets/${guessed}`, { password: 'mine now', code: '000000' })).status, 400)
+  assert.equal((await thief.call('POST', `/api/auth/resets/${guessed}`, { password: 'mine now', code: hotp(third.secret, totpStep() + 1) })).status, 410)
 })

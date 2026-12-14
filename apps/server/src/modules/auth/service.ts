@@ -22,6 +22,8 @@ const DAY = 86_400
 const REMEMBER_TTL = 30 * DAY
 const IDLE_TTL = 12 * 3600
 const INVITE_TTL = 7 * DAY
+const RESET_TTL = DAY
+const RESET_TRIES = 5
 const TOUCH_EVERY = 60
 const FIFTEEN_MIN = 15 * 60_000
 
@@ -45,6 +47,14 @@ export function authService(deps: { db: Db; masterKey: Buffer; spaceName: string
     if (!inv) throw new AppError(404, 'invite_not_found', 'This invite link is not valid.')
     if (inv.used_at || inv.expires_at < now()) throw new AppError(410, 'invite_expired', 'This invite was already used or has expired. Ask for a new one.')
     return { inv, secret: unseal(key, inv.totp_secret, `totp:invite:${inv.token_hash}`) }
+  }
+
+  function openReset(token: string) {
+    const r = repo.resetByHash(sha256(token))
+    const u = r && repo.userById(r.user_id)
+    if (!r || !u || u.disabled_at) throw new AppError(404, 'reset_not_found', 'This reset link is not valid.')
+    if (r.used_at || r.expires_at < now() || r.failures >= RESET_TRIES) throw new AppError(410, 'reset_expired', 'This reset link was already used or has expired. Ask an admin for a new one.')
+    return { r, u, newSecret: r.totp_secret ? unseal(key, r.totp_secret, `totp:reset:${r.token_hash}`) : null }
   }
 
   return {
@@ -134,6 +144,57 @@ export function authService(deps: { db: Db; masterKey: Buffer; spaceName: string
       })
       repo.audit(user.id, 'invite.accept', inv.email, meta.ip)
       return { token: createSession(user.id, false, meta), user, backupCodes }
+    },
+
+    /**
+     * An admin's one-time link for a member who can't sign in. Keeps their authenticator unless `resetTotp` (they lost it),
+     * so the link alone can't take the account. Replaces any earlier link; the member is told it was made.
+     */
+    createReset(actor: User, userId: number, resetTotp: boolean, ip: string | null) {
+      if (actor.id === userId) throw new AppError(400, 'self', 'Change your own password on your Account page.')
+      const u = repo.userById(userId)
+      if (!u || u.disabled_at) throw new AppError(404, 'not_found', 'No such member.')
+      const token = newToken()
+      const tokenHash = sha256(token)
+      repo.transaction(() => repo.insertReset({
+        tokenHash, userId, totpSecret: resetTotp ? seal(key, newTotpSecret(), `totp:reset:${tokenHash}`) : null,
+        expiresAt: now() + RESET_TTL, createdBy: actor.id,
+      }))
+      repo.audit(actor.id, 'member.reset_link', u.username, ip, { resetTotp })
+      return { token, user: toUser(u) }
+    },
+
+    getReset(token: string) {
+      const { u, newSecret } = openReset(token)
+      return {
+        email: u.email, username: u.username, spaceName: deps.spaceName, resetTotp: !!newSecret,
+        totpSecret: newSecret ? base32Encode(newSecret) : null, totpUri: newSecret ? totpUri(newSecret, u.email, deps.spaceName) : null,
+      }
+    },
+
+    /** Sets a new password (and authenticator, when the link resets it), signs the member out everywhere, then in here. */
+    async redeemReset(token: string, input: { password: string; code: string }, meta: Meta) {
+      rateLimit(`reset:ip:${meta.ip}`, 20, FIFTEEN_MIN)
+      const { r, u, newSecret } = openReset(token)
+      rateLimit(`reset:id:${u.id}`, 8, FIFTEEN_MIN)
+      const code = input.code.trim()
+      const step = newSecret ? verifyTotp(newSecret, code, 0) : verifyTotp(unseal(key, u.totp_secret, `totp:user:${u.id}`), code, u.totp_last_step)
+      if (step === null) {
+        if (!newSecret) repo.resetFailed(r.id) // a guess at their authenticator: only a few per link
+        repo.audit(u.id, 'password.reset_fail', null, meta.ip, { reason: 'totp' })
+        throw new AppError(400, 'bad_code', 'That code is not valid. Check the time on your phone and try again.')
+      }
+      const passwordHash = await hashPassword(input.password)
+      const backupCodes = newSecret ? Array.from({ length: 10 }, newBackupCode) : null
+      const ended = repo.transaction(() => {
+        if (!repo.markResetUsed(r.id)) throw new AppError(410, 'reset_expired', 'This reset link was already used.')
+        if (newSecret) repo.replaceTotp(u.id, seal(key, newSecret, `totp:user:${u.id}`), step, backupCodes!.map((c) => sha256(normalizeBackupCode(c))))
+        else if (!repo.advanceTotpStep(u.id, step)) throw new AppError(400, 'bad_code', 'That code was already used. Wait for the next one and try again.')
+        repo.setPassword(u.id, passwordHash)
+        return repo.deleteAllSessions(u.id)
+      })
+      repo.audit(u.id, 'password.reset', null, meta.ip, { resetTotp: !!newSecret, endedSessions: ended })
+      return { token: createSession(u.id, false, meta), user: toUser(u), backupCodes }
     },
 
     /** Requires the current password; signs out every other device. Returns how many sessions were ended. */

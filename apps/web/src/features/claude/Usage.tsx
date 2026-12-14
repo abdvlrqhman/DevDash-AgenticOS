@@ -24,6 +24,14 @@ export const sessionUsageQuery = (id: string) => ({
   refetchInterval: 30_000,
 })
 
+/** The plan limits a session runs on: its owner's, for teammates who may send there (server: claude.sessionLimits). */
+export const sessionLimitsQuery = (id: string) => ({
+  queryKey: ['claude', 'session-limits', id],
+  queryFn: () => unwrap(api.api.claude.sessions[':id'].limits.$get({ param: { id } })),
+  staleTime: 60_000,
+  refetchInterval: 120_000,
+})
+
 // Same formatters as the per-answer line (Blocks.tsx) so numbers read the same everywhere.
 const kTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
 const money = (n: number) => (n < 0.0005 ? '$0' : n < 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`)
@@ -74,23 +82,23 @@ function resets(iso: string | null) {
 /**
  * This session's own usage (when a session is in view) above the plan limits behind its profile — for Claude the
  * same as /usage in Claude Code, for another agent what it reports of its plan. Used on the session page; the session
- * block is only shown where there is a session to show it for.
+ * block is only shown where there is a session to show it for. `owner`: someone else's session, so their plan, named.
  */
-export function PlanUsage({ profile, harness = 'claude', sessionId, className }: { profile: string; harness?: Harness; sessionId?: string; className?: string }) {
+export function PlanUsage({ profile, harness = 'claude', sessionId, owner, className }: { profile: string; harness?: Harness; sessionId?: string; owner?: string; className?: string }) {
   return (
     <div className={cn('flex flex-col gap-4', className)}>
       {sessionId && <SessionUsage id={sessionId} />}
       {/* Only where the agent reports its plan's limits (OpenCode doesn't: each provider bills its own way). */}
       {HARNESS[harness].planLimits && <div className="flex flex-col gap-3">
-        {sessionId && <h3 className="text-xs font-medium text-muted-foreground">Plan limits</h3>}
-        <PlanLimits profile={profile} harness={harness} />
+        {sessionId && <h3 className="text-xs font-medium text-muted-foreground">{owner ? `${owner}'s plan limits` : 'Plan limits'}</h3>}
+        <PlanLimits profile={profile} harness={harness} sessionId={owner ? sessionId : undefined} owner={owner} />
       </div>}
     </div>
   )
 }
 
-function PlanLimits({ profile, harness }: { profile: string; harness: Harness }) {
-  const q = useQuery(usageQuery(profile, harness))
+function PlanLimits({ profile, harness, sessionId, owner }: { profile: string; harness: Harness; sessionId?: string; owner?: string }) {
+  const q = useQuery(sessionId ? sessionLimitsQuery(sessionId) : usageQuery(profile, harness))
   if (q.isPending) return <div className="flex flex-col gap-3">{[0, 1].map((i) => <Skeleton key={i} className="h-9" />)}</div>
   if (q.error) return <ErrorAlert error={q.error} />
   const u = q.data.usage
@@ -123,8 +131,8 @@ function PlanLimits({ profile, harness }: { profile: string; harness: Harness })
           </div>
         )
       })}
-      {u.plan && <p className="text-xs text-muted-foreground">Claude {u.plan.charAt(0).toUpperCase() + u.plan.slice(1)} plan, {profile === 'default' ? 'default profile' : `profile ${profile}`}. Shared by everything that uses this Claude account.</p>}
-      {harness !== 'claude' && <p className="text-xs text-muted-foreground">As {HARNESS[harness].label} reports them. Shared by everything that uses this account.</p>}
+      {u.plan && <p className="text-xs text-muted-foreground">{owner ? `${owner}'s ` : ''}Claude {u.plan.charAt(0).toUpperCase() + u.plan.slice(1)} plan, {profile === 'default' ? 'default profile' : `profile ${profile}`}. Shared by everything that uses this Claude account.</p>}
+      {harness !== 'claude' && <p className="text-xs text-muted-foreground">As {HARNESS[harness].label} reports them. Shared by everything that uses {owner ? `${owner}'s` : 'this'} account.</p>}
     </div>
   )
 }
