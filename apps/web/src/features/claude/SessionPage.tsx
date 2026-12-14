@@ -247,10 +247,10 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   }
   useEffect(toBottom, [blocks, pending])
 
-  const send = async (said: string, images: Img[], files: Doc[] = [], uploads: Upload[] = []) => {
+  const send = async (said: string, images: Img[], files: Doc[] = [], uploads: Upload[] = [], o: { newConversation?: boolean } = {}) => {
     const text = embedded?.prefix && !said.startsWith('/') ? `${embedded.prefix()}\n\n${said}` : said
     const { uuid, command } = await unwrap(api.api.claude.sessions[':id'].messages.$post({
-      param: { id }, json: { text, images, files: files.map(({ name, mediaType, data }) => ({ name, mediaType, data })), uploads },
+      param: { id }, json: { text, images, files: files.map(({ name, mediaType, data }) => ({ name, mediaType, data })), uploads, ...o },
     }))
     // /model and /effort: DevDash ran them (nothing went to Claude); the header shows the change, this says it.
     if (command || !uuid) {
@@ -390,7 +390,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
           </div>
           <div className={cn('bg-background px-2 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]', embedded ? 'md:pb-3' : 'md:px-6 md:pb-4')}>
             <div className="mx-auto max-w-4xl">
-              {embedded?.composer ?? (!embedded && canSend && voiceSnap.phase !== 'off' ? <VoiceBar client={voice} snap={voiceSnap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : <Composer sessionId={id} profile={s.profile} harness={harnessOf(s)} name={embedded?.name} agents={handOff} working={working || s.status === 'waiting'} onSend={send} onStop={() => interrupt.mutate()}
+              {embedded?.composer ?? (!embedded && canSend && voiceSnap.phase !== 'off' ? <VoiceBar client={voice} snap={voiceSnap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : <Composer sessionId={id} profile={s.profile} harness={harnessOf(s)} name={embedded?.name} agents={handOff} working={working || s.status === 'waiting'} startOver={isOwner} onSend={send} onStop={() => interrupt.mutate()}
                 // Voice mode where they can send (their own keys and voice; a voice message is them typing). Watching only: disabled, saying why.
                 tools={embedded ? embedded.voiceTool : <VoiceButton v={voiceSettings} snap={voiceSnap} onStart={() => void voice.start()} onSetup={toVoiceSettings} />}
                 disabledReason={canSend ? undefined : <div className="flex items-center gap-1">

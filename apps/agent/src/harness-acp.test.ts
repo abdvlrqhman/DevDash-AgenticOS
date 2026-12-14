@@ -143,7 +143,10 @@ test("Antigravity: DevDash's rules and MCP servers over ACP, its default mode (n
   assert.deepEqual((await H.commandsAndModels('antigravity', 'default')).commands.map((c) => c.name), ['plan', 'compact', 'goal'])
   rmSync(logFile, { force: true })
   await turn('Please run `git status --short`.')
-  assert.deepEqual((await H.commandsAndModels('antigravity', 'default')).commands.map((c) => c.name), ['review', 'compact'])
+  // The session's own list can land just after its answer: wait for it, briefly.
+  const names = async () => (await H.commandsAndModels('antigravity', 'default')).commands.map((c) => c.name)
+  for (let i = 0; i < 40 && (await names()).includes('goal'); i++) await new Promise((r) => setTimeout(r, 25))
+  assert.deepEqual(await names(), ['review', 'compact'])
   const got = received()
   const opened = got.find((m) => m.method === 'session/new')!.params as { mcpServers: { name: string; command: string; args: string[]; env: { name: string; value: string }[] }[]; _meta: { antigravity: { systemPrompt: { append: string }; eagerMcpServers: string[] } } }
   assert.deepEqual(opened.mcpServers.map((m) => [m.name, m.env.find((e) => e.name === 'DEVDASH_SESSION_ID')?.value]), [['devdash', l.id]])
@@ -219,6 +222,11 @@ test("signed out: a Codex or Antigravity session that can't start says where to 
     for (const harness of ['codex', 'antigravity']) {
       const l = { id: randomUUID(), harness, nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
       await assert.rejects(H.send(l, [{ type: 'text', text: 'hi' }], randomUUID()), /didn't start: Authentication required\. Sign in, or connect the model's provider, on the Agent setup page\./)
+      // Its earlier conversation can't be reopened either: said so, pointing at Agent setup, and no new one in its place.
+      rmSync(logFile, { force: true })
+      await assert.rejects(H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'hi' }], randomUUID()),
+        (err: Error & { code?: string }) => err.code === 'reopen_failed' && /couldn't reopen the earlier conversation: Authentication required\. Sign in, .* on the Agent setup page\./.test(err.message))
+      assert.ok(!received().some((m) => m.method === 'session/new'))
     }
   } finally {
     delete process.env.FAKE_SIGNED_OUT
@@ -250,13 +258,57 @@ test('signed in again: the next message starts a fresh process on the same conve
     assert.equal(starts(), 2, 'a fresh process')
     assert.deepEqual(received().filter((m) => m.method === 'session/load').map((m) => m.params!.sessionId), ['ses_fake'], 'on the same conversation')
     assert.deepEqual(prompts(), ['first', 'second'], 'each message sent once')
-    const kept = H.history(l, {}).messages as { message?: { content?: { text?: string }[] } }[]
-    assert.ok(!kept.some((m) => /couldn't find the earlier conversation/.test(m.message?.content?.[0]?.text ?? '')))
+    assert.equal(received().filter((m) => m.method === 'session/new').length, 1, "the first message's only: no new conversation in its place")
 
     // A new sign-in to its profile retires an idle process too, with no failure first.
     H.loginCommand('codex', 'default', 'device')
     await turn({ ...l, nativeId: 'ses_fake', started: true }, 'third')
     assert.deepEqual([starts(), prompts().length], [3, 3])
+  } finally {
+    delete process.env.FAKE_LOGIN_FILE
+    await H.stop(l.id)
+  }
+})
+
+test("an earlier conversation that can't be reopened: nothing sent until the owner retries it or starts a new one", async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => { events.push(e); if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.() })
+  const turn = (l: Parameters<typeof H.send>[0], text: string) => new Promise<void>((done, fail) => { ended = done; H.send(l, [{ type: 'text', text }], randomUUID()).catch(fail) })
+  const lastResult = () => events.filter((e) => e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result').at(-1)!.msg as { is_error: boolean; result: string }
+  const calls = () => received().filter((m) => m.method?.startsWith('session/')).map((m) => [m.method, m.params!.sessionId ?? null, (m.params!.prompt as { text: string }[] | undefined)?.[0]?.text ?? null])
+  const sent = (l: { id: string }) => (H.history(l as Parameters<typeof H.history>[0], {}).messages as { type: string; isSynthetic?: boolean; message?: { content?: { text?: string }[] } }[])
+    .filter((m) => m.type === 'user').map((m) => m.message?.content?.[0]?.text)
+  // Signed in to another account, which hasn't the session's thread.
+  const loginFile = join(dir, 'login')
+  writeFileSync(loginFile, 'elsewhere')
+  process.env.FAKE_LOGIN_FILE = loginFile
+  const l = { id: randomUUID(), harness: 'codex', nativeId: 'ses_fake', cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: true, ownerName: 'Ann' }
+  rmSync(logFile, { force: true })
+  try {
+    await assert.rejects(H.send(l, [{ type: 'text', text: 'continue' }], randomUUID()),
+      (err: Error & { code?: string }) => err.code === 'reopen_failed' && /^Codex couldn't reopen the earlier conversation: no rollout found for thread id ses_fake/.test(err.message))
+    assert.deepEqual(calls().filter(([m]) => m !== 'session/set_config_option'), [['session/load', 'ses_fake', null]], 'no session/new, no session/prompt')
+    assert.ok(!events.some((e) => e.ev === 'claude.native'), 'the saved id stays')
+    assert.equal(H.has(l.id), false, 'no process left on a new thread')
+    assert.deepEqual(sent(l), [], 'nothing kept as sent: the message box still has it')
+
+    // Retry, once the right account is back: the same thread, the message once.
+    writeFileSync(loginFile, 'ok')
+    rmSync(logFile, { force: true })
+    await turn(l, 'continue')
+    assert.deepEqual([lastResult().is_error, lastResult().result], [false, '4'])
+    assert.deepEqual(calls().filter(([m]) => m === 'session/load' || m === 'session/new' || m === 'session/prompt'), [['session/load', 'ses_fake', null], ['session/prompt', 'ses_fake', 'continue']])
+    assert.deepEqual(sent(l), ['continue'])
+    await H.stop(l.id)
+
+    // Or a new conversation, which the owner chose (the server sends it without the saved id): the message goes there.
+    writeFileSync(loginFile, 'elsewhere')
+    rmSync(logFile, { force: true })
+    await turn({ ...l, nativeId: null }, 'start afresh')
+    assert.deepEqual(calls().filter(([m]) => m === 'session/load' || m === 'session/new' || m === 'session/prompt'), [['session/new', null, null], ['session/prompt', 'ses_other', 'start afresh']])
+    assert.ok(events.some((e) => e.ev === 'claude.native' && e.nativeId === 'ses_other'))
+    assert.deepEqual(sent(l), ['continue', 'Codex starts a new conversation from here, without the earlier messages.', 'start afresh'])
   } finally {
     delete process.env.FAKE_LOGIN_FILE
     await H.stop(l.id)

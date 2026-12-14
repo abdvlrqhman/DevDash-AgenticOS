@@ -563,6 +563,12 @@ test('an OpenCode session: its agent goes with every start, its own session id i
   sent.length = 0
   await claude.send(ann, 'o1', 'again', [])
   assert.equal(((sent.find((r) => r.op === 'claude.send')!.launch) as { nativeId: string }).nativeId, 'ses_abc')
+  // The owner's choice after it couldn't be reopened: sent without the saved id, which stays until the new one is reported.
+  sent.length = 0
+  await claude.send(ann, 'o1', 'start afresh', [], [], [], { typed: true, newConversation: true })
+  assert.equal(((sent.find((r) => r.op === 'claude.send')!.launch) as { nativeId: string | null }).nativeId, null)
+  assert.equal((db.prepare("select native_id from claude_sessions where id = 'o1'").get() as { native_id: string }).native_id, 'ses_abc')
+  await assert.rejects(() => claude.send(ann, 'c1', 'x', [], [], [], { newConversation: true }), /keep their own conversation/)
   emit({ ev: 'claude.status', id: 'o1', status: 'error', detail: 'boom' })
   assert.match(notified.at(-1)!.title, /^OpenCode stopped with an error/)
   // New sessions start with the agent the member chose as their default.

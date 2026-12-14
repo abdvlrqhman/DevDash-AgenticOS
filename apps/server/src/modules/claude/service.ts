@@ -848,7 +848,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     return { docs, note }
   }
 
-  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash') {
+  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash', newConversation = false) {
     const inline = [...images, ...files].reduce((n, a) => n + (a.data.length * 3) / 4, 0)
     if (inline + uploads.reduce((n, u) => n + u.size, 0) > MAX_ATTACHMENTS_BYTES) {
       throw new AppError(400, 'too_big', 'Attachments can add up to 250 MB per message.')
@@ -869,7 +869,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       }
     }) : []
     await agents.request(s.owner_username, {
-      op: 'claude.send', launch: launch(s), uuid, guest,
+      // No native id: the agent starts a new conversation, and the claude.native it reports replaces the saved one.
+      op: 'claude.send', launch: newConversation ? { ...launch(s), nativeId: null } : launch(s), uuid, guest,
       content: guest ? [guestNote(guest, s), ...message.content] : [...before, ...message.content],
     })
     if (!s.started) repo.patch(s.id, { started: 1 })
@@ -1086,16 +1087,20 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
      */
     /** `by`: DevDash sends it for the owner (a delegated task's report): features that watch the owner's word skip it. */
     /** `hamasa`: Hamasa's own schedules, hand-offs and follow-ups, into the member's own Hamasa conversation only. */
-    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by, hamasa }: { typed?: boolean; by?: 'devdash'; hamasa?: boolean } = {}) {
+    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by, hamasa, newConversation = false }: { typed?: boolean; by?: 'devdash'; hamasa?: boolean; newConversation?: boolean } = {}) {
       const s = find(user, id)
       requireSend(user, s)
+      if (newConversation) {
+        requireOwner(user, s)
+        if (s.harness === 'claude') throw new AppError(400, 'bad_request', 'Claude Code sessions keep their own conversation.')
+      }
       if (s.mode === 'cli') throw new AppError(409, 'cli_mode', 'This session is open in the CLI. Switch to Chat to send from here.')
       // Delegation's own messages (by 'devdash': a report, or a follow-up to a child its owner allowed) may go in: Google's
       // terms allow calling Antigravity as a subagent from another harness (antigravity.google/terms §6).
       // Picking a solo agent for Hamasa is the member's opt-in to its own unattended turns there, and only there.
       const ownHamasa = hamasa && s.origin_kind === 'assistant' && s.owner_id === user.id
       if (soloAgent(s.harness, opened(s.owner_id)) && !typed && by !== 'devdash' && !ownHamasa) throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
-      return sendTo(user, s, text, images, files, uploads, typed, by)
+      return sendTo(user, s, text, images, files, uploads, typed, by, newConversation)
     },
 
     /**

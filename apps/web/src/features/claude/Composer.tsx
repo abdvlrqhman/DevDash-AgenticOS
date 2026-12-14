@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { ArrowUp, File, FileText, Folder, Paperclip, Split, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { api, unwrap } from '@/lib/api'
+import { api, ApiError, unwrap } from '@/lib/api'
 import { uploadId, uploadInPieces } from '@/lib/upload'
 import { textDir } from '@/lib/dir'
 import { cn } from '@/lib/utils'
@@ -55,7 +56,7 @@ function mentionAt(text: string, caret: number) {
 
 type Item = { key: string; label: string; hint?: string; icon?: ReactNode; apply: () => void }
 
-export function Composer({ sessionId, profile, harness = 'claude', name, agents, working, disabledReason, footer, tools, onSend, onStop }: {
+export function Composer({ sessionId, profile, harness = 'claude', name, agents, working, disabledReason, footer, tools, startOver, onSend, onStop }: {
   sessionId: string
   profile: string
   /** Agents "@codex <task>" at the start of a message hands the task to (delegation); none: @ is only for files. */
@@ -70,7 +71,9 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
   footer?: ReactNode
   /** More buttons beside Attach, on the left (voice mode's mic). */
   tools?: ReactNode
-  onSend: (text: string, images: Img[], files: Doc[], uploads: Upload[]) => Promise<unknown>
+  /** The owner may send it in a new conversation when the agent couldn't reopen the earlier one. */
+  startOver?: boolean
+  onSend: (text: string, images: Img[], files: Doc[], uploads: Upload[], o?: { newConversation?: boolean }) => Promise<unknown>
   onStop: () => void
 }) {
   // The text draft is kept per session (see draft.ts): restore this session's on mount, and keep it written as it
@@ -213,7 +216,7 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
   useEffect(() => { if (working) holdStop() }, [working])
   const stop = () => { if (Date.now() >= stopArmedAt.current) onStop() }
 
-  const submit = () => {
+  const submit = (o?: { newConversation?: boolean }) => {
     if (sending || empty || uploading || disabledReason) return
     holdStop()
     const sent = { text, images, files, bigs }
@@ -222,7 +225,7 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
     // Dispatch the POST first and synchronously (hono fires the fetch on the call, before it awaits), so an immediate
     // session switch that unmounts us can't pre-empt it. Clear the box right away so the text can't reappear, but keep
     // the stored draft until the server has it — if the send fails we put everything back and show why.
-    const posting = onSend(sent.text, sent.images, sent.files, sent.bigs.map(({ upload, name, size }) => ({ upload, name, size })))
+    const posting = onSend(sent.text, sent.images, sent.files, sent.bigs.map(({ upload, name, size }) => ({ upload, name, size })), o)
     setText('')
     setImages([])
     setFiles([])
@@ -294,6 +297,14 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
         </div>
       )}
       <ErrorAlert error={error} />
+      {/* The agent couldn't reopen the earlier conversation: nothing was sent, and the message is back in the box. */}
+      {error instanceof ApiError && error.code === 'reopen_failed' && (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" disabled={sending} onClick={() => submit()}>Retry</Button>
+          {startOver && <Button size="sm" variant="outline" disabled={sending} onClick={() => submit({ newConversation: true })}>Start a new conversation</Button>}
+          {/Agent setup/.test(error.message) && <Button size="sm" variant="ghost" asChild><Link to="/sessions/setup">Agent setup</Link></Button>}
+        </div>
+      )}
       {/* One card: what you attach, what you write, and a row inside it with attach, the session's status and Stop/Send. */}
       {/* A filled tone step that lifts a touch when you type into it: the conversation's one place to act. */}
       <div className="flex flex-col gap-1 rounded-[26px] bg-surface px-2.5 pt-2.5 pb-1.5 ring-1 ring-transparent transition-[background-color,box-shadow] duration-300 ease-spring focus-within:bg-background focus-within:shadow-[0_6px_24px_-8px_color-mix(in_oklch,var(--foreground)_22%,transparent)] focus-within:ring-border">
@@ -349,7 +360,7 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
           </Button>
         )}
         {(!working || !empty) && (
-          <Button size="icon" className="size-9 shrink-0 rounded-full" aria-label={working ? 'Send after Claude finishes' : 'Send'} disabled={sending || empty || uploading} title={uploading ? 'Waiting for uploads to finish' : undefined} onClick={submit}><ArrowUp /></Button>
+          <Button size="icon" className="size-9 shrink-0 rounded-full" aria-label={working ? 'Send after Claude finishes' : 'Send'} disabled={sending || empty || uploading} title={uploading ? 'Waiting for uploads to finish' : undefined} onClick={() => submit()}><ArrowUp /></Button>
         )}
       </div>
       </div>

@@ -32,14 +32,14 @@ export function agentsService({ runDir }: { runDir: string }) {
   const watched = new Map<string, { sock?: Socket; stop: boolean }>()
 
   async function request<T = Record<string, unknown>>(username: string, msg: object, timeoutMs = 60_000): Promise<T> {
-    let res: { error?: string } & T
+    let res: { error?: string; code?: string } & T
     try {
       res = await requestLine(path(username), msg, timeoutMs)
     } catch (err) {
       if (err instanceof AppError) throw err
       throw new AppError(409, 'agent_unavailable', 'Your server account is not reachable right now. Try again in a minute.')
     }
-    if (res.error) throw new AppError(400, 'agent_error', res.error)
+    if (res.error) throw new AppError(400, res.code ?? 'agent_error', res.error)
     return res
   }
 

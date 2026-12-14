@@ -322,7 +322,8 @@ async function handle(conn: Socket) {
     send(conn, { ok: true, ...((await fn(req)) as object) })
     conn.end()
   } catch (err) {
-    send(conn, { error: (err as Error).message })
+    const code = (err as { code?: unknown }).code
+    send(conn, { error: (err as Error).message, ...(typeof code === 'string' ? { code } : {}) })
     conn.end()
   }
 }

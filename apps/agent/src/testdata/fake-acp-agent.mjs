@@ -18,7 +18,8 @@ const codex = !!process.env.INITIAL_AGENT_MODE
 // Codex's adapter answers ACP's quota/status with its ChatGPT plan's windows, with or without a session.
 const quota = basename(process.argv[1]) === 'codex-acp'
 
-// FAKE_LOGIN_FILE: its sign-in, read once at its start, as the real agents do; "expired" fails every prompt.
+// FAKE_LOGIN_FILE: its sign-in, read once at its start, as the real agents do; "expired" fails every prompt; "elsewhere":
+// another account, which has none of the earlier conversations, and whose new ones get other ids.
 const login = process.env.FAKE_LOGIN_FILE ? readFileSync(process.env.FAKE_LOGIN_FILE, 'utf8').trim() : null
 log({ config: process.env.OPENCODE_CONFIG_CONTENT ? JSON.parse(process.env.OPENCODE_CONFIG_CONTENT) : null, ...(codex ? { codexConfig: JSON.parse(process.env.CODEX_CONFIG), initialMode: process.env.INITIAL_AGENT_MODE } : {}) })
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`)
@@ -99,11 +100,18 @@ const handlers = {
   // FAKE_SIGNED_OUT: as Codex's adapter and agy answer when nobody is signed in.
   'session/new': () => {
     if (process.env.FAKE_SIGNED_OUT) return { error: { code: -32000, message: 'Authentication required' } }
-    commands('ses_fake')
-    return opened('ses_fake')
+    const id = login === 'elsewhere' ? 'ses_other' : 'ses_fake'
+    commands(id)
+    return opened(id)
   },
   // Antigravity's answer to a load says nothing of its modes here: DevDash has to set one anyway.
-  'session/load': (p) => { commands(p.sessionId); const { sessionId: _, modes: __, ...r } = opened(p.sessionId); return r },
+  'session/load': (p) => {
+    if (process.env.FAKE_SIGNED_OUT) return { error: { code: -32000, message: 'Authentication required' } }
+    if (login === 'elsewhere') return { error: { code: -32603, message: `no rollout found for thread id ${p.sessionId}` } }
+    commands(p.sessionId)
+    const { sessionId: _, modes: __, ...r } = opened(p.sessionId)
+    return r
+  },
   'session/set_mode': (p) => { modes.currentModeId = p.modeId; return {} },
   'session/set_config_option': (p) => {
     const set = codex && setCodex(p)

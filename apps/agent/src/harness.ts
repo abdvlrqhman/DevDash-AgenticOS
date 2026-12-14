@@ -354,27 +354,31 @@ async function startChat(l: Launch): Promise<Chat> {
   const chat = c
 
   // An existing session: load it, which replays it. What the agent's terminal app added since is added to ours.
-  let opened: { sessionId?: string; configOptions?: Config[]; modes?: Modes } | null = null
-  if (l.nativeId && init.agentCapabilities?.loadSession) {
+  let opened: { sessionId?: string; configOptions?: Config[]; modes?: Modes }
+  if (l.nativeId) {
+    // Never a new conversation in its place (another account, a deleted thread, a sign-in gone): the message would go
+    // there without what came before. Nothing is sent; the owner retries, or starts a new conversation (nativeId null).
+    const reopenFailed = (err: Error) => {
+      child.kill()
+      teardownTailnet(l.id)
+      throw Object.assign(new Error(`${agent.name} couldn't reopen the earlier conversation: ${withSignIn(err.message)}`), { code: 'reopen_failed' })
+    }
+    if (!init.agentCapabilities?.loadSession) reopenFailed(new Error("it can't load a saved conversation."))
     chat.replay = []
-    opened = await rpc.request<{ configOptions?: Config[]; modes?: Modes }>('session/load', { sessionId: l.nativeId, cwd: l.cwd, ...params }).catch((err: Error) => {
-      console.error(`[${l.id.slice(0, 8)}] load:`, err.message)
-      return null
-    })
+    opened = await rpc.request<{ configOptions?: Config[]; modes?: Modes }>('session/load', { sessionId: l.nativeId, cwd: l.cwd, ...params }).catch(reopenFailed)
     chat.t.flush()
-    const extra = opened ? newFromReplay(readTranscript(l.id), chat.replay as HistoryMessage[]) : []
+    const extra = newFromReplay(readTranscript(l.id), chat.replay as HistoryMessage[])
     chat.replay = null
     keep(l.id, extra as unknown as Record<string, unknown>[])
     chat.t = t(l.nativeId) // the live turns start from a clean slate, not the replay's
-  }
-  if (!opened) {
+  } else {
     opened = await rpc.request<{ sessionId: string; configOptions?: Config[]; modes?: Modes }>('session/new', { cwd: l.cwd, ...params }).catch(failed)
     chat.sessionId = opened.sessionId!
     chat.t = t(chat.sessionId)
     emit({ ev: 'claude.native', id: l.id, nativeId: chat.sessionId })
-    if (l.nativeId) {
-      // The agent no longer has the old conversation (another profile, deleted): say so where it continues.
-      const text = `${agent.name} couldn't find the earlier conversation, so it starts over from here.`
+    if (l.started) {
+      // The owner chose a new conversation after the earlier one couldn't be reopened: say so where it continues.
+      const text = `${agent.name} starts a new conversation from here, without the earlier messages.`
       keep(l.id, [{ type: 'user', uuid: randomUUID(), isSynthetic: true, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } }])
     }
   }
