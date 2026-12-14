@@ -107,9 +107,27 @@ type Mcp = Record<string, { type: 'local'; command: string[]; environment: Recor
  * project is trusted, as Claude Code's folder is (claude.ts trustFolder): what the repository commits in .codex/ applies,
  * its config, hooks, and rules that can let commands run without asking, like a project's Claude Code allow rules.
  */
-export function config(o: { rulesFile: string; mcp: Mcp; cwd?: string }) {
+/**
+ * The largest context any of the profile's models allows (max_context_window in Codex's model list, from OpenAI): set as
+ * model_context_window, Codex lowers it to each model's own maximum (its 95% of that is the usable part). Null when the
+ * list isn't there yet (before its first run): then Codex keeps its default. Checked against Codex 0.177's model_info.rs.
+ */
+export function maxContextWindow(profile = 'default'): number | null {
+  try {
+    const list = JSON.parse(readFileSync(join(profile === 'default' ? join(homedir(), '.codex') : profileDir(profile), 'models_cache.json'), 'utf8')) as { models?: { max_context_window?: unknown }[] }
+    const max = Math.max(...(list.models ?? []).map((m) => (typeof m.max_context_window === 'number' ? m.max_context_window : 0)))
+    return max > 0 ? max : null
+  } catch {
+    return null
+  }
+}
+
+/** `fullContext`: the largest context its models allow (DevDash's default), instead of Codex's smaller one (272k on most). */
+export function config(o: { rulesFile: string; mcp: Mcp; cwd?: string; profile?: string; fullContext?: boolean }) {
+  const window = o.fullContext ? maxContextWindow(o.profile) : null
   return {
     developer_instructions: readFileSync(o.rulesFile, 'utf8'),
+    ...(window ? { model_context_window: window } : {}),
     ...(o.cwd ? { projects: { [projectRoot(o.cwd)]: { trust_level: 'trusted' } } } : {}),
     ...Object.fromEntries(Object.entries(o.mcp).map(([name, s]) => [`mcp_servers.${name}`, s.type === 'local'
       ? { command: s.command[0], args: s.command.slice(1), env: s.environment }
@@ -140,7 +158,7 @@ export const acpArgs: string[] = []
  * Its terminal app on the same session (the adapter's session id is Codex's thread id), in the session's mode, with
  * DevDash's rules and MCP servers. Without its background daemon, so these settings are the ones that apply.
  */
-export const cliArgs = (nativeId: string, o?: { rulesFile: string; mcp: Mcp; cliMode?: string; cwd?: string }) => [
+export const cliArgs = (nativeId: string, o?: { rulesFile: string; mcp: Mcp; cliMode?: string; cwd?: string; profile?: string; fullContext?: boolean }) => [
   'cli', 'resume', nativeId, '--no-daemon', ...cliFlags(o?.cliMode ?? 'default'),
   ...(o ? Object.entries(config(o)).flatMap(([k, v]) => ['-c', `${k}=${toml(v)}`]) : []),
 ]

@@ -167,6 +167,12 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
                 <Switch checked={s.fullContext} disabled={!canSend} onCheckedChange={(v) => onUpdate({ fullContext: v })} />
               </label>
             )}
+            {harnessOf(s) === 'codex' && (
+              <label className="mt-3 flex items-center justify-between gap-3 text-xs">
+                <span>Max context<span className="block text-muted-foreground">The most the model allows (about 828k on GPT-6.3-Astra), using your plan faster on long sessions. Off: Codex's own, 258k on most models. Applies when the session next starts.</span></span>
+                <Switch checked={s.fullContext} disabled={!canSend} onCheckedChange={(v) => onUpdate({ fullContext: v })} />
+              </label>
+            )}
             {canSend && (
               <Button size="sm" variant="outline" className="mt-3 w-full" disabled={working} onClick={onCompact}>
                 Compact now

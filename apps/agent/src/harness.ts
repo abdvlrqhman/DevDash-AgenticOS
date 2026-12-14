@@ -88,7 +88,7 @@ type Pool = {
   meters: { meterId: string; label?: string | null; usedPercent?: number | null; window?: string | null; resetsAt?: string | null; status?: string | null }[]
 }
 type Command = { name: string; description: string; argumentHint?: string }
-type SessionOptions = Parameters<typeof opencode.config>[0] & { cwd?: string }
+type SessionOptions = Parameters<typeof opencode.config>[0] & { cwd?: string; profile?: string; fullContext?: boolean }
 
 export const AGENTS: Record<string, Agent> = {
   opencode: {
@@ -102,7 +102,7 @@ export const AGENTS: Record<string, Agent> = {
     name: 'Codex', bin: codex.CODEX_BIN, installed: codex.installed, version: codex.version,
     profileNames: codex.profileNames, createProfile: codex.createProfile, profileEnv: codex.profileEnv, providers: codex.providers,
     // Its terminal app (cliMode) takes them as flags only: the adapter's env too would double a command line tmux can't take.
-    sessionEnv: ({ rulesFile, mcp, permissionMode, cwd, cliMode }): Record<string, string> => (cliMode ? {} : { CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
+    sessionEnv: ({ rulesFile, mcp, permissionMode, cwd, cliMode, profile, fullContext }): Record<string, string> => (cliMode ? {} : { CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd, profile, fullContext })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
     cliSavesOnTitle: true, strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp', sandbox: codex.sandboxWorks,
     acpArgs: codex.acpArgs, cliArgs: codex.cliArgs, loginArgs: codex.loginArgs, signIns: codex.SIGN_INS, modeFor: codex.modeFor, commands: codex.COMMANDS,
   },
@@ -303,7 +303,7 @@ async function startChat(l: Launch): Promise<Chat> {
   const params = agent.sessionParams?.({ rules, mcp }) ?? { mcpServers: [] }
   const child = spawn(agent.bin, agent.acpArgs, {
     cwd: l.cwd,
-    env: { ...process.env, ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, hideSkills, permissionMode: l.permissionMode, cwd: l.cwd }) },
+    env: { ...process.env, ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, hideSkills, permissionMode: l.permissionMode, cwd: l.cwd, profile: l.profile, fullContext: l.fullContext }) },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   child.stderr!.on('data', (d: Buffer) => console.error(`[${l.id.slice(0, 8)}] ${d.toString().trimEnd().slice(0, 2000)}`))
@@ -998,7 +998,7 @@ export const openCli = (l: Launch, cols: number, rows: number) => serial(l.id, a
   const env = { ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, cliMode: l.permissionMode, nativeId, hideSkills }) }
   try {
     await tmux('new-session', '-d', '-s', cliSession(l.id), '-c', l.cwd, '-x', String(cols), '-y', String(rows),
-      ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), agent.bin, ...cliArgs(nativeId, { rulesFile, mcp, cliMode: l.permissionMode, hideSkills, cwd: l.cwd }))
+      ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), agent.bin, ...cliArgs(nativeId, { rulesFile, mcp, cliMode: l.permissionMode, hideSkills, cwd: l.cwd, profile: l.profile, fullContext: l.fullContext }))
   } catch (err) {
     if (!/duplicate session/.test((err as Error).message)) throw new Error(`Could not start ${agent.name}'s terminal app. Try again in a moment.`)
   }
