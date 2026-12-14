@@ -46,7 +46,7 @@ export function TokenUsage() {
       {!u ? (q.isError ? <p className="text-sm text-destructive">Couldn't load your usage: {q.error.message}</p> : <Skeleton className="h-72 rounded-xl" />) : (
         <div className={cn('flex flex-col gap-6 transition-opacity', q.isPlaceholderData && 'opacity-60')}>
           <Headline u={u} />
-          {u.totals.answers === 0 ? (
+          {u.totals.answers + u.totals.failed === 0 ? (
             <p className="text-sm text-muted-foreground">No answers in this period yet.</p>
           ) : (
             <>
@@ -80,9 +80,10 @@ function Headline({ u }: { u: Usage }) {
       <Stat label="Tokens" value={big(now)}
         sub={change !== null ? <span className="inline-flex items-center gap-0.5"><Arrow className="size-3" />{Math.abs(change)}% vs the {u.days} days before</span> : null} />
       <Stat label="Written by the model" value={big(u.totals.output)} sub={`${big(u.totals.input)} read fresh`} />
-      <Stat label="Answers" value={u.totals.answers.toLocaleString()} sub={`${big(u.totals.cacheRead)} read from cache`} />
+      <Stat label="Answers" value={u.totals.answers.toLocaleString()}
+        sub={u.totals.failed ? `${u.totals.failed.toLocaleString()} more didn't finish` : `${big(u.totals.cacheRead)} read from cache`} />
       <Stat label="API equivalent" value={u.totals.costed ? usd(u.totals.cost) : '—'}
-        sub={u.totals.costed < u.totals.answers ? `${(u.totals.answers - u.totals.costed).toLocaleString()} answers without a cost` : null} />
+        sub={u.totals.costed < u.totals.answers + u.totals.failed ? `${(u.totals.answers + u.totals.failed - u.totals.costed).toLocaleString()} without a cost` : null} />
     </dl>
   )
 }
@@ -201,6 +202,7 @@ function Breakdown({ title, rows, name = (k) => k, dot, open = false }: {
                 </div>
                 <div className="mt-1 flex gap-3 text-xs text-muted-foreground tabular-nums">
                   <span>{r.answers.toLocaleString()} {r.answers === 1 ? 'answer' : 'answers'}</span>
+                  {r.failed > 0 && <span>{r.failed.toLocaleString()} didn't finish</span>}
                   {t > 0 && <span>{big(r.output)} written</span>}
                   {r.costed > 0 && <span className="ml-auto">{usd(r.cost)}</span>}
                 </div>

@@ -16,9 +16,9 @@ test("token use: only the member's own sessions, in the window, split by agent, 
   const now = Date.UTC(2026, 11, 14, 12) // noon UTC
   const at = (daysAgo: number) => Math.floor(now / 1000) - daysAgo * 86_400
   let n = 0
-  const turn = (sid: string, daysAgo: number, model: string | null, tokens: [number, number, number, number], cost: number | null) =>
+  const turn = (sid: string, daysAgo: number, model: string | null, tokens: [number, number, number, number], cost: number | null, ok = 1) =>
     db.prepare(`insert into claude_turns (session_id, result_uuid, ok, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-      model, turn_cost_usd, created_at) values (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`).run(sid, `r${n++}`, ...tokens, model, cost, at(daysAgo))
+      model, turn_cost_usd, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(sid, `r${n++}`, ok, ...tokens, model, cost, at(daysAgo))
   turn('a1', 0, 'claude-opus-5-5[1m]', [10, 20, 1000, 50], 0.5)
   turn('a1', 3, 'claude-opus-5-5', [5, 5, 0, 0], 0.25)
   turn('a2', 1, 'openai/gpt-6.3', [100, 30, 0, 0], null) // Codex reports no cost
@@ -27,7 +27,7 @@ test("token use: only the member's own sessions, in the window, split by agent, 
   turn('b1', 0, 'claude-opus-5-5', [9999, 9999, 0, 0], 9) // Bob's: never Ann's
 
   const u = tokenUsage(db, 1, 7, 'UTC', now)
-  assert.deepEqual(u.totals, { input: 115, output: 55, cacheRead: 1000, cacheWrite: 50, answers: 3, cost: 0.75, costed: 2 })
+  assert.deepEqual(u.totals, { input: 115, output: 55, cacheRead: 1000, cacheWrite: 50, answers: 3, failed: 0, cost: 0.75, costed: 2 })
   assert.equal(u.previous.answers, 1)
   assert.deepEqual(u.harnesses.map((h) => [h.key, h.answers]), [['claude', 2], ['codex', 1]])
   assert.deepEqual(u.models.map((m) => m.name), ['claude-opus-5-5', 'gpt-6.3'])
@@ -43,4 +43,13 @@ test("token use: only the member's own sessions, in the window, split by agent, 
   assert.equal(year.buckets.length, 53)
   assert.equal(year.totals.answers, 5)
   assert.equal(year.buckets.reduce((s, b) => s + Object.values(b.byHarness).reduce((x, y) => x + y, 0), 0), 1080 + 10 + 130 + 4 + 4)
+
+  // A turn that failed (before any output, or after some) isn't an answer, but its tokens still count (issue #21).
+  turn('a2', 0, 'openai/gpt-6.3', [0, 0, 0, 0], null, 0)
+  turn('a2', 0, 'openai/gpt-6.3', [3, 2, 0, 0], null, 0)
+  const f = tokenUsage(db, 1, 7, 'UTC', now)
+  assert.equal(f.totals.answers, 3)
+  assert.equal(f.totals.failed, 2)
+  assert.equal(f.totals.input + f.totals.output, 115 + 55 + 5)
+  assert.deepEqual(f.harnesses.find((h) => h.key === 'codex')!, { ...f.harnesses.find((h) => h.key === 'codex')!, answers: 1, failed: 2, input: 103, output: 32 })
 })

@@ -8,20 +8,22 @@ export const TOKEN_WINDOWS = [7, 30, 90, 365] as const
 export type TokenWindow = (typeof TOKEN_WINDOWS)[number]
 
 type Row = {
-  created_at: number; harness: string; model: string | null; project: string | null; source: string
+  created_at: number; ok: number; harness: string; model: string | null; project: string | null; source: string
   input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; turn_cost_usd: number | null
 }
-export type Tally = { input: number; output: number; cacheRead: number; cacheWrite: number; answers: number; cost: number; costed: number }
+/** `answers`: turns that finished; `failed`: ones that errored or were stopped (their tokens still count). */
+export type Tally = { input: number; output: number; cacheRead: number; cacheWrite: number; answers: number; failed: number; cost: number; costed: number }
 export type Slice = Tally & { key: string; name: string }
 
 const DAY = 86_400
-const tally = (): Tally => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, answers: 0, cost: 0, costed: 0 })
+const tally = (): Tally => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, answers: 0, failed: 0, cost: 0, costed: 0 })
 function add(t: Tally, r: Row) {
   t.input += r.input_tokens
   t.output += r.output_tokens
   t.cacheRead += r.cache_read_tokens
   t.cacheWrite += r.cache_write_tokens
-  t.answers++
+  if (r.ok) t.answers++
+  else t.failed++
   if (r.turn_cost_usd !== null) { t.cost += r.turn_cost_usd; t.costed++ }
 }
 export const totalOf = (t: Tally) => t.input + t.output + t.cacheRead + t.cacheWrite
@@ -35,7 +37,7 @@ function slices(rows: Row[], keyOf: (r: Row) => [string, string]): Slice[] {
     if (!s) by.set(key, (s = { key, name, ...tally() }))
     add(s, r)
   }
-  return [...by.values()].sort((a, b) => totalOf(b) - totalOf(a) || b.answers - a.answers)
+  return [...by.values()].sort((a, b) => totalOf(b) - totalOf(a) || b.answers + b.failed - a.answers - a.failed)
 }
 
 /** The model as it's known to people: Claude Code saves `claude-opus-5-5[1m]`-style ids, others `provider/model`. */
@@ -49,7 +51,7 @@ export function tokenUsage(db: Db, userId: number, days: TokenWindow, tz: string
   const from = todayStart - (days - 1) * DAY
   const prevFrom = from - days * DAY
   const rows = db.prepare(`
-    select t.created_at, s.harness, t.model, p.name as project, t.input_tokens, t.output_tokens, t.cache_read_tokens,
+    select t.created_at, t.ok, s.harness, t.model, p.name as project, t.input_tokens, t.output_tokens, t.cache_read_tokens,
       t.cache_write_tokens, t.turn_cost_usd,
       case when s.origin_kind = 'assistant' then 'assistant' when s.origin_kind = 'proposal' then 'proposal'
         when exists (select 1 from claude_delegations d where d.child_id = s.id) then 'delegated' else 'session' end as source
