@@ -52,6 +52,8 @@ export const commandsQuery = (profile: string, harness: Harness = 'claude') => q
   queryKey: ['claude', 'commands', harness, profile],
   queryFn: () => unwrap(api.api.claude.commands.$get({ query: { profile, harness } })),
   staleTime: 60_000,
+  // Asked while the member's agent restarts (after a deploy) it fails: ask again soon, so the models fill in by themselves.
+  refetchInterval: (q) => (q.state.status === 'error' ? 10_000 : false),
 })
 
 /** Keeps the cached session list in step with live status changes. */
