@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { ChevronDown, LogIn, Plus, RotateCw } from 'lucide-react'
+import { ChevronDown, LogIn, Plus, RotateCw, Trash2 } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { toast } from '@/lib/toast'
+import { confirmAction } from '@/components/app/confirm'
 import { StatusLight } from '@/components/app/brand'
 import { PageBody, PageHeader } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
@@ -17,13 +18,13 @@ import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { api, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
-import { commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, type PermissionMode } from './data'
+import { commandsQuery, EFFORTS, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, type PermissionMode } from './data'
 import { describeMemory, memoryQuery } from './memory'
 import { HARNESS, harnessOf, offeredHarnesses } from './harness'
 import { AGENT_NAME } from '../assistant/store'
 import { ModelField } from './ModelChoices'
 import { AgentUpdateNotice } from './AgentUpdate'
-import type { ModelInfo } from './models'
+import { effortNote, levelsFor, type ModelInfo } from './models'
 
 type Profile = { name: string; loggedIn: boolean; authMethod: string | null; email: string | null; plan: string | null; memory: boolean }
 type Defaults = { harness: string; profile: string; model: string | null; effort: string | null; permission_mode: string; open_in: 'chat' | 'cli' }
@@ -155,6 +156,7 @@ function OpenCodeSection({ agent, onConnect }: { agent: Agent | undefined; onCon
                     ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
+                {p.name !== 'default' && <RemoveProfile harness="opencode" name={p.name} />}
               </li>
             ))}
           </ul>
@@ -230,6 +232,7 @@ function CodexSection({ agent, opened, onConnect }: { agent: Agent | undefined; 
                     ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
+                {p.name !== 'default' && <RemoveProfile harness="codex" name={p.name} />}
               </li>
             ))}
           </ul>
@@ -303,6 +306,44 @@ function AntigravitySection({ agent, opened, onSignIn }: { agent: Agent | undefi
         </>
       )}
     </Group>
+  )
+}
+
+/**
+ * Retires an OpenCode or Codex profile they added: first what still uses it (the server refuses while anything does),
+ * then what happens to its sessions and sign-ins. Its folder is archived, not deleted.
+ */
+function RemoveProfile({ harness, name }: { harness: 'opencode' | 'codex'; name: string }) {
+  const qc = useQueryClient()
+  const label = HARNESS[harness].label
+  const home = harness === 'opencode' ? '~/.opencode-profiles' : '~/.codex-profiles'
+  const remove = useMutation({
+    mutationFn: async () => {
+      const use = await unwrap(api.api.claude.profiles[':name'].use.$get({ param: { name }, query: { harness } }))
+      if (use.blockers.length) {
+        await confirmAction({ title: `${name} is still in use`, action: 'OK', description: `Change these first, then remove it: ${use.blockers.join('; ')}.` })
+        return false
+      }
+      const ok = await confirmAction({
+        title: `Remove the ${label} profile ${name}?`, action: 'Remove', destructive: true,
+        description: `${use.sessions ? `Its ${use.sessions} session${use.sessions === 1 ? '' : 's'} stay in your lists and can still be read, but can't go on unless you restore it. ` : ''}`
+          + `Its ${harness === 'opencode' ? 'provider sign-ins and session data' : 'sign-in, settings and session data'} move to ${home}-archive in your home folder, not deleted: moving that folder back as ${home}/${name} restores it. `
+          + `Your default profile, your other profiles and your ${label} settings stay as they are.`,
+      })
+      if (ok) await unwrap(api.api.claude.profiles[':name'].$delete({ param: { name }, query: { harness } }))
+      return ok
+    },
+    onSuccess: (done) => {
+      if (!done) return
+      toast.success(`${label} profile ${name} removed`)
+      void qc.invalidateQueries({ queryKey: profilesQuery.queryKey }) // Agent setup and the New session picker
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  return (
+    <Button size="icon" variant="ghost" aria-label={`Remove profile ${name}`} title="Remove profile" disabled={remove.isPending} onClick={() => remove.mutate()}>
+      <Trash2 />
+    </Button>
   )
 }
 
@@ -477,7 +518,7 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
   const [d, setD] = useState(initial)
   useEffect(() => setD(initial), [initial])
   const save = useMutation({
-    mutationFn: (next: Defaults) => unwrap(api.api.claude.defaults.$put({ json: { ...next, harness: harnessOf(next), effort: null, permission_mode: next.permission_mode as PermissionMode } })),
+    mutationFn: (next: Defaults) => unwrap(api.api.claude.defaults.$put({ json: { ...next, harness: harnessOf(next), permission_mode: next.permission_mode as PermissionMode } })),
     onSuccess: () => {
       toast.success('Defaults saved')
       void qc.invalidateQueries({ queryKey: profilesQuery.queryKey })
@@ -495,6 +536,13 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
   const offered = listed.data?.models as ModelInfo[] | undefined
   const models: ModelInfo[] = offered?.length ? offered : harness === 'claude' ? FALLBACK_MODELS : [{ value: '', displayName: 'Default', description: `${HARNESS[harness].label}'s own default` }]
   const [customModel, setCustomModel] = useState(false)
+  // Effort goes with the agent, profile and model: Auto, or a level this model has (Codex's "persistent" too).
+  const levelsOf = (model: string | null) => levelsFor(harness, models, model, EFFORTS)
+  const levels = levelsOf(d.model)
+  const keepEffort = (model: string | null) => (d.effort && levelsOf(model)?.includes(d.effort) ? d.effort : null)
+  useEffect(() => {
+    if (listed.isSuccess && d.effort && levels && !levels.includes(d.effort)) set({ effort: null })
+  }, [listed.isSuccess, d.effort, levels?.join()]) // eslint-disable-line react-hooks/exhaustive-deps
   const Row = ({ id, label, value, options, onPick, description }: { id: string; label: string; value: string; options: { value: string; label: string }[]; onPick: (v: string) => void; description?: string }) => (
     <Field>
       <FieldLabel id={id}>{label}</FieldLabel>
@@ -508,15 +556,18 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
     <Group title="Defaults for new sessions" description="You can change any of these per session.">
       <div className="rounded-2xl bg-surface p-4 md:p-5">
         <FieldGroup>
-          <Row id="d-agent" label="Agent" value={harness} onPick={(v) => (setCustomModel(false), set({ harness: v, profile: 'default', model: null, permission_mode: HARNESS[harnessOf({ harness: v })].modes.includes(d.permission_mode as PermissionMode) ? d.permission_mode : 'bypassPermissions' }))}
+          <Row id="d-agent" label="Agent" value={harness} onPick={(v) => (setCustomModel(false), set({ harness: v, profile: 'default', model: null, effort: null, permission_mode: HARNESS[harnessOf({ harness: v })].modes.includes(d.permission_mode as PermissionMode) ? d.permission_mode : 'bypassPermissions' }))}
             options={offeredHarnesses(agents, harness).map((h) => ({ value: h, label: HARNESS[h].label }))} />
-          {profiles.length > 1 && <Row id="d-profile" label="Profile" value={d.profile} onPick={(v) => set({ profile: v })} options={profiles.map((p) => ({ value: p, label: p === 'default' ? 'Default' : p }))} />}
+          {profiles.length > 1 && <Row id="d-profile" label="Profile" value={d.profile} onPick={(v) => set({ profile: v, effort: null })} options={profiles.map((p) => ({ value: p, label: p === 'default' ? 'Default' : p }))} />}
           <Field>
             <FieldLabel htmlFor="d-model">Model</FieldLabel>
             <ModelField id="d-model" harness={harness} models={models} value={d.model ?? ''} custom={customModel} onCustom={setCustomModel}
-              onChange={(v) => setD({ ...d, model: v || null })} onCommit={(v) => (v || null) !== initial.model && set({ model: v || null })}
+              onChange={(v) => setD({ ...d, model: v || null })} onCommit={(v) => (v || null) !== initial.model && set({ model: v || null, effort: keepEffort(v || null) })}
               note="New sessions start on this model." />
           </Field>
+          <Row id="d-effort" label="Effort" value={d.effort ?? ''} onPick={(v) => set({ effort: v || null })}
+            options={[{ value: '', label: 'Auto' }, ...[...(levels ?? []), ...(d.effort && !levels?.includes(d.effort) ? [d.effort] : [])].map((e) => ({ value: e, label: e.charAt(0).toUpperCase() + e.slice(1) }))]}
+            description={effortNote(levels, HARNESS[harness].label) ?? 'New sessions on this model start at this level, from their first message.'} />
           <Row id="d-perm" label="Permissions" value={d.permission_mode} onPick={(v) => set({ permission_mode: v })}
             options={PERMISSION_MODES.filter((p) => HARNESS[harness].modes.includes(p.value)).map((p) => ({ value: p.value, label: p.label }))} description={PERMISSION_MODES.find((p) => p.value === d.permission_mode)?.hint} />
           {HARNESS[harness].cli && <Row id="d-open" label="Open sessions in" value={d.open_in} onPick={(v) => set({ open_in: v as 'chat' | 'cli' })} options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]} />}

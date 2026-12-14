@@ -26,14 +26,14 @@ import { FileViewerProvider } from '../files/FileViewer'
 import { KeyBar } from '../terminal/KeyBar'
 import { TerminalView, type Mods, type Status as TermStatus, type TerminalHandle } from '../terminal/TerminalView'
 import { ModelChoices } from './ModelChoices'
-import { effortLevels, modelLabel, type ModelInfo } from './models'
+import { effortNote, levelsFor, modelLabel, type ModelInfo } from './models'
 import { Blocks, Prose } from './Blocks'
 import { Composer, type Doc, type Img, type Upload } from './Composer'
 import { Comments, CommentsButton, commentsQuery, WatchOnly, Watchers, type Comment, type Person } from './Collab'
 import { FAST_HINT, REMOTE_HINT, SessionChips } from './SessionChips'
 import {
   EFFORTS, FALLBACK_MODELS, PERMISSION_MODES, commandsQuery, modeLabel, profilesQuery, sessionQuery, shortPath, STATUS_LABEL,
-  type Effort, type PendingRequest, type PermissionMode, type Session, sessionPlace } from './data'
+  type PendingRequest, type PermissionMode, type Session, sessionPlace } from './data'
 import { reconcilePending, type PendingChange } from './pending'
 import { createLiveText, type LiveTextStore } from './live-text'
 import { useArchiveSession } from './ArchiveSession'
@@ -587,7 +587,7 @@ const ADVISOR_LABEL = { sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' } as cons
 const ADVISOR_HINT = "A stronger model Claude consults on hard steps (Claude Code's advisor, experimental). It must be at least as capable as this session's model, and some advisors bill to usage credits. On or off applies right away; another advisor after /clear or /compact."
 
 export type Updater = (v: {
-  model?: string | null; effort?: Effort | null; permissionMode?: PermissionMode; shared?: boolean; sharedCanSend?: boolean; archived?: boolean
+  model?: string | null; effort?: string | null; permissionMode?: PermissionMode; shared?: boolean; sharedCanSend?: boolean; archived?: boolean
   fastMode?: boolean; remoteControl?: boolean; reachTailnet?: boolean; tailnetMcps?: { name: string; url: string }[] | null
   advisorModel?: 'sonnet' | 'opus' | 'fable' | null; fullContext?: boolean
 }) => void
@@ -623,8 +623,11 @@ export function ModelMenu({ s, disabled, isOwner, onUpdate, compact }: { s: Sess
   const [section, setSection] = useState<'permissions' | 'effort' | 'advisor' | null>(null)
   const models = useQuery({ ...commandsQuery(s.profile, harness), enabled: !disabled }).data?.models as ModelInfo[] | undefined
   const list: ModelInfo[] = models?.length ? models : harness === 'claude' ? FALLBACK_MODELS : [{ value: '', displayName: 'Default' }]
-  // Claude Code's levels for its model; another agent's are its model's own, reported while the session runs.
-  const levels = harness === 'claude' ? effortLevels(list, s.model, EFFORTS) : s.efforts ?? []
+  // Claude Code's levels for its model; another agent's are its model's own, as its sessions reported them (before this
+  // one starts too), else as this one reports them while it runs.
+  const levels = levelsFor(harness, list, s.model, EFFORTS) ?? s.efforts
+  // Another agent's fast mode is there when its model has one (Codex's), as the agent says it is now.
+  const fast = harness === 'claude' ? agent.fast && { on: s.fastMode, hint: FAST_HINT } : s.fast && { on: s.fast.state === 'on', hint: `Faster answers that use more of your plan, on models ${agent.label} offers it for. Effort stays as it is.` }
   const toggle = (name: 'permissions' | 'effort' | 'advisor') => setSection((cur) => (cur === name ? null : name))
   return (
     <DropdownMenu onOpenChange={(open) => { if (!open) setSection(null) }}>
@@ -657,15 +660,18 @@ export function ModelMenu({ s, disabled, isOwner, onUpdate, compact }: { s: Sess
             ))}
           </DropdownMenuRadioGroup>
         </MenuSection>
-        {agent.effort && (harness === 'claude' || levels.length > 0) && (
+        {agent.effort && (
           <MenuSection mobile={mobile} open={section === 'effort'} onToggle={() => toggle('effort')}
-            label={`Effort: ${s.effort ?? 'auto'}`}>
-            <DropdownMenuRadioGroup value={s.effort ?? ''} onValueChange={(v) => onUpdate({ effort: (v || null) as Effort | null })}>
+            label={`Effort: ${s.effort ?? 'auto'}`} contentClassName="w-64">
+            <DropdownMenuRadioGroup value={s.effort ?? ''} onValueChange={(v) => onUpdate({ effort: v || null })}>
               <DropdownMenuRadioItem value="">Auto</DropdownMenuRadioItem>
-              {levels.map((e) => <DropdownMenuRadioItem key={e} value={e} className="capitalize">{e}</DropdownMenuRadioItem>)}
+              {/* A level picked before the levels were known stays visible, so it can be seen and changed. */}
+              {[...(levels ?? []), ...(s.effort && !levels?.includes(s.effort) ? [s.effort] : [])].map((e) => <DropdownMenuRadioItem key={e} value={e} className="capitalize">{e}</DropdownMenuRadioItem>)}
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
-            <p className="px-2 py-1.5 text-xs text-muted-foreground">{s.mode === 'cli' ? 'In the CLI it applies when the CLI next opens; use /effort to change it right away.' : 'Applies right away, even mid-answer.'}</p>
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">
+              {effortNote(levels, agent.label) ?? (s.mode === 'cli' ? 'In the CLI it applies when the CLI next opens; use /effort to change it right away.' : !s.started ? 'Applies before your first message.' : 'Applies right away, even mid-answer.')}
+            </p>
           </MenuSection>
         )}
         {agent.advisor && (
@@ -679,9 +685,9 @@ export function ModelMenu({ s, disabled, isOwner, onUpdate, compact }: { s: Sess
             <p className="px-2 py-1.5 text-xs text-muted-foreground">{ADVISOR_HINT}</p>
           </MenuSection>
         )}
-        {(agent.fast || (agent.remote && isOwner)) && <DropdownMenuSeparator />}
-        {agent.fast && <SwitchRow label="Fast mode" checked={s.fastMode} onChange={(v) => onUpdate({ fastMode: v })}
-          hint={`${FAST_HINT}${s.mode === 'cli' ? ' In the CLI it applies when the CLI next opens; /fast switches it now.' : ''}`} />}
+        {(fast || (agent.remote && isOwner)) && <DropdownMenuSeparator />}
+        {fast && <SwitchRow label="Fast mode" checked={fast.on} onChange={(v) => onUpdate({ fastMode: v })}
+          hint={`${fast.hint}${s.mode === 'cli' ? ' In the CLI it applies when the CLI next opens; /fast switches it now.' : ''}`} />}
         {isOwner && agent.remote && (
           <SwitchRow label="Remote Control" checked={s.remoteControl} onChange={(v) => onUpdate({ remoteControl: v })}
             hint={`${REMOTE_HINT}${s.mode === 'cli' ? ' In the CLI it applies when the CLI next opens; /remote-control switches it now.' : ''}`} />

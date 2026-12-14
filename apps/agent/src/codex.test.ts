@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as codex from './codex.ts'
 import { cliArgs, modeFor, projectRoot, sandboxWorks, signedInWith, toml } from './codex.ts'
+import * as opencode from './opencode.ts'
 
 test("Codex's mode is never looser than the member's: only Bypass runs unasked, and never Auto review", () => {
   assert.equal(modeFor('bypassPermissions'), 'agent-full-access')
@@ -69,5 +71,30 @@ test("the project Codex trusts is the session's repository (a checkout or a work
     assert.equal(projectRoot(join(dir, 'plain', 'notes')), join(dir, 'plain', 'notes'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('removing a Codex or OpenCode profile moves its folder to an archive beside it; only one they added, by a plain name', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dd-profiles-'))
+  const saved = process.env.HOME
+  process.env.HOME = home
+  try {
+    for (const [mod, root] of [[codex, '.codex-profiles'], [opencode, '.opencode-profiles']] as const) {
+      mod.createProfile('work')
+      mod.createProfile('home')
+      writeFileSync(join(home, root, 'work', 'auth.json'), '{}')
+      for (const bad of ['default', '../home', 'a/b', '..', '', 'Work']) assert.throws(() => mod.removeProfile(bad), Error, bad)
+      assert.throws(() => mod.removeProfile('gone'), /No /)
+      assert.deepEqual(mod.profileNames().sort(), ['default', 'home', 'work'], 'nothing moved by a refused name')
+
+      const to = mod.removeProfile('work')
+      assert.equal(join(to, '..'), join(home, `${root}-archive`))
+      assert.ok(existsSync(join(to, 'auth.json')), 'its sign-ins go with it, kept')
+      assert.deepEqual(mod.profileNames().sort(), ['default', 'home'])
+      assert.deepEqual(readdirSync(join(home, root)), ['home'], 'the other profile stays')
+    }
+  } finally {
+    process.env.HOME = saved
+    rmSync(home, { recursive: true, force: true })
   }
 })

@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { notFound, PROTOCOL_VERSION, Rpc, Transcriber, type ToolCall, type Usage } from './acp.ts'
 import {
   cliSession, ensureStorage, IDLE_CLOSE_MS, pageOf, PLUGIN_DIR, PROFILE_RE, setupTailnet, systemAppend, teardownTailnet, validate,
@@ -38,6 +38,11 @@ type Agent = {
    * session the plugin reports.
    */
   sessionEnv: (o: SessionOptions & { nativeId?: string; permissionMode?: string }) => Record<string, string>
+  /**
+   * Its terminal app resumes only a conversation it has saved, and it saves a new one only once there is something in
+   * it (Codex): one that starts in the CLI is given a title first, which is something, and no prompt.
+   */
+  cliSavesOnTitle?: boolean
   /** What session/new and session/load also carry, for an agent that takes DevDash's rules and MCP servers over ACP. */
   sessionParams?: (o: { rules: string; mcp: SessionOptions['mcp'] }) => Record<string, unknown>
   /**
@@ -96,8 +101,9 @@ export const AGENTS: Record<string, Agent> = {
   codex: {
     name: 'Codex', bin: codex.CODEX_BIN, installed: codex.installed, version: codex.version,
     profileNames: codex.profileNames, createProfile: codex.createProfile, profileEnv: codex.profileEnv, providers: codex.providers,
-    sessionEnv: ({ rulesFile, mcp, permissionMode, cwd }) => ({ CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
-    strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp', sandbox: codex.sandboxWorks,
+    // Its terminal app (cliMode) takes them as flags only: the adapter's env too would double a command line tmux can't take.
+    sessionEnv: ({ rulesFile, mcp, permissionMode, cwd, cliMode }): Record<string, string> => (cliMode ? {} : { CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
+    cliSavesOnTitle: true, strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp', sandbox: codex.sandboxWorks,
     acpArgs: codex.acpArgs, cliArgs: codex.cliArgs, loginArgs: codex.loginArgs, signIns: codex.SIGN_INS, modeFor: codex.modeFor, commands: codex.COMMANDS,
   },
   // No CLI mode: its terminal app takes neither DevDash's rules and tools nor a mode that asks (`--mode default` isn't one).
@@ -143,6 +149,10 @@ type Chat = {
   effortsSent?: string
   /** It answers ACP's quota/status (its initialize said so). */
   quota: boolean
+  /** When it started, and whether a turn failed for want of a sign-in: it read its login once, then (retire). */
+  startedAt: number; authFailed: boolean
+  /** A turn its thread took by itself, no prompt started it (Codex's /goal going on): since when, and whether it was stopped. */
+  followUp: { at: number; cancelled: boolean } | null
   childTranscriber: (sessionId: string, parent?: string) => Transcriber
   done: Promise<void>
 }
@@ -338,7 +348,7 @@ async function startChat(l: Launch): Promise<Chat> {
     launch: { ...l, started: true }, agent, child, rpc, sessionId: l.nativeId ?? '', t: t(l.nativeId ?? ''), children: new Map(),
     status: 'idle', pending: new Map(), guest: null, lastActive: Date.now(), queue: [], turn: false, lastTaken: 0,
     cost: null, model: l.model ?? null, config: [], fresh: !l.started, mcpNames: Object.keys(mcp), modes: null, replay: null, stopping: false, always: loadAlways(l.id), commands: agent.commands,
-    quota: !!init.agentCapabilities?.quota,
+    quota: !!init.agentCapabilities?.quota, startedAt: Date.now(), authFailed: false, followUp: null,
     childTranscriber: t, done: exited.then(() => {}),
   }
   const chat = c
@@ -370,42 +380,110 @@ async function startChat(l: Launch): Promise<Chat> {
   }
   chat.config = opened.configOptions ?? []
   chat.modes = opened.modes ?? null
-  remember(chat)
-  await applyModel(chat, l.model ?? null)
-  await applyEffort(chat, l.effort ?? null)
+  remember(chat, chat.sessionId !== l.nativeId)
+  await startOptions(chat, l)
   await applyMode(chat).catch(failed)
-  reportEfforts(chat)
   chats.set(l.id, chat)
   void chat.done.then(() => closed(chat))
   return chat
 }
 
 const option = (c: Chat, category: string) => c.config.find((o) => o.category === category)
+/** Effort is the model's own levels (OpenCode calls them variants: "high", "max", "minimal"…, and "default"). */
+const levelsOf = (c: Chat) => (option(c, 'thought_level')?.options ?? []).map((x) => x.value).filter((v) => v !== 'default')
+const FAST = 'fast-mode' // Codex's, on models with a fast tier: "on" or "off"
+/**
+ * Model, effort and fast mode as the session's settings say, before its first prompt. Nothing here stops it: a choice
+ * the agent won't take is said, and dropped (the server forgets it too).
+ */
+async function startOptions(c: Chat, l: Launch) {
+  const dropped: Record<string, null> = {}
+  const say = (err: Error) => emit({ ev: 'claude.status', id: l.id, status: c.status, detail: err.message.slice(0, 300) })
+  // A loaded session runs on what it ran on last: Default and Auto are the agent's own again (when it has said what they are).
+  await applyModel(c, l.model ?? null).catch((err: Error) => { if (l.model) { say(err); dropped.model = null } })
+  if (l.effort) await applyEffort(c, l.effort).catch(async (err: Error) => { say(err); dropped.effort = null; await autoEffort(c).catch(() => {}) })
+  else if (c.sessionId === l.nativeId) await autoEffort(c).catch(() => {})
+  // A model without fast mode keeps the choice for one that has it.
+  if (l.fast && c.config.some((x) => x.id === FAST)) await applyFast(c, true).catch(say)
+  c.launch = { ...c.launch, ...dropped }
+  reportEfforts(c, dropped)
+}
+/** `model` null: the agent's own default, the one its fresh sessions start on. Throws unless the agent took it. */
 async function applyModel(c: Chat, model: string | null) {
   const o = option(c, 'model')
   if (o?.currentValue) c.model = o.currentValue
-  if (!o || !model || model === o.currentValue) return
-  await setConfig(c, o.id, model).catch((err: Error) => {
-    emit({ ev: 'claude.status', id: c.launch.id, status: c.status, detail: `Model ${model} isn't available: ${err.message}`.slice(0, 300) })
-  })
-  c.model = model
+  const want = model ?? known(c).model
+  if (!o || !want || want === o.currentValue) {
+    if (model && !o) throw new Error(`${c.agent.name} doesn't let DevDash choose its model.`)
+    if (!want && o) throw new Error(`${c.agent.name} hasn't said which model is its default yet. It does when one of your sessions starts fresh.`)
+    return
+  }
+  await setConfig(c, o.id, want).catch((err: Error) => { throw new Error(`Model ${want} isn't available: ${err.message}`) })
+  const now = option(c, 'model')?.currentValue
+  if (now) c.model = now
+  if (now !== want) throw new Error(`${c.agent.name} stayed on ${now ?? 'its model'}: it didn't take ${want}.`)
+}
+/** A level of this model, confirmed: throws (with the levels it has) when the agent doesn't take it. */
+async function applyEffort(c: Chat, effort: string) {
+  const o = option(c, 'thought_level')
+  const levels = levelsOf(c)
+  if (!o) throw new Error(`${c.model ?? 'This model'} has no separate effort control in ${c.agent.name}.`)
+  if (!levels.includes(effort)) throw new Error(`${effort} isn't one of ${c.model ?? 'this model'}'s effort levels. Choose ${levels.join(', ')} or Auto.`)
+  if (o.currentValue === effort) return
+  await setConfig(c, o.id, effort).catch((err: Error) => { throw new Error(`${c.agent.name} didn't take effort ${effort}: ${err.message}`) })
+  const now = option(c, 'thought_level')?.currentValue
+  if (now !== effort) throw new Error(`${c.agent.name} stayed on ${now ?? 'its own'} effort: it didn't take ${effort}.`)
 }
 /**
- * Effort is the model's own levels (OpenCode calls them variants: "high", "max", "minimal"…), so they change with the
- * model; the server shows the current model's. A level this model doesn't have is left alone.
+ * Auto: the level the agent picks itself. OpenCode has a "default" variant. Others have none, so it is the level a fresh
+ * session starts on (known()), carried to this model the way the agent carries it when the model changes: its own
+ * model at its own level, then back to this one. Throws when that isn't known yet.
  */
-async function applyEffort(c: Chat, effort: string | null) {
+async function autoEffort(c: Chat) {
   const o = option(c, 'thought_level')
-  const want = effort ?? 'default'
-  if (o && o.currentValue !== want && o.options?.some((x) => x.value === want)) await setConfig(c, o.id, want).catch(() => {})
+  if (!o) return
+  if (o.options?.some((x) => x.value === 'default')) {
+    if (o.currentValue !== 'default') await setConfig(c, o.id, 'default')
+    return
+  }
+  const k = known(c)
+  const m = option(c, 'model')
+  if (!k.model || !k.effort) throw new Error(`${c.agent.name} hasn't said what its own effort level is yet. It does when one of your sessions starts fresh.`)
+  const model = c.model
+  if (model && model !== k.model && m) await setConfig(c, m.id, k.model)
+  if (option(c, 'thought_level')?.currentValue !== k.effort) await setConfig(c, o.id, k.effort)
+  if (model && model !== k.model && m) await setConfig(c, m.id, model)
+  if (option(c, 'model')?.currentValue !== (model ?? k.model)) throw new Error(`${c.agent.name} didn't go back to ${model}.`)
 }
-function reportEfforts(c: Chat) {
-  const o = option(c, 'thought_level')
-  const efforts = (o?.options ?? []).map((x) => x.value).filter((v) => v !== 'default')
-  const key = JSON.stringify(efforts)
-  if (key === c.effortsSent) return
+/** After the model changed: the chosen level if this model has it, else Auto (and the choice is dropped). */
+async function keepEffort(c: Chat, dropped: Record<string, null>) {
+  const e = c.launch.effort
+  if (e && levelsOf(c).includes(e)) return applyEffort(c, e)
+  if (e) dropped.effort = null
+  await autoEffort(c).catch((err: Error) => emit({ ev: 'claude.status', id: c.launch.id, status: c.status, detail: err.message.slice(0, 300) }))
+}
+async function applyFast(c: Chat, on: boolean) {
+  const o = c.config.find((x) => x.id === FAST)
+  if (!o) {
+    if (on) throw new Error(`${c.model ?? 'This model'} has no fast mode in ${c.agent.name}.`)
+    return
+  }
+  const want = on ? 'on' : 'off'
+  if (String(o.currentValue) !== want) await setConfig(c, o.id, want).catch((err: Error) => { throw new Error(`${c.agent.name} didn't turn fast mode ${want}: ${err.message}`) })
+  if (String(c.config.find((x) => x.id === FAST)?.currentValue) !== want) throw new Error(`${c.agent.name} didn't turn fast mode ${want}.`)
+}
+/**
+ * What it runs on, for the server: the current model's effort levels, and its fast mode ("on", "off"; null: this model
+ * has none). `dropped`: choices it couldn't take, which the session forgets.
+ */
+function reportEfforts(c: Chat, dropped: Record<string, null> = {}) {
+  const efforts = levelsOf(c)
+  const f = c.config.find((x) => x.id === FAST)?.currentValue
+  const fast = f === undefined ? null : String(f) === 'on' || String(f) === 'true' ? 'on' : 'off'
+  const key = JSON.stringify([efforts, fast])
+  if (key === c.effortsSent && !Object.keys(dropped).length) return
   c.effortsSent = key
-  emit({ ev: 'claude.efforts', id: c.launch.id, efforts })
+  emit({ ev: 'claude.efforts', id: c.launch.id, efforts, fast, ...dropped })
 }
 /** The agent's mode: a config option (OpenCode), else ACP's session modes. */
 const modeOf = (c: Chat) => option(c, 'mode')?.currentValue ?? c.modes?.currentModeId
@@ -448,7 +526,9 @@ function reported() {
   }
   return reportedModels
 }
-function remember(c: Chat) {
+/** `fresh`: it just started a new session, on the agent's own model and effort, before DevDash changed either. */
+function remember(c: Chat, fresh = false) {
+  rememberEfforts(c, fresh)
   const models = option(c, 'model')?.options
   const key = `${c.launch.harness}:${c.launch.profile}`
   if (c.agent.models || !models?.length || JSON.stringify(reported().get(key)) === JSON.stringify(models)) return
@@ -456,9 +536,36 @@ function remember(c: Chat) {
   mkdirSync(join(homedir(), '.local', 'share', 'devdash'), { recursive: true, mode: 0o700 })
   writeFileSync(modelsFile(), JSON.stringify(Object.fromEntries(reported())), { mode: 0o600 })
 }
+/**
+ * Per profile of an agent, what its sessions said: each model's effort levels ([]: no separate control), for the
+ * pickers before a session runs; and the model and level a fresh session starts on, which Default and Auto go back to.
+ * Agents report levels only for the model a session is on, so a model none of the member's sessions ran isn't known.
+ */
+type Known = { model?: string; effort?: string | null; efforts: Record<string, string[]> }
+const effortsFile = () => join(homedir(), '.local', 'share', 'devdash', 'agent-efforts.json')
+let knownAll: Record<string, Known> | null = null
+function knownOf(key: string): Known {
+  if (!knownAll) {
+    try { knownAll = JSON.parse(readFileSync(effortsFile(), 'utf8')) as Record<string, Known> } catch { knownAll = {} }
+  }
+  return (knownAll[key] ??= { efforts: {} })
+}
+const known = (c: Chat) => knownOf(`${c.launch.harness}:${c.launch.profile}`)
+function rememberEfforts(c: Chat, fresh: boolean) {
+  const k = known(c)
+  const before = JSON.stringify(k)
+  const model = option(c, 'model')?.currentValue
+  if (model) k.efforts[model] = levelsOf(c)
+  if (fresh && model) Object.assign(k, { model, effort: option(c, 'thought_level')?.currentValue ?? null })
+  if (JSON.stringify(k) === before) return
+  mkdirSync(join(homedir(), '.local', 'share', 'devdash'), { recursive: true, mode: 0o700 })
+  writeFileSync(effortsFile(), JSON.stringify(knownAll), { mode: 0o600 })
+}
 async function setConfig(c: Chat, configId: string, value: string) {
   const r = await c.rpc.request<{ configOptions?: Config[] }>('session/set_config_option', { sessionId: c.sessionId, configId, value })
-  if (r?.configOptions) c.config = r.configOptions
+  // An adapter that answers with nothing took it (the ACP schema has it answer with every option).
+  c.config = r?.configOptions ?? c.config.map((o) => (o.id === configId ? { ...o, currentValue: value } : o))
+  rememberEfforts(c, false)
 }
 
 /** The transcriber for an update: the session's own, or a subagent's (child session), nested under its Task step. */
@@ -493,7 +600,9 @@ function update(c: Chat, p: Record<string, unknown>) {
     }
     case 'session_info_update': {
       if (typeof u.title === 'string' && u.title.trim() && !c.replay) emit({ ev: 'claude.title', id, title: u.title.trim().slice(0, 120) })
-      const meta = (u._meta ?? {}) as Record<string, { error?: { message?: string }; status?: string } | null | undefined>
+      const meta = (u._meta ?? {}) as Record<string, { error?: { message?: string }; status?: string; threadStatus?: { type?: string } } | null | undefined>
+      const thread = meta.codex?.threadStatus?.type
+      if (thread && !c.replay) threadStatus(c, thread)
       if ('opencode/retry' in meta && !c.replay) {
         const r = meta['opencode/retry']
         setStatus(c, id, 'working', r ? `Retrying: ${r.error?.message ?? 'the model call failed'}`.slice(0, 300) : undefined)
@@ -529,6 +638,28 @@ function update(c: Chat, p: Record<string, unknown>) {
     default:
       transcriberFor(c, u).update(u)
   }
+}
+
+/**
+ * Codex's thread can take a turn of its own after the prompt's ended (a /goal going on): it says so as its status, active
+ * then idle, with no prompt to answer. That turn shows as work, and ends as a turn, kept once, when it is idle again.
+ * A prompt's own turn is runTurns' to end.
+ */
+function threadStatus(c: Chat, type: string) {
+  if (c.turn) return
+  if (type !== 'active') return endFollowUp(c)
+  if (c.followUp || c.stopping) return
+  c.followUp = { at: Date.now(), cancelled: false }
+  setStatus(c, c.launch.id, 'working')
+}
+function endFollowUp(c: Chat) {
+  const f = c.followUp
+  if (!f) return
+  c.followUp = null
+  for (const t of c.children.values()) t.flush()
+  c.children.clear()
+  if (c.t.said) c.t.end({ stopReason: f.cancelled ? 'cancelled' : 'end_turn', durationMs: Date.now() - f.at, costUsd: c.cost, fresh: c.fresh })
+  if (!c.pending.size && !c.turn) setStatus(c, c.launch.id, 'idle')
 }
 
 /**
@@ -673,6 +804,7 @@ async function runTurns(c: Chat) {
       } catch (err) {
         if (c.stopping) return void c.t.end({ stopReason: 'cancelled', durationMs: Date.now() - started, costUsd: c.cost, fresh: c.fresh })
         const msg = (err as Error).message
+        if (/auth/i.test(msg)) c.authFailed = true
         c.t.end({ stopReason: 'error', durationMs: Date.now() - started, costUsd: c.cost, error: c.agent.explain?.(msg) ?? withSignIn(msg).slice(0, 500), fresh: c.fresh })
       }
       c.children.clear()
@@ -702,7 +834,9 @@ function closed(c: Chat) {
   }
   c.pending.clear()
   const crashed = c.status === 'working' && !c.stopping
-  if (c.status !== 'idle') setStatus(c, id, crashed ? 'error' : 'idle', crashed ? `${c.agent.name} stopped unexpectedly.` : undefined)
+  if (c.followUp) c.followUp.cancelled ||= c.stopping
+  endFollowUp(c)
+  if (c.status !== 'idle' || crashed) setStatus(c, id, crashed ? 'error' : 'idle', crashed ? `${c.agent.name} stopped unexpectedly.` : undefined)
   emit({ ev: 'claude.closed', id })
 }
 
@@ -715,12 +849,28 @@ function serial<T>(id: string, fn: () => Promise<T>): Promise<T> {
   return next
 }
 
+/**
+ * An agent reads its sign-in once, when it starts. After a turn failed for want of one, or a new sign-in to its
+ * profile, an idle process goes: the next message starts a fresh one on the same conversation. Never one at work or
+ * waiting for an answer; the failed message isn't sent again.
+ */
+const signedIn = new Map<string, number>()
+const retire = (c: Chat) => (c.authFailed || (signedIn.get(`${c.launch.harness}:${c.launch.profile}`) ?? 0) > c.startedAt)
+  && !c.turn && !c.followUp && !c.pending.size && !c.queue.length
+
 export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null) => serial(l.id, async () => {
   if (await hasSession(cliSession(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
   // Its gate never sees every call, so a teammate's message can't run as the owner (the server doesn't send one either),
   // unless the owner opened this agent to teammates, knowing that (the server's ownerOnly).
   if (guest && AGENTS[l.harness ?? '']?.asksBeyondMode && !l.openToOthers) throw new Error(`Only the owner, and people with full access, can send in a ${AGENTS[l.harness!]!.name} session.`)
-  const c = chats.get(l.id) ?? (await startChat(l))
+  let c = chats.get(l.id)
+  if (c && retire(c)) {
+    await stopChat(c)
+    l = { ...l, nativeId: c.sessionId || l.nativeId, started: true }
+    c = undefined
+  }
+  c ??= await startChat(l)
+  endFollowUp(c) // what its thread said by itself before this message is a turn of its own, kept before it
   c.launch = { ...c.launch, guestCaps: l.guestCaps ?? [] }
   if (guest) c.guest = guest
   else if (!c.turn) endGuest(c)
@@ -748,6 +898,7 @@ export async function interrupt(id: string) {
   const c = chats.get(id)
   if (!c) return
   c.queue.length = 0
+  if (c.followUp) c.followUp.cancelled = true // it ends when its thread says it stopped
   c.rpc.notify('session/cancel', { sessionId: c.sessionId })
   for (const p of c.pending.values()) {
     emit({ ev: 'claude.permission_done', id, requestId: p.requestId })
@@ -756,17 +907,33 @@ export async function interrupt(id: string) {
   c.pending.clear()
 }
 
+/**
+ * Applied to the running agent and confirmed, or it throws and nothing changes (model, effort and fast mode). false: no
+ * process runs, so it applies when the session next starts.
+ */
 export async function setOption(id: string, key: string, value: string | boolean | string[] | null) {
   const c = chats.get(id)
-  if (!c) return
+  if (!c) return false
   if (key === 'guestCaps') c.launch = { ...c.launch, guestCaps: Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [] }
-  else if (key === 'model') {
-    await applyModel(c, (value as string | null) ?? null)
-    await applyEffort(c, c.launch.effort ?? null) // the new model's own level of the same name, if it has one
-    reportEfforts(c)
-  } else if (key === 'effort') {
-    c.launch = { ...c.launch, effort: (value as string | null) ?? null }
-    await applyEffort(c, c.launch.effort ?? null)
+  else if (key === 'model' || key === 'effort' || key === 'fast') {
+    const dropped: Record<string, null> = {}
+    try {
+      if (key === 'model') {
+        await applyModel(c, typeof value === 'string' ? value : null)
+        c.launch = { ...c.launch, model: typeof value === 'string' ? value : null }
+        await keepEffort(c, dropped)
+      } else if (key === 'effort') {
+        if (typeof value === 'string') await applyEffort(c, value)
+        else await autoEffort(c)
+        c.launch = { ...c.launch, effort: typeof value === 'string' ? value : null }
+      } else {
+        await applyFast(c, value === true)
+        c.launch = { ...c.launch, fast: value === true }
+      }
+    } finally {
+      c.launch = { ...c.launch, ...dropped }
+      reportEfforts(c, dropped)
+    }
   }
   else if (key === 'permissionMode' && typeof value === 'string') {
     c.launch = { ...c.launch, permissionMode: value as Launch['permissionMode'] }
@@ -776,6 +943,7 @@ export async function setOption(id: string, key: string, value: string | boolean
       throw new Error(`${c.agent.name} stopped: ${err.message}`)
     })
   }
+  return true
 }
 
 async function stopChat(c: Chat) {
@@ -802,8 +970,14 @@ export const openCli = (l: Launch, cols: number, rows: number) => serial(l.id, a
   let nativeId = c?.sessionId || l.nativeId
   // A session that starts in the CLI is created over ACP first, so DevDash knows its id.
   if (!nativeId) {
-    c = await startChat(l)
+    const chat = c = await startChat(l)
     nativeId = c.sessionId
+    if (agent.cliSavesOnTitle) {
+      await c.rpc.request('session/set_title', { sessionId: nativeId, title: l.title?.trim() || basename(l.cwd) || 'DevDash session' }).catch(async (err: Error) => {
+        await stopChat(chat)
+        throw new Error(`${agent.name} couldn't save the new conversation for its terminal app (${err.message}). Send a first message in Chat, then switch to the CLI.`)
+      })
+    }
   }
   if (c) await stopChat(c)
   if (await hasSession(cliSession(l.id))) return
@@ -900,7 +1074,14 @@ export async function commandsAndModels(harness: string, profile: string) {
   // An agent without a model list: the ones its last session offered (none before its first), as it named them.
   const models = modelCache.get(key)?.models ?? [{ value: '', displayName: 'Default', description: `${agent.name}'s own default` },
     ...(reported().get(key) ?? []).map((o) => ({ value: o.value, displayName: o.name ?? o.value, group: (o.name ?? o.value).split(/[\s-]/)[0], ...(o.description ? { description: o.description } : {}) }))]
-  return { commands: commandCache.get(key) ?? agent.commands, models }
+  // Each model's effort levels as its sessions reported them; the default's are those of the model it is.
+  const k = knownOf(key)
+  const withLevels = models.map((m) => {
+    const levels = k.efforts[m.value || (k.model ?? '')]
+    const def = !m.value && k.model ? { description: `${reported().get(key)?.find((o) => o.value === k.model)?.name ?? k.model} · ${agent.name}'s own default` } : {}
+    return { ...m, ...def, ...(levels ? { supportedEffortLevels: levels } : {}) }
+  })
+  return { commands: commandCache.get(key) ?? agent.commands, models: withLevels }
 }
 
 /** Each ACP agent, whether it's installed, and its profiles with the providers each has connected. */
@@ -1032,6 +1213,7 @@ export function loginCommand(harness: string, profile: string, kind = 'login') {
   const a = agentOf(harness)
   if (!Object.hasOwn(a.signIns, kind)) throw new Error('unknown sign-in')
   const args = a.loginArgs(a.signIns[kind]!)
+  signedIn.set(`${harness}:${profile}`, Date.now())
   // A key read from its input (Codex's --with-api-key): asked for in the tab without showing it, and piped in, never
   // put on a command line.
   if (args.includes('--with-api-key')) {

@@ -315,6 +315,26 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
 }) {
   const repo = claudeRepo(db)
   const opened = (userId: number) => repo.opened(userId)
+  /**
+   * What still uses one of the member's OpenCode or Codex profiles: `blockers` must change first (a default, Hamasa's
+   * chat, Autopilot's supervisor, a session running on it); `sessions` are their others on it, which stay but can't go on.
+   */
+  function profileUse(user: User, harness: Harness, name: string) {
+    if (harness !== 'opencode' && harness !== 'codex') throw new AppError(400, 'bad_harness', 'Only OpenCode and Codex profiles can be removed here.')
+    if (!PROFILE_RE.test(name)) throw new AppError(400, 'bad_profile', 'Unknown profile.')
+    if (name === 'default') throw new AppError(400, 'default_profile', 'The default profile stays.')
+    const on = (sql: string) => db.prepare(sql).get(user.id, harness, name)
+    const d = repo.defaults(user.id)
+    const blockers = [
+      d.harness === harness && d.profile === name && 'your default for new sessions (Defaults, on this page)',
+      on('select 1 from assistant_chats where user_id = ? and harness = ? and profile = ?') && `your ${agentName(harness)} chat with Hamasa (its Settings and access)`,
+      on('select 1 from autopilot where user_id = ? and sv_harness = ? and sv_profile = ?') && "Autopilot's supervisor (Autopilot's settings)",
+      ...(db.prepare(`select title from claude_sessions where owner_id = ? and harness = ? and profile = ? and archived = 0
+        and (status in ('working', 'waiting') or mode = 'cli')`).all(user.id, harness, name) as { title: string }[]).map((r) => `the running session "${r.title}"`),
+    ].filter((x): x is string => !!x)
+    const { n } = db.prepare('select count(*) as n from claude_sessions where owner_id = ? and harness = ? and profile = ?').get(user.id, harness, name) as { n: number }
+    return { blockers, sessions: n }
+  }
   // Every launch also says whether the owner's Drive is connected: the agent sets up the remote and tells Claude about it.
   // `openToOthers`: the member's agent lets a teammate's turn into a Codex session only when its owner opened Codex.
   const launch = (s: SessionRow) => ({ ...baseLaunch(s), storage: s.drive === 0 ? null : storageFor?.(s.owner_id) ?? null, ownerName: s.owner_name, openToOthers: !!s.owner_open })
@@ -511,6 +531,23 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     if (!s || !canView(user, s)) throw new AppError(404, 'not_found', 'This session does not exist or is private.')
     return s
   }
+  /**
+   * An effort level for a model before an agent runs it: Claude Code's levels; another agent's model's own, as its
+   * sessions reported them (Codex's "persistent", say). A model none of them ran yet isn't known: its agent checks it
+   * when the session starts.
+   */
+  async function levelsFor(username: string, harness: string, profile: string, model: string | null): Promise<string[] | null> {
+    if (harness === 'claude') return [...EFFORTS]
+    const r = await agents.request<{ models?: { value: string; supportedEffortLevels?: string[] }[] }>(username, { op: 'claude.commands', profile, harness }).catch(() => null)
+    return r?.models?.find((m) => m.value === (model ?? ''))?.supportedEffortLevels ?? null
+  }
+  async function checkEffort(username: string, harness: string, profile: string, model: string | null, effort: string | null | undefined) {
+    if (!effort) return
+    const levels = await levelsFor(username, harness, profile, model)
+    if (!levels || levels.includes(effort)) return
+    const name = model ?? `${agentName(harness)}'s default model`
+    throw new AppError(400, 'bad_effort', levels.length ? `${effort} isn't one of ${name}'s effort levels. Choose ${levels.join(', ')} or Auto.` : `${name} has no separate effort control: it runs on Auto.`)
+  }
   function requireSend(user: User, s: SessionRow) {
     if (!canSend(user, s)) throw new AppError(403, 'forbidden', 'Only the owner can send messages in this session.')
   }
@@ -569,8 +606,21 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         setLive(s.id, { remoteUrl: typeof ev.url === 'string' ? ev.url : null, remoteError: typeof ev.error === 'string' ? ev.error : null })
         return publish(s.id)
       case 'claude.efforts':
-        setLive(s.id, { efforts: Array.isArray(ev.efforts) ? (ev.efforts as unknown[]).filter((e): e is string => typeof e === 'string').slice(0, 20) : [] })
+        // Another agent's: its model's levels, its fast mode as it is now (none: this model has none), and a model or
+        // level it didn't take, which the session forgets.
+        setLive(s.id, {
+          efforts: Array.isArray(ev.efforts) ? (ev.efforts as unknown[]).filter((e): e is string => typeof e === 'string').slice(0, 20) : [],
+          fast: ev.fast === 'on' || ev.fast === 'off' ? { state: ev.fast, reason: null } : undefined,
+        })
+        if (ev.model === null || ev.effort === null) repo.patch(s.id, { model: ev.model === null ? null : undefined, effort: ev.effort === null ? null : undefined })
         return publish(s.id)
+      case 'claude.closed':
+        // Another agent's fast mode is what its process said: gone with it, until it starts again.
+        if (s.harness !== 'claude' && live.get(s.id)?.fast) {
+          setLive(s.id, { fast: undefined })
+          publish(s.id)
+        }
+        return
       case 'claude.crons':
         return setLive(s.id, { crons: Math.max(0, Number(ev.count) || 0) })
       case 'claude.tasks': {
@@ -1017,10 +1067,17 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         await this.update(user, id, { model })
         return model ? `Model switched to ${model}.` : 'Model switched to the default.'
       }
-      if (!arg) return `The effort is ${s.effort ?? 'the default'}. Type /effort with ${EFFORTS.join(', ')}, or /effort default.`
-      const effort = arg.toLowerCase() === 'default' ? null : arg.toLowerCase()
-      await this.update(user, id, { effort })
-      return effort ? `Effort set to ${effort}.` : 'Effort set to the default.'
+      const levels = live.get(id)?.efforts ?? await levelsFor(s.owner_username, s.harness, s.profile, s.model)
+      if (!arg) {
+        if (levels && !levels.length) return `The effort is auto: ${s.model ?? 'this model'} has no separate effort control.`
+        return `The effort is ${s.effort ?? 'auto'}. Type /effort with ${levels?.length ? levels.join(', ') : 'one of the model\'s levels'}, or /effort auto.`
+      }
+      const effort = ['default', 'auto'].includes(arg.toLowerCase()) ? null : arg.toLowerCase()
+      const out: { live?: boolean } = {}
+      await this.update(user, id, { effort }, out)
+      const set = effort ? `Effort set to ${effort}` : 'Effort set to auto'
+      if (out.live) return `${set}.`
+      return `${set}: it applies when ${agentName(s.harness)} ${s.mode === 'cli' ? 'is back in Chat' : 'starts for your next message'}.`
     },
 
     /**
@@ -1190,7 +1247,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       reachTailnet?: boolean; tailnetMcp?: string | null; tailnetMcps?: TailnetMcp[] | null
       /** Whether it gets the owner's Google Drive set up (server features only, like the personal agent's settings). */
       drive?: boolean
-    }) {
+    }, out: { live?: boolean } = {}) {
       const s = find(user, id)
       if (p.effort && s.harness === 'claude' && !(EFFORTS as readonly string[]).includes(p.effort)) throw new AppError(400, 'bad_effort', 'Unknown effort level.')
       if (p.advisorModel && s.harness !== 'claude') throw new AppError(400, 'no_advisor', 'Only Claude Code sessions have an advisor.')
@@ -1230,9 +1287,19 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         if (s.started) await agents.request(s.owner_username, { op: 'claude.rename', launch: launch(s), title: patch.title }).catch(() => {})
       }
       if (p.shared === false) Object.assign(patch, { guest_caps: '', guest_caps_custom: 0 }) // only the owner now
+      // Model, effort and fast mode are saved once the running agent took them (it says why not, and they stay as they
+      // were); with none running, once they fit the model as far as DevDash knows, and the agent applies them at start.
+      for (const [key, value] of [['model', p.model], ['effort', p.effort], ['fast', p.fastMode]] as const) {
+        if (value === undefined || s.mode !== 'chat') continue
+        const r = await agents.request<{ live?: boolean }>(s.owner_username, { op: 'claude.set', id, key, value })
+        out.live = r.live !== false
+        // Each as the agent took it: a model it took stays taken when the level after it isn't.
+        if (out.live) repo.patch(id, key === 'model' ? { model: p.model } : key === 'effort' ? { effort: p.effort } : { fast_mode: p.fastMode ? 1 : 0 })
+      }
+      if (p.effort !== undefined && out.live !== true) await checkEffort(s.owner_username, s.harness, s.profile, p.model !== undefined ? p.model : s.model, p.effort)
       repo.patch(id, patch)
       if (p.shared !== undefined) repo.clearPeople(id) // the plain switch means the whole team, or only the owner
-      for (const [key, value] of [['model', p.model], ['effort', p.effort], ['permissionMode', p.permissionMode], ['fast', p.fastMode], ['advisor', p.advisorModel], ['fullContext', p.fullContext]] as const) {
+      for (const [key, value] of [['permissionMode', p.permissionMode], ['advisor', p.advisorModel], ['fullContext', p.fullContext]] as const) {
         if (value !== undefined && s.mode === 'chat') await agents.request(s.owner_username, { op: 'claude.set', id, key, value })
       }
       // Turning it on again while it has no link (it failed, or the process went away) tries again.
@@ -1453,6 +1520,16 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     /** The last step of a browser sign-in in the member's terminal tab (agent harness.ts finishSignIn), delivered as them. */
     finishSignIn: (user: User, url: string) => agents.request<{ ok: boolean }>(user.username, { op: 'agent.signin.finish', url }, 20_000),
     createProfile: (user: User, name: string, harness: Harness = 'claude') => agents.request(user.username, { op: 'claude.profile.create', name, ...(harness !== 'claude' ? { harness } : {}) }),
+    profileUse,
+    /** Agent setup's "Remove profile": refused while anything uses it; its idle sessions stop first, then its folder is archived. */
+    async removeProfile(user: User, harness: Harness, name: string) {
+      const use = profileUse(user, harness, name)
+      if (use.blockers.length) throw new AppError(409, 'profile_in_use', `${name} is still in use by ${use.blockers.join(', ')}. Change or stop that first.`)
+      for (const s of repo.ownedActive(user.username)) {
+        if (s.harness === harness && s.profile === name) await agents.request(s.owner_username, { op: 'claude.stop', id: s.id }).catch(() => {})
+      }
+      return agents.request<{ archivedTo: string }>(user.username, { op: 'claude.profile.remove', harness, name })
+    },
     memoryHealth: (user: User) => memoryHealth(agents, user.username),
     restartMemory: async (user: User) => {
       await agents.request(user.username, { op: 'claude.memory.restart' }, 70_000)
@@ -1473,8 +1550,15 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       return { pending: !done }
     },
     defaults: (user: User) => repo.defaults(user.id),
-    saveDefaults: (user: User, d: Defaults) => {
+    /**
+     * A level picked for a new session (the New session dialog, the API). DevDash's own features don't ask: one their
+     * model doesn't have is dropped when the session starts, and said there.
+     */
+    checkEffort: (user: User, i: { harness?: string; profile: string; model: string | null; effort: string | null }) =>
+      checkEffort(user.username, i.harness ?? 'claude', i.profile, i.model, i.effort),
+    saveDefaults: async (user: User, d: Defaults) => {
       if (!PROFILE_RE.test(d.profile)) throw new AppError(400, 'bad_profile', 'Unknown profile.')
+      await checkEffort(user.username, d.harness ?? 'claude', d.profile, d.model, d.effort)
       repo.saveDefaults(user.id, d)
       return repo.defaults(user.id)
     },

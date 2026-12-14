@@ -8,7 +8,8 @@ import type { ProjectsService } from '../projects/service.ts'
 import { claudeService, checkTailnetMcp, isTailnetHost, requestNotification, sumTurns } from './service.ts'
 import type { TurnRow } from './repo.ts'
 
-function setup({ tailnetConnected }: { tailnetConnected?: (userId: number) => boolean } = {}) {
+/** `reply`: what Ann's agent answers a request with (it may throw, as an agent's error does); else ok. */
+function setup({ tailnetConnected, reply }: { tailnetConnected?: (userId: number) => boolean; reply?: (req: Record<string, unknown>) => unknown } = {}) {
   const db = openDb(':memory:')
   const add = db.prepare("insert into users (id, email, username, name, password_hash, totp_secret, role) values (?, ?, ?, ?, 'x', 'x', 'member')")
   add.run(1, 'a@x.io', 'ann', 'Ann')
@@ -22,7 +23,7 @@ function setup({ tailnetConnected }: { tailnetConnected?: (userId: number) => bo
     onEvent: (fn: (username: string, ev: Record<string, unknown>) => void) => { onEvent = fn },
     request: async (_u: string, req: Record<string, unknown>) => {
       sent.push(req)
-      return { ok: true }
+      return reply?.(req) ?? { ok: true }
     },
   } as unknown as AgentsService
   const claude = claudeService({
@@ -51,6 +52,51 @@ test('/model and /effort typed in Chat are run by DevDash, like its model menu; 
   await assert.rejects(() => claude.command(ann, 's1', '/effort turbo'), /Unknown effort/)
   await assert.rejects(() => claude.command(ann, 's1', '/model $(whoami)'), /isn't a model name/)
   await assert.rejects(() => claude.command(bob, 's1', '/model haiku'), /Only the owner can send/, 'watching only')
+})
+
+test("another agent's effort: checked against its model's levels, saved once the running agent took it", async () => {
+  // Codex's adapter as Ann's agent reports it: its models' own levels; running, it refuses a level its model lacks.
+  let running = true
+  const { claude, db, ann, emit } = setup({
+    reply: (req) => {
+      if (req.op === 'claude.commands') return { commands: [], models: [{ value: '', supportedEffortLevels: ['low', 'medium'] }, { value: 'astra', supportedEffortLevels: ['low', 'persistent'] }, { value: 'mini', supportedEffortLevels: [] }] }
+      if (req.op === 'claude.set' && req.key === 'effort' && req.value === 'turbo' && running) throw new Error("turbo isn't one of astra's effort levels. Choose low, persistent or Auto.")
+      return req.op === 'claude.set' ? { ok: true, live: running } : { ok: true }
+    },
+  })
+  db.prepare("update claude_sessions set harness = 'codex', model = 'astra', effort = 'low' where id = 's1'").run()
+  const row = () => db.prepare("select model, effort from claude_sessions where id = 's1'").get() as { model: string | null; effort: string | null }
+  await assert.rejects(claude.command(ann, 's1', '/effort turbo'), /Choose low, persistent or Auto/)
+  assert.equal(row().effort, 'low', 'kept as it was')
+  assert.equal(await claude.command(ann, 's1', '/effort persistent'), 'Effort set to persistent.', 'a level only this model has')
+  assert.equal(await claude.command(ann, 's1', '/effort auto'), 'Effort set to auto.')
+  assert.equal(row().effort, null)
+  // Both at once: the model the agent took is saved though the level after it isn't.
+  await assert.rejects(claude.update(ann, 's1', { model: null, effort: 'turbo' }), /Choose low, persistent or Auto/)
+  assert.deepEqual({ ...row() }, { model: null, effort: null })
+  db.prepare("update claude_sessions set model = 'astra' where id = 's1'").run()
+  // Not running: checked against what DevDash knows of the model, and said to apply at the start.
+  running = false
+  assert.match((await claude.command(ann, 's1', '/effort'))!, /The effort is auto\. Type \/effort with low, persistent, or \/effort auto/)
+  await assert.rejects(claude.update(ann, 's1', { effort: 'turbo' }), /turbo isn't one of astra's effort levels\. Choose low, persistent or Auto/)
+  assert.equal(await claude.command(ann, 's1', '/effort persistent'), 'Effort set to persistent: it applies when Codex starts for your next message.')
+  await assert.rejects(claude.update(ann, 's1', { model: 'mini', effort: 'low' }), /mini has no separate effort control/)
+  // Open in the CLI: nothing runs in Chat to take it, so it is checked the same way.
+  db.prepare("update claude_sessions set mode = 'cli' where id = 's1'").run()
+  await assert.rejects(claude.command(ann, 's1', '/effort turbo'), /Choose low, persistent or Auto/)
+  assert.equal(await claude.command(ann, 's1', '/effort low'), 'Effort set to low: it applies when Codex is back in Chat.')
+  db.prepare("update claude_sessions set mode = 'chat' where id = 's1'").run()
+  // New sessions and defaults: the model's own levels, not a fixed list.
+  await claude.checkEffort(ann, { harness: 'codex', profile: 'default', model: 'astra', effort: 'persistent' })
+  await assert.rejects(claude.checkEffort(ann, { harness: 'codex', profile: 'default', model: null, effort: 'persistent' }), /Codex's default model/)
+  assert.equal((await claude.saveDefaults(ann, { harness: 'codex', profile: 'default', model: 'astra', effort: 'persistent', permission_mode: 'default', open_in: 'chat' })).effort, 'persistent')
+  await assert.rejects(claude.checkEffort(ann, { profile: 'default', model: null, effort: 'persistent' }), /Unknown effort|isn't one of/)
+  // What the agent runs on: a level it dropped is forgotten; fast mode as the model has it now.
+  emit({ ev: 'claude.efforts', id: 's1', efforts: ['low', 'medium'], fast: 'on', effort: null })
+  assert.equal(row().effort, null)
+  assert.deepEqual((await claude.get(ann, 's1')).session.fast, { state: 'on', reason: null })
+  emit({ ev: 'claude.efforts', id: 's1', efforts: ['low', 'persistent'], fast: null })
+  assert.equal((await claude.get(ann, 's1')).session.fast, null)
 })
 
 test('watching a shared session: ask to join, the owner lets one person in, only they can send', async () => {
@@ -520,7 +566,7 @@ test('an OpenCode session: its agent goes with every start, its own session id i
   emit({ ev: 'claude.status', id: 'o1', status: 'error', detail: 'boom' })
   assert.match(notified.at(-1)!.title, /^OpenCode stopped with an error/)
   // New sessions start with the agent the member chose as their default.
-  assert.equal(claude.saveDefaults(ann, { harness: 'opencode', profile: 'default', model: null, effort: null, permission_mode: 'acceptEdits', open_in: 'chat' }).harness, 'opencode')
+  assert.equal((await claude.saveDefaults(ann, { harness: 'opencode', profile: 'default', model: null, effort: null, permission_mode: 'acceptEdits', open_in: 'chat' })).harness, 'opencode')
 })
 
 test("a Codex session: teammates who'd send as guests only watch, the owner and people with full access send", async () => {
@@ -666,4 +712,41 @@ test("a restart that cancelled a session's scheduled wakeups wakes it to schedul
   const sends = sent.filter((r) => r.op === 'claude.send')
   assert.deepEqual(sends.map((r) => (r.launch as { id: string }).id), ['s1'])
   assert.match(JSON.stringify(sends[0]!.content), /cancelled the wakeups and loops you had scheduled/)
+})
+
+test("removing an OpenCode or Codex profile: only one they added, by a plain name, and not while anything uses it", async () => {
+  const { claude, db, sent, ann, bob } = setup()
+  const removes = () => sent.filter((r) => r.op === 'claude.profile.remove')
+  // Names and agents are checked before anything reaches the member's agent.
+  for (const [h, n] of [['opencode', 'default'], ['opencode', '../work'], ['codex', 'a/b'], ['claude', 'work'], ['antigravity', 'work']] as const) {
+    await assert.rejects(() => claude.removeProfile(ann, h, n), /default profile stays|Unknown profile|Only OpenCode and Codex/, `${h} ${n}`)
+  }
+  assert.equal(removes().length, 0)
+
+  // Each thing still on it blocks the removal, and is named.
+  const ses = db.prepare("insert into claude_sessions (id, owner_id, harness, profile, title, cwd, status, mode, archived) values (?, 1, 'opencode', 'work', ?, '/home/ann', ?, ?, ?)")
+  ses.run('o1', 'Old idea', 'idle', 'chat', 0)
+  ses.run('o2', 'Done', 'idle', 'chat', 1)
+  ses.run('o3', 'Busy one', 'working', 'chat', 0)
+  await claude.saveDefaults(ann, { harness: 'opencode', profile: 'work', model: null, effort: null, permission_mode: 'default', open_in: 'chat' })
+  db.prepare("insert into assistant_chats (user_id, harness, profile) values (1, 'opencode', 'work')").run()
+  db.prepare("insert into autopilot (user_id, sv_harness, sv_profile) values (1, 'opencode', 'work')").run()
+  const use = claude.profileUse(ann, 'opencode', 'work')
+  assert.equal(use.sessions, 3)
+  assert.equal(use.blockers.length, 4)
+  assert.match(use.blockers.join('; '), /default for new sessions.*chat with Hamasa.*Autopilot's supervisor.*running session "Busy one"/)
+  assert.deepEqual(claude.profileUse(ann, 'codex', 'work').blockers, [], 'the same name on the other agent is another profile')
+  assert.deepEqual(claude.profileUse(bob, 'opencode', 'work'), { blockers: [], sessions: 0 }, "only their own")
+  await assert.rejects(() => claude.removeProfile(ann, 'opencode', 'work'), /still in use by your default/)
+
+  await claude.saveDefaults(ann, { harness: 'opencode', profile: 'default', model: null, effort: null, permission_mode: 'default', open_in: 'chat' })
+  db.prepare("update assistant_chats set profile = 'default'").run()
+  db.prepare("update autopilot set sv_harness = 'claude', sv_profile = 'default'").run()
+  db.prepare("update claude_sessions set status = 'idle' where id = 'o3'").run()
+  assert.deepEqual(claude.profileUse(ann, 'opencode', 'work').blockers, [])
+  sent.length = 0
+  await claude.removeProfile(ann, 'opencode', 'work')
+  // Its idle sessions stop first (not the archived one), then the agent archives the folder.
+  assert.deepEqual(sent.map((r) => [r.op, r.id ?? r.name]), [['claude.stop', 'o1'], ['claude.stop', 'o3'], ['claude.profile.remove', 'work']])
+  assert.equal(removes()[0]!.harness, 'opencode')
 })

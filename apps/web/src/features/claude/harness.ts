@@ -12,7 +12,10 @@ type Info = {
   profiles: boolean
   /** Its plan's limits (5-hour, weekly…) beside a session's own usage, where the agent reports them. */
   planLimits: boolean
-  /** Effort (OpenCode: the model's own levels, which it reports), fast mode and Remote Control (Claude Code's own). */
+  /**
+   * Effort (another agent's: its model's own levels, which it reports), Claude Code's fast mode (another agent's shows
+   * when its model has one: Codex's) and Remote Control (Claude Code's own).
+   */
   effort: boolean
   fast: boolean
   /** Claude Code's advisor tool: a stronger model it consults on hard steps. */

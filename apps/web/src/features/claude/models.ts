@@ -75,3 +75,16 @@ export function effortLevels(models: ModelInfo[], value: string | null | undefin
   const m = isDefaultModel(value) ? groupModels(models).def : models.find((x) => x.value === value)
   return m?.supportedEffortLevels?.length ? all.filter((e) => m.supportedEffortLevels!.includes(e)) : [...all]
 }
+
+/**
+ * The effort levels to offer for a model: Claude Code's (`all`, narrowed to its model's); another agent's as its
+ * sessions reported them. null: none of the member's sessions has run it yet; []: it has no separate effort control.
+ */
+export function levelsFor(harness: string, models: ModelInfo[], value: string | null | undefined, all: readonly string[]): string[] | null {
+  if (harness === 'claude') return effortLevels(models, value, all)
+  const m = isDefaultModel(value) ? groupModels(models).def : models.find((x) => x.value === value)
+  return m?.supportedEffortLevels ?? null
+}
+/** What a picker says when it has no levels to offer. */
+export const effortNote = (levels: string[] | null, agent: string) =>
+  levels === null ? `${agent} lists this model's levels once one of your sessions has run it.` : levels.length ? null : 'This model has no separate effort control: it runs on Auto.'

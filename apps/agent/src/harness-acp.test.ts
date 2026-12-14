@@ -1,7 +1,9 @@
 import { test } from 'node:test'
+import { execFile, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,10 +19,12 @@ const logFile = join(dir, 'agent.jsonl')
 const codexDir = join(dir, 'codex')
 mkdirSync(join(codexDir, 'bin'), { recursive: true })
 symlinkSync(fileURLToPath(new URL('./testdata/fake-acp-agent.mjs', import.meta.url)), join(codexDir, 'bin', 'codex-acp'))
-Object.assign(process.env, { HOME: dir, DEVDASH_OPENCODE_HOME: dir, DEVDASH_ANTIGRAVITY_HOME: dir, DEVDASH_CODEX_HOME: codexDir, FAKE_ACP_LOG: logFile })
+// TMUX_TMPDIR: CLI mode's tmux server is this test's own.
+Object.assign(process.env, { TMUX_TMPDIR: dir, HOME: dir, DEVDASH_OPENCODE_HOME: dir, DEVDASH_ANTIGRAVITY_HOME: dir, DEVDASH_CODEX_HOME: codexDir, FAKE_ACP_LOG: logFile })
 const H = await import('./harness.ts')
 const received = () => readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as {
   method?: string; params?: Record<string, unknown>; config?: { permissions: unknown[] }; edit?: { optionId?: string }
+  cli?: string[]; adapterEnv?: string[]
   codexConfig?: { developer_instructions: string; 'mcp_servers.devdash'?: { command: string; args: string[] }; projects?: unknown }; initialMode?: string
 })
 test.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -135,8 +139,11 @@ test("Antigravity: DevDash's rules and MCP servers over ACP, its default mode (n
   })
   const turn = (text: string) => new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID()) })
   const l = { id: randomUUID(), harness: 'antigravity', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'acceptEdits' as const, started: false, ownerName: 'Ann' }
+  // Before a session reports its commands: its own, /goal among them; once one does, its list (with no second /goal).
+  assert.deepEqual((await H.commandsAndModels('antigravity', 'default')).commands.map((c) => c.name), ['plan', 'compact', 'goal'])
   rmSync(logFile, { force: true })
   await turn('Please run `git status --short`.')
+  assert.deepEqual((await H.commandsAndModels('antigravity', 'default')).commands.map((c) => c.name), ['review', 'compact'])
   const got = received()
   const opened = got.find((m) => m.method === 'session/new')!.params as { mcpServers: { name: string; command: string; args: string[]; env: { name: string; value: string }[] }[]; _meta: { antigravity: { systemPrompt: { append: string }; eagerMcpServers: string[] } } }
   assert.deepEqual(opened.mcpServers.map((m) => [m.name, m.env.find((e) => e.name === 'DEVDASH_SESSION_ID')?.value]), [['devdash', l.id]])
@@ -218,6 +225,44 @@ test("signed out: a Codex or Antigravity session that can't start says where to 
   }
 })
 
+test('signed in again: the next message starts a fresh process on the same conversation, and the failed one is not resent', async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => { events.push(e); if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.() })
+  const turn = (l: Parameters<typeof H.send>[0], text: string) => new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID()) })
+  const lastResult = () => events.filter((e) => e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result').at(-1)!.msg as { is_error: boolean; result: string }
+  // The stand-in reads its login once, at its start, as Codex does.
+  const loginFile = join(dir, 'login')
+  writeFileSync(loginFile, 'expired')
+  process.env.FAKE_LOGIN_FILE = loginFile
+  const l = { id: randomUUID(), harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+  rmSync(logFile, { force: true })
+  const starts = () => received().filter((m) => m.codexConfig).length
+  const prompts = () => received().filter((m) => m.method === 'session/prompt').map((m) => (m.params!.prompt as { text: string }[])[0]!.text)
+  try {
+    await turn(l, 'first')
+    assert.equal(lastResult().is_error, true)
+    assert.match(lastResult().result, /Authentication required/)
+    writeFileSync(loginFile, 'ok') // signed in again: the running process never reads it
+
+    await turn({ ...l, nativeId: 'ses_fake', started: true }, 'second')
+    assert.deepEqual([lastResult().is_error, lastResult().result], [false, '4'])
+    assert.equal(starts(), 2, 'a fresh process')
+    assert.deepEqual(received().filter((m) => m.method === 'session/load').map((m) => m.params!.sessionId), ['ses_fake'], 'on the same conversation')
+    assert.deepEqual(prompts(), ['first', 'second'], 'each message sent once')
+    const kept = H.history(l, {}).messages as { message?: { content?: { text?: string }[] } }[]
+    assert.ok(!kept.some((m) => /couldn't find the earlier conversation/.test(m.message?.content?.[0]?.text ?? '')))
+
+    // A new sign-in to its profile retires an idle process too, with no failure first.
+    H.loginCommand('codex', 'default', 'device')
+    await turn({ ...l, nativeId: 'ses_fake', started: true }, 'third')
+    assert.deepEqual([starts(), prompts().length], [3, 3])
+  } finally {
+    delete process.env.FAKE_LOGIN_FILE
+    await H.stop(l.id)
+  }
+})
+
 test('Antigravity: its own sign-in, one profile, and no one-off jobs or CLI mode', async () => {
   assert.deepEqual(H.loginCommand('antigravity', 'default'), { env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }, args: [join(dir, 'bin', 'agy'), 'login', '--no-browser'] })
   assert.throws(() => H.createProfile('antigravity', 'work'), /one sign-in per member/)
@@ -285,6 +330,145 @@ test("Codex: its mode is the session's, Plan refuses what it asks to run, DevDas
   assert.deepEqual(await H.limits('opencode', 'default'), { plan: null, available: false, limits: { limits: [] } })
 })
 
+test("Codex's /goal going on by itself: shown as work, its reply kept once, also when it is cancelled or the session stopped", async () => {
+  type Msg = { type?: string; terminal_reason?: string; event?: { delta?: { text?: string } } }
+  const until = async (ok: () => boolean) => {
+    for (const end = Date.now() + 5000; !ok() && Date.now() < end;) await new Promise((r) => setTimeout(r, 10))
+    assert.ok(ok(), 'in time')
+  }
+  const ids: string[] = []
+  const run = async () => {
+    const l = { id: randomUUID(), harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+    ids.push(l.id)
+    const status: string[] = [], live: { text: string; status?: string; busy: boolean }[] = [], results: Msg[] = []
+    H.setEmitter((e) => {
+      if (e.id !== l.id) return
+      if (e.ev === 'claude.status') status.push(e.status as string)
+      const m = e.msg as Msg | undefined
+      if (m?.type === 'stream_event' && m.event?.delta?.text) live.push({ text: m.event.delta.text, status: status.at(-1), busy: H.busy().answering > 0 })
+      if (m?.type === 'result') results.push(m)
+    })
+    const saved = () => (H.history(l, {}).messages as { type: string; message: { content: { type: string; text?: string }[] } }[])
+      .filter((m) => m.type === 'assistant').flatMap((m) => m.message.content.filter((b) => b.type === 'text').map((b) => b.text))
+    return { l, status, live, results, saved }
+  }
+
+  try {
+    // The fake replays the order codex-acp 2.14 sends: the second reply comes after session/prompt returned end_turn.
+    const a = await run()
+    await H.send(a.l, [{ type: 'text', text: '/goal Reply CHECKPOINT_A, then CHECKPOINT_B in a turn of your own.' }], randomUUID())
+    await until(() => a.results.length === 2)
+    assert.deepEqual(a.live.map((x) => x.text), ['CHECKPOINT_A', 'CHECKPOINT_B'])
+    assert.deepEqual([a.live[1]!.status, a.live[1]!.busy], ['working', true], 'at work while the second reply streams')
+    assert.equal(a.status.at(-1), 'idle')
+    assert.deepEqual(a.saved(), ['CHECKPOINT_A', 'CHECKPOINT_B'])
+    await H.stop(a.l.id)
+    assert.deepEqual(a.saved(), ['CHECKPOINT_A', 'CHECKPOINT_B'], 'each once, after the stop too')
+    assert.equal(a.results.length, 2)
+
+    // Stop pressed during that turn: it ends as stopped once Codex says its thread stopped, what it said kept.
+    const b = await run()
+    await H.send(b.l, [{ type: 'text', text: '/goal hold' }], randomUUID())
+    await until(() => b.live.length === 2)
+    assert.equal(b.status.at(-1), 'working')
+    await H.interrupt(b.l.id)
+    await until(() => b.results.length === 2)
+    assert.equal(b.results[1]!.terminal_reason, 'aborted_by_user')
+    assert.equal(b.status.at(-1), 'idle')
+    assert.deepEqual(b.saved(), ['CHECKPOINT_A', 'PARTIAL'])
+    await H.stop(b.l.id)
+
+    // The session stopped during it: the same, and not taken for a crash.
+    const c = await run()
+    await H.send(c.l, [{ type: 'text', text: '/goal hold' }], randomUUID())
+    await until(() => c.live.length === 2)
+    await H.stop(c.l.id)
+    assert.deepEqual([c.results.length, c.results[1]!.terminal_reason], [2, 'aborted_by_user'])
+    assert.equal(c.status.at(-1), 'idle')
+    assert.deepEqual(c.saved(), ['CHECKPOINT_A', 'PARTIAL'])
+
+    // A message sent during it: that turn ends first, kept before the message, which then runs as usual.
+    const d = await run()
+    await H.send(d.l, [{ type: 'text', text: '/goal hold' }], randomUUID())
+    await until(() => d.live.length === 2)
+    await H.send(d.l, [{ type: 'text', text: 'And now?' }], randomUUID())
+    await until(() => d.results.length === 3)
+    assert.deepEqual(d.results.map((r) => r.terminal_reason ?? null), [null, null, null])
+    const kept = (H.history(d.l, {}).messages as { message: { content: { type: string; text?: string }[] } }[]).map((m) => m.message.content.find((b) => b.type === 'text')?.text)
+    assert.deepEqual(kept.slice(1), ['CHECKPOINT_A', 'PARTIAL', 'And now?', '4'])
+    assert.equal(d.status.at(-1), 'idle')
+  } finally {
+    for (const id of ids) await H.stop(id)
+  }
+})
+
+test("Codex's effort and model: set before the first prompt, checked against the model, Auto and Default its own again, fast mode its model's", async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => {
+    events.push(e)
+    if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.()
+  })
+  const turn = (l: Parameters<typeof H.send>[0], text: string) => new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID()) })
+  const state = () => (received().filter((m) => 'state' in m).at(-1) as unknown as { state: string[] }).state
+  const efforts = () => events.filter((e) => e.ev === 'claude.efforts').at(-1)!
+  // Codex's own model and level, as a fresh session starts on them: what Default and Auto go back to.
+  const first = randomUUID()
+  await turn({ id: first, harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default', started: false }, 'hi')
+  await H.stop(first)
+
+  // A new session with a level only its model has, and its first message: the level is set before that prompt, and
+  // nothing else is sent to get there.
+  rmSync(logFile, { force: true })
+  const l = { id: randomUUID(), harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: 'fake/two', effort: 'persistent', permissionMode: 'default' as const, started: false }
+  await turn(l, 'The real task.')
+  const calls = received().filter((m) => m.method).map((m) => `${m.method} ${m.params?.configId ?? ''} ${m.params?.value ?? ''}`.trim())
+  assert.ok(calls.indexOf('session/set_config_option reasoning_effort persistent') < calls.indexOf('session/prompt'), calls.join('\n'))
+  assert.equal(calls.filter((c) => c === 'session/prompt').length, 1, 'no warm-up prompt')
+  assert.deepEqual(state(), ['fake/two', 'persistent', 'off'])
+  // Before a session runs a model, its levels are offered from what sessions reported; the default's are its model's.
+  const models = (await H.commandsAndModels('codex', 'default')).models as { value: string; description?: string; supportedEffortLevels?: string[] }[]
+  assert.deepEqual(models.map((m) => [m.value, m.supportedEffortLevels?.join()]), [['', 'low,medium,high'], ['fake/one', 'low,medium,high'], ['fake/two', 'low,high,ultra,persistent']])
+  assert.equal(models[0]!.description, "fake/one · Codex's own default")
+
+  // A level this model doesn't have: refused with its levels, nothing sent, the level kept.
+  const sent = received().length
+  await assert.rejects(H.setOption(l.id, 'effort', 'unsupported'), /unsupported isn't one of fake\/two's effort levels\. Choose low, high, ultra, persistent or Auto/)
+  assert.equal(received().length, sent)
+  // Auto: the level Codex gives this model by itself (its own model and level, then this model: fake/two's default).
+  assert.equal(await H.setOption(l.id, 'effort', null), true)
+  assert.deepEqual(state(), ['fake/two', 'high', 'off'])
+  // Default: Codex's own model; a level it doesn't have goes back to Auto, and the server is told to forget it.
+  await H.setOption(l.id, 'effort', 'ultra')
+  await H.setOption(l.id, 'model', null)
+  assert.deepEqual(state(), ['fake/one', 'medium', 'off'])
+  assert.deepEqual([efforts().efforts, efforts().effort, efforts().fast], [['low', 'medium', 'high'], null, 'off'])
+  // Fast mode: on this model only, confirmed, and the level stays.
+  await H.setOption(l.id, 'effort', 'high')
+  await H.setOption(l.id, 'fast', true)
+  assert.deepEqual(state(), ['fake/one', 'high', 'on'])
+  assert.equal(efforts().fast, 'on')
+  await H.setOption(l.id, 'model', 'fake/two')
+  assert.equal(efforts().fast, null, 'its switch goes when the model has none')
+  await assert.rejects(H.setOption(l.id, 'fast', true), /fake\/two has no fast mode in Codex/)
+  await H.stop(l.id)
+  assert.equal(await H.setOption(l.id, 'effort', 'low'), false, 'not running: it applies at the next start')
+
+  // A level a session starts with that its model lacks is said, and dropped; one the adapter won't take isn't confirmed.
+  events.length = 0
+  process.env.FAKE_EFFORT_STUCK = '1'
+  try {
+    const m = { ...l, id: randomUUID(), model: 'fake/one', effort: 'persistent' }
+    await turn(m, 'hi')
+    assert.ok(events.some((e) => e.ev === 'claude.status' && /persistent isn't one of fake\/one's effort levels/.test(e.detail as string)))
+    assert.equal(efforts().effort, null)
+    await assert.rejects(H.setOption(m.id, 'effort', 'low'), /Codex stayed on medium effort: it didn't take low/)
+    await H.stop(m.id)
+  } finally {
+    delete process.env.FAKE_EFFORT_STUCK
+  }
+})
+
 test("Codex: a session it can't put in the member's mode doesn't start", async () => {
   process.env.FAKE_STUCK_MODE = '1'
   try {
@@ -293,6 +477,28 @@ test("Codex: a session it can't put in the member's mode doesn't start", async (
     assert.equal(H.has(l.id), false)
   } finally {
     delete process.env.FAKE_STUCK_MODE
+  }
+})
+
+const noTmux = spawnSync('tmux', ['-V']).status !== 0 && 'tmux is not installed'
+test("Codex in the CLI from the start: its new conversation is saved first, so its terminal app resumes exactly it, with the rules once", { skip: noTmux }, async () => {
+  H.setEmitter(() => {})
+  rmSync(logFile, { force: true })
+  const l = { id: randomUUID(), harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann', title: 'Fix the login page' }
+  try {
+    await H.openCli(l, 80, 24)
+    for (const end = Date.now() + 5000; !received().some((m) => m.cli) && Date.now() < end;) await new Promise((r) => setTimeout(r, 20))
+    const got = received()
+    const titled = got.findIndex((m) => m.method === 'session/set_title')
+    assert.deepEqual(got[titled]?.params, { sessionId: 'ses_fake', title: 'Fix the login page' }, 'a title, which Codex saves the thread for; no prompt')
+    assert.ok(!got.some((m) => m.method === 'session/prompt'))
+    const cli = got.findIndex((m) => m.cli)
+    assert.ok(titled < cli, 'saved before its terminal app starts')
+    assert.deepEqual(got[cli]!.cli!.slice(0, 3), ['cli', 'resume', 'ses_fake'], 'the same thread, never the most recent')
+    assert.ok(got[cli]!.cli!.some((a) => a.startsWith('developer_instructions=')))
+    assert.deepEqual(got[cli]!.adapterEnv, [], "DevDash's rules once, as flags, not the adapter's env too")
+  } finally {
+    await promisify(execFile)('tmux', ['-L', 'devdash', 'kill-server']).catch(() => {})
   }
 })
 

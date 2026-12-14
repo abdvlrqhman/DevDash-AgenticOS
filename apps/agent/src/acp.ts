@@ -309,6 +309,9 @@ export class Transcriber {
     return { ...claudeTool(now, this.o.mcpServers), known: inputKnown(now), kind: now.kind }
   }
 
+  /** It has something to say for this turn: words, thinking or a step. */
+  get said() { return !!(this.text.trim() || this.thought.trim() || this.lastText || this.steps) }
+
   /** Writes out the text and thinking so far as one assistant message. */
   flush() {
     const content: Record<string, unknown>[] = []

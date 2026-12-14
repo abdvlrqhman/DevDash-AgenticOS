@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { effortLevels, groupModels, modelLabel, type ModelInfo } from './models.ts'
+import { effortLevels, effortNote, groupModels, levelsFor, modelLabel, type ModelInfo } from './models.ts'
 
 // The shape Claude Code reports (trimmed).
 const list: ModelInfo[] = [
@@ -33,4 +33,21 @@ test('models group by family, newest first, the default says what it is', () => 
   const all = ['low', 'medium', 'high', 'xhigh', 'max']
   assert.deepEqual(effortLevels(list, 'claude-haiku-4-5-20251001', all), ['low', 'high'])
   assert.deepEqual(effortLevels(list, 'fable', all), all, 'unknown support: offer everything')
+})
+
+test("another agent's levels: its model's own as its sessions reported them, unknown until one ran it", () => {
+  const codex: ModelInfo[] = [
+    { value: '', displayName: 'Default', description: "GPT-6.2 Sol · Codex's own default", supportedEffortLevels: ['low', 'medium', 'high'] },
+    { value: 'gpt-6.3-astra', displayName: 'GPT-6.3 Astra', supportedEffortLevels: ['low', 'high', 'ultra', 'persistent'] },
+    { value: 'gpt-6-mini', displayName: 'GPT-6 Mini', supportedEffortLevels: [] },
+    { value: 'gpt-6-nano', displayName: 'GPT-6 Nano' },
+  ]
+  assert.deepEqual(levelsFor('codex', codex, 'gpt-6.3-astra', []), ['low', 'high', 'ultra', 'persistent'], 'model-specific levels, not a fixed list')
+  assert.deepEqual(levelsFor('codex', codex, null, []), ['low', 'medium', 'high'], "the default's are those of the model it is")
+  assert.equal(modelLabel(codex, null), 'Default · GPT-6.2 Sol')
+  assert.deepEqual(levelsFor('codex', codex, 'gpt-6-mini', []), [])
+  assert.match(effortNote([], 'Codex')!, /no separate effort control/)
+  assert.equal(levelsFor('codex', codex, 'gpt-6-nano', []), null)
+  assert.match(effortNote(null, 'Codex')!, /once one of your sessions has run it/)
+  assert.deepEqual(levelsFor('claude', list, 'claude-haiku-4-5-20251001', ['low', 'medium', 'high']), ['low', 'high'])
 })

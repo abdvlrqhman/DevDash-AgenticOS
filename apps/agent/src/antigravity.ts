@@ -125,6 +125,7 @@ export function sessionParams({ rules, mcp }: { rules: string; mcp: Mcp }) {
 export const COMMANDS = [
   { name: 'plan', description: 'Research and plan before changing anything' },
   { name: 'compact', description: 'Compact the conversation' },
+  { name: 'goal', description: 'Keep working until an objective is met', argumentHint: '<objective>' },
 ]
 
 export const acpArgs = ['acp']

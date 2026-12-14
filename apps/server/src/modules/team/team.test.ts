@@ -177,7 +177,7 @@ test('the journal: a quiet session in a Team project gets a short summary, once 
   assert.equal((db.prepare('select max(upto) as n from team_journal').get() as { n: number }).n, 3)
 
   // A member whose default agent is Codex gets the digest from Claude Code: Codex can't promise to use no tools.
-  claude.saveDefaults(yara, { harness: 'codex', profile: 'default', model: null, effort: null, permission_mode: 'default', open_in: 'chat' })
+  await claude.saveDefaults(yara, { harness: 'codex', profile: 'default', model: null, effort: null, permission_mode: 'default', open_in: 'chat' })
   replies['claude.history'] = { messages: [...work, { type: 'user', message: { content: 'and the retry?' } }] }
   await team.digest(s.id)
   const last = sent.filter((r) => r.op === 'claude.complete').at(-1)!

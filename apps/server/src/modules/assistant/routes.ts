@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { json } from '../../core/http.ts'
+import { json, query } from '../../core/http.ts'
 import type { AuthEnv, authMiddleware } from '../auth/routes.ts'
 import { HARNESSES, PERMISSION_MODES } from '../claude/service.ts'
 import type { FollowService } from './follow.ts'
@@ -31,6 +31,8 @@ export function assistantRoutes(assistant: AssistantService, mw: ReturnType<type
     .patch('/', json(Settings), async (c) => c.json(full(c.get('user'), await assistant.settings(c.get('user'), c.req.valid('json')))))
     .post('/switch', json(Switch), async (c) => c.json(full(c.get('user'), await assistant.switchTo(c.get('user'), c.req.valid('json').harness))))
     .post('/new', async (c) => c.json(full(c.get('user'), await assistant.fresh(c.get('user')))))
+    // Their own earlier conversations (History), by the signed-in member only.
+    .get('/history', query(z.object({ q: z.string().max(200).default('') })), (c) => c.json({ history: assistant.history(c.get('user'), c.req.valid('query').q) }))
     .post('/seen', json(Seen), (c) => c.json(full(c.get('user'), assistant.seen(c.get('user'), c.req.valid('json').sessionId))))
     // Following sessions (in testing: an admin turns it on for themself).
     .put('/following', json(z.object({ on: z.boolean() })), (c) => {

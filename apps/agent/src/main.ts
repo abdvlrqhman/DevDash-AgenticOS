@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline'
 import * as claude from './claude.ts'
 import * as harness from './harness.ts'
 import * as opencode from './opencode.ts'
+import * as codex from './codex.ts'
 import * as services from './services.ts'
 import * as tailscale from './tailscale.ts'
 import * as storage from './storage.ts'
@@ -125,7 +126,8 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'claude.send': async (r) => (await (acp(r) ? harness : claude).send(launchOf(r), r.content as unknown[], str(r.uuid, 'uuid'), guestFrom(r.guest)), { ok: true }),
   'claude.answer': (r) => (running(str(r.id, 'id')).answer(str(r.id, 'id'), str(r.requestId, 'requestId'), r.result as never, { owner: (r.by as { owner?: unknown } | undefined)?.owner === true }), { ok: true }),
   'claude.interrupt': async (r) => (await running(str(r.id, 'id')).interrupt(str(r.id, 'id')), { ok: true }),
-  'claude.set': async (r) => (await running(str(r.id, 'id')).setOption(str(r.id, 'id'), r.key as 'model', (r.value as string | boolean | string[] | null) ?? null), { ok: true }),
+  // live false: no process of another agent runs it, so it applies when the session next starts.
+  'claude.set': async (r) => ({ ok: true, live: (await running(str(r.id, 'id')).setOption(str(r.id, 'id'), r.key as 'model', (r.value as string | boolean | string[] | null) ?? null)) !== false }),
   'claude.remote': (r) => (acp(r) ? { url: null } : claude.remote(launchOf(r), r.enabled === true)),
   'claude.complete': async (r) => {
     const own = r.own === true ? claude.ownInstructions(harness.isAcp(r.harness) ? 'default' : str(r.profile, 'profile')) : ''
@@ -165,6 +167,12 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
       await skills.syncProfiles().catch(() => {}) // a new profile gets the member's skills too
     }
     return { ok: true }
+  },
+  // Agent setup's "Remove profile": an OpenCode or Codex profile they added moves to an archive (the server checked nothing uses it).
+  'claude.profile.remove': (r) => {
+    const mod = r.harness === 'opencode' ? opencode : r.harness === 'codex' ? codex : null
+    if (!mod) throw new Error('Only OpenCode and Codex profiles can be removed here.')
+    return { archivedTo: mod.removeProfile(str(r.name, 'name')) }
   },
   // Skills for the member's agents (skills.ts): theirs in ~/.claude/skills, or a project's .claude/skills.
   'skills.list': (r) => skills.ops.list(r),

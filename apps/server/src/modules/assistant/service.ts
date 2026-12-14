@@ -115,6 +115,13 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     ran: db.prepare('update assistant_schedules set ran = ?, last_run_at = unixepoch(), enabled = ? where id = ?'),
     setScheduleSession: db.prepare('update assistant_schedules set session_id = ? where id = ?'),
     bySession: db.prepare('select id, title from assistant_schedules where session_id = ? and user_id = ?'),
+    // Their earlier chats with Hamasa (cleared, another account, archived from their page; from before History too):
+    // never a schedule's runs (those are under Schedules), an empty one, or a chat they're in now. Only their own.
+    history: db.prepare(`select id, title, harness, profile, created_at, last_activity_at from claude_sessions s
+      where owner_id = ?1 and origin_kind = 'assistant' and started = 1 and coalesce(origin_role, '') != 'schedule'
+        and title not like 'Scheduled: %' and not (archived = 0 and id in (select session_id from assistant_chats where user_id = ?1 and session_id is not null))
+        and (?2 = '' or instr(lower(title), lower(?2)) > 0)
+      order by last_activity_at desc limit 200`),
     // The schedules' own conversations that are still open (not archived): settings changes reach them too.
     scheduleSessions: db.prepare(`select s.id, s.harness from assistant_schedules a join claude_sessions s on s.id = a.session_id
       where a.user_id = ? and s.archived = 0`),
@@ -361,7 +368,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
       return state(user)
     },
 
-    /** Clears the chat they're in: its conversation is archived (not deleted) and an empty one takes its place. */
+    /** Clears the chat they're in: its conversation is archived (not deleted, it's in History) and an empty one takes its place. */
     async fresh(user: User) {
       const a = active(user.id)
       if (!a) throw new AppError(409, 'no_agent', 'Pick your personal agent first.')
@@ -373,6 +380,10 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
       return state(user)
     },
 
+    /** Hamasa's History: the member's earlier conversations, newest activity first, by words in their title. Reading changes nothing. */
+    history: (user: User, search = '') =>
+      (q.history.all(user.id, search.trim()) as { id: string; title: string; harness: string; profile: string; created_at: number; last_activity_at: number }[])
+        .map((r) => ({ id: r.id, title: r.title, harness: r.harness, profile: r.profile, createdAt: r.created_at, lastActivityAt: r.last_activity_at })),
     current,
     /** They've seen a chat (that conversation, or by default the one they're in): its dot goes. */
     seen(user: User, sessionId?: string) {

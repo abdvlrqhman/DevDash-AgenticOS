@@ -176,12 +176,12 @@ export function SessionChips({ s, isOwner, canSend, working, onUpdate, onCompact
         </Popover>
       )}
 
-      {s.fastMode && (
+      {(harnessOf(s) === 'claude' ? s.fastMode : s.fast?.state === 'on') && (
         <Popover>
           <Chip label={fastNote ? 'Fast mode, unavailable right now' : 'Fast mode'} tone={fastNote ? 'attention' : 'live'}><Zap className={cn('size-3.5', fastServing && 'fill-current')} />Fast</Chip>
           <PopoverContent align="start" className="w-72 text-sm">
             <p className="font-medium">Fast mode is on</p>
-            <p className="mt-1 text-xs text-muted-foreground">{FAST_HINT}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{harnessOf(s) === 'claude' ? FAST_HINT : `Faster answers that use more of your plan, on models ${agentName(s.harness)} offers it for.`}</p>
             {fastNote && <p className="mt-2 text-xs text-attention-foreground dark:text-attention">{fastNote}</p>}
             {canSend && <Button size="sm" variant="outline" className="mt-3 w-full" onClick={() => onUpdate({ fastMode: false })}>Turn off fast mode</Button>}
           </PopoverContent>

@@ -3,9 +3,9 @@
 // OPENCODE_CONFIG_CONTENT, which outranks the member's own and the project's config (checked against 2.2.5), so nothing
 // is written into anyone's files.
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -30,6 +30,18 @@ export function profileNames() {
 export function createProfile(name: string) {
   if (!PROFILE_RE.test(name) || name === 'default') throw new Error('Profile names use lowercase letters, digits and dashes.')
   mkdirSync(profileDir(name), { recursive: true, mode: 0o700 })
+}
+/**
+ * Retires a profile, reversibly: its folder (sign-ins, sessions, settings) moves to ~/.opencode-profiles-archive/<name>-<time>,
+ * outside the profiles the agent lists. Moving it back as <name> restores it. Returns where it went.
+ */
+export function removeProfile(name: string) {
+  if (!PROFILE_RE.test(name) || name === 'default') throw new Error('Only a profile you added can be removed, not the default one.')
+  if (!existsSync(profileDir(name))) throw new Error(`No OpenCode profile ${name}.`)
+  const to = join(homedir(), '.opencode-profiles-archive', `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 })
+  renameSync(profileDir(name), to)
+  return to
 }
 
 /** Commands for OpenCode's own server, never the shared background one it starts by default (one per user, its own port). */

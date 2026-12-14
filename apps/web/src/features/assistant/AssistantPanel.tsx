@@ -1,12 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useDeferredValue, useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, ArrowLeftRight, CalendarClock, Ellipsis, Eraser, ExternalLink, Maximize2, Minimize2, Minus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, CalendarClock, Ellipsis, Eraser, ExternalLink, History as HistoryIcon, Maximize2, Minimize2, Minus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { confirmAction } from '@/components/app/confirm'
 import { NativeSelect } from '@/components/app/native-select'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -25,7 +26,7 @@ import { FollowSetting, FollowStrip } from './Following'
 
 type State = Awaited<ReturnType<typeof assistantQuery.queryFn & {}>>
 type Schedule = State['schedules'][number]
-type View = 'chat' | 'schedules' | 'settings'
+type View = 'chat' | 'schedules' | 'settings' | 'history'
 type AgentInfo = { harness: string; installed: boolean; profiles: { name: string }[] }
 
 /** The heading of the page the person is on (not the panel's own), for the agent's sense of "this". */
@@ -41,6 +42,7 @@ export function AssistantPanel() {
   const st = q.data
   if (!st.agent || view === 'settings') return <Setup st={st} onDone={back} onBack={st.agent ? back : undefined} />
   if (view === 'schedules') return <Schedules list={st.schedules} onBack={back} />
+  if (view === 'history') return <History onBack={back} />
   return <Chat st={st} onView={setView} />
 }
 
@@ -102,7 +104,7 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
       <Button variant="ghost" size="icon" aria-label="Clear conversation" title="Clear conversation" disabled={fresh.isPending} onClick={async () => {
         if (await confirmAction({
           title: 'Clear the conversation?', action: 'Clear',
-          description: `Your ${HARNESS[agent.harness].label} chat with ${AGENT_NAME} starts afresh. Your other chat, schedules and settings stay.`,
+          description: `Your ${HARNESS[agent.harness].label} chat with ${AGENT_NAME} starts afresh. This conversation moves to History, in the … menu, where you can open it again. Your other chat, schedules and settings stay.`,
         })) fresh.mutate()
       }}><Eraser /></Button>
       <Button variant="ghost" size="icon" aria-label={`Schedules${active ? ` (${active} on)` : ''}`} title="Schedules" className="relative" onClick={() => onView('schedules')}>
@@ -127,6 +129,7 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
             </DropdownMenuItem>
           )}
           {id && <DropdownMenuItem onSelect={() => { closeOnPhones(); void navigate({ to: '/sessions/$id', params: { id } }) }}><ExternalLink />Open as a full page</DropdownMenuItem>}
+          <DropdownMenuItem onSelect={() => onView('history')}><HistoryIcon />History</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => onView('settings')}><Settings2 />Settings and access…</DropdownMenuItem>
         </DropdownMenuContent>
@@ -444,6 +447,41 @@ function Schedules({ list, onBack }: { list: Schedule[]; onBack: () => void }) {
               </Button>
             )}
           </div>
+        ))}
+      </div>
+    </>
+  )
+}
+
+/**
+ * Their earlier conversations with Hamasa (cleared, or on another account), newest first: each opens on its own page,
+ * the chat in the panel staying as it is. Private to them (the server lists only their own).
+ */
+function History({ onBack }: { onBack: () => void }) {
+  const navigate = useNavigate()
+  const [search, setSearch] = useState('')
+  const q = useDeferredValue(search.trim())
+  const list = useQuery({ queryKey: ['assistant', 'history', q], queryFn: () => unwrap(api.api.assistant.history.$get({ query: { q } })) })
+  return (
+    <>
+      <Bar title="History" onBack={onBack} />
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+        <Input type="search" placeholder="Search titles" aria-label="Search titles" value={search} maxLength={200} onChange={(e) => setSearch(e.target.value)} />
+        {list.error && <ErrorAlert error={list.error} />}
+        {!list.data && !list.error && [0, 1, 2].map((i) => <Skeleton key={i} className="h-14" />)}
+        {list.data && !list.data.history.length && (
+          <p className="p-1 text-sm text-pretty text-muted-foreground">
+            {q ? 'No earlier conversation has that in its title.' : `Conversations you clear, or leave for another account, show here. Your schedules' runs are under Schedules.`}
+          </p>
+        )}
+        {list.data?.history.map((c) => (
+          <button key={c.id} type="button" onClick={() => { closeOnPhones(); void navigate({ to: '/sessions/$id', params: { id: c.id } }) }}
+            className="flex flex-col gap-0.5 rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+            <span className="truncate font-medium">{c.title}</span>
+            <span className="text-xs text-muted-foreground">
+              {fmt(c.lastActivityAt)} · {HARNESS[harnessOf(c)].label} · {c.profile === 'default' ? 'default' : c.profile} profile
+            </span>
+          </button>
         ))}
       </div>
     </>

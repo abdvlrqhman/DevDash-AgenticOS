@@ -460,3 +460,37 @@ test("model, effort, permission level and access: applied to the conversation no
   const next = session((await assistant.fresh(ann)).sessionId!)
   assert.deepEqual([next.model, next.effort, next.permission_mode, next.drive, next.reach_tailnet], ['opus', 'high', 'acceptEdits', 0, 1])
 })
+
+test("History: the member's own earlier chats, newest first, found by title; reading it changes nothing", async () => {
+  const { assistant, db, sent, session, ann, bob } = setup()
+  const used = (id: string, title: string, at: number) => db.prepare('update claude_sessions set started = 1, title = ?, last_activity_at = ? where id = ?').run(title, at, id)
+  // One archived before History existed: unlisted, archived, from Hamasa.
+  db.prepare(`insert into claude_sessions (id, owner_id, harness, profile, title, cwd, started, listed, archived, origin_kind, last_activity_at)
+    values ('old', 1, 'claude', 'default', 'Plan the trip', '~', 1, 0, 1, 'assistant', 100)`).run()
+  const first = (await assistant.setup(ann, { harness: 'claude', profile: 'default', tz: 'UTC' })).sessionId!
+  used(first, 'Invoices for March', 200)
+  const second = (await assistant.fresh(ann)).sessionId!
+  used(second, 'Deploy questions', 300)
+  const third = (await assistant.fresh(ann)).sessionId!
+  used(third, 'Right now', 400) // the chat they're in: not History
+  await assistant.fresh(ann) // ...until it's cleared; the new one is empty: not History either
+  const other = (await assistant.switchTo(ann, 'opencode')).sessionId!
+  used(other, 'OpenCode chat', 500) // the other agent's current chat
+  // A schedule's runs stay under Schedules.
+  assistant.createSchedule(ann, { title: 'Morning brief', prompt: 'List my open tasks.', at: '09:00', days: 'daily' })
+  await assistant.tick(Date.parse('2026-11-05T09:00:30Z'))
+
+  const before = JSON.stringify(assistant.state(ann))
+  const sends = sent.length
+  const h = assistant.history(ann)
+  assert.deepEqual(h.map((x) => x.title), ['Right now', 'Deploy questions', 'Invoices for March', 'Plan the trip'])
+  assert.deepEqual([h[0]!.harness, h[0]!.profile, h[0]!.lastActivityAt], ['claude', 'default', 400])
+  assert.equal(session(second).listed, 0, 'still unlisted: History is where it is')
+  assert.deepEqual(assistant.history(ann, '  deploy ').map((x) => x.id), [second])
+  assert.deepEqual(assistant.history(ann, "100%' or 1=1 --"), [])
+  // Private: another member gets nothing of Ann's.
+  assert.deepEqual(assistant.history(bob), [])
+  assert.equal(JSON.stringify(assistant.state(ann)), before, "reading History leaves the chats, agent and schedules as they were")
+  assert.equal(sent.length, sends, 'and asks nothing of the agent')
+  assert.ok(!h.some((x) => x.id === other))
+})

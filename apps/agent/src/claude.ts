@@ -552,7 +552,7 @@ export async function interrupt(id: string) {
  */
 export async function setOption(id: string, key: 'model' | 'permissionMode' | 'effort' | 'fast' | 'advisor' | 'fullContext' | 'guestCaps', value: string | boolean | string[] | null) {
   const c = chats.get(id)
-  if (!c) return
+  if (!c) return false // not running: it starts with it
   if (key === 'guestCaps') {
     c.launch = { ...c.launch, guestCaps: Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [] }
     return

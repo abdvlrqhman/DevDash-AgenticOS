@@ -4,7 +4,7 @@
 // CODEX_CONFIG and INITIAL_AGENT_MODE (the CLI gets the same as flags), so nothing is written into anyone's files.
 // Checked against codex-acp 2.14.0 with Codex 0.176.1.
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -26,6 +26,18 @@ export function profileNames() {
 export function createProfile(name: string) {
   if (!PROFILE_RE.test(name) || name === 'default') throw new Error('Profile names use lowercase letters, digits and dashes.')
   mkdirSync(profileDir(name), { recursive: true, mode: 0o700 })
+}
+/**
+ * Retires a profile, reversibly: its folder (sign-ins, sessions, settings) moves to ~/.codex-profiles-archive/<name>-<time>,
+ * outside the profiles the agent lists. Moving it back as <name> restores it. Returns where it went.
+ */
+export function removeProfile(name: string) {
+  if (!PROFILE_RE.test(name) || name === 'default') throw new Error('Only a profile you added can be removed, not the default one.')
+  if (!existsSync(profileDir(name))) throw new Error(`No Codex profile ${name}.`)
+  const to = join(homedir(), '.codex-profiles-archive', `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 })
+  renameSync(profileDir(name), to)
+  return to
 }
 
 export const installed = () => existsSync(CODEX_BIN)

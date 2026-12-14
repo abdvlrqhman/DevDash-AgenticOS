@@ -5,7 +5,7 @@ import type { AuthEnv, authMiddleware } from '../auth/routes.ts'
 import type { User } from '../auth/repo.ts'
 import { validTz } from '../../core/schedule.ts'
 import type { TokenWindow } from './tokens.ts'
-import { ADVISORS, EFFORTS, GUEST_CAPS, HARNESSES, PERMISSION_MODES, type ClaudeService } from './service.ts'
+import { ADVISORS, GUEST_CAPS, HARNESSES, PERMISSION_MODES, type ClaudeService } from './service.ts'
 
 const MB = 1024 * 1024
 const ImageInput = z.object({
@@ -20,9 +20,11 @@ const Files = z.array(z.object({
 })).max(6).default([])
 const Model = z.string().max(160).nullable()
 const Harness = z.enum(HARNESSES)
-const Effort = z.enum(EFFORTS).nullable()
-/** In a session: Claude Code's levels, or another agent's model's own (OpenCode's variants: "minimal", "high"…). */
-const SessionEffort = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,39}$/i).nullable()
+/**
+ * Claude Code's levels, or another agent's model's own (OpenCode's variants: "minimal", "high"…; Codex's "persistent"):
+ * the service checks them against the model.
+ */
+const Effort = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,39}$/i).nullable()
 const Mode = z.enum(PERMISSION_MODES)
 const Size = z.number().int().min(10).max(500)
 
@@ -63,7 +65,7 @@ const PatchInput = z.object({
   sharedCanSend: z.boolean().optional(),
   archived: z.boolean().optional(),
   model: Model.optional(),
-  effort: SessionEffort.optional(),
+  effort: Effort.optional(),
   permissionMode: Mode.optional(),
   fastMode: z.boolean().optional(),
   advisorModel: z.enum(ADVISORS).nullable().optional(),
@@ -97,7 +99,10 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
       c.json(claude.setProjectCaps(c.get('user'), c.req.param('slug'), c.req.valid('json').caps)))
     .get('/projects/:slug/sessions', query(z.object({ archived: z.enum(['0', '1']).default('0') })), (c) =>
       c.json(claude.inProject(c.get('user'), c.req.param('slug'), c.req.valid('query').archived === '1')))
-    .post('/sessions', json(CreateInput), async (c) => c.json({ session: await claude.create(c.get('user'), c.req.valid('json'), { byHand: true }) }))
+    .post('/sessions', json(CreateInput), async (c) => {
+      await claude.checkEffort(c.get('user'), c.req.valid('json'))
+      return c.json({ session: await claude.create(c.get('user'), c.req.valid('json'), { byHand: true }) })
+    })
     .get('/sessions/:id', async (c) => c.json(await claude.get(c.get('user'), c.req.param('id'))))
     .patch('/sessions/:id', json(PatchInput), async (c) => c.json({ session: await claude.update(c.get('user'), c.req.param('id'), c.req.valid('json')) }))
     .get('/sessions/:id/messages', query(z.object({ before: z.string().max(64).optional() })), async (c) =>
@@ -170,6 +175,11 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
       await claude.createProfile(c.get('user'), c.req.valid('json').name, c.req.valid('json').harness)
       return c.json({ ok: true })
     })
+    // Retiring an OpenCode or Codex profile: what still uses it (for the confirmation), then removing it.
+    .get('/profiles/:name/use', query(z.object({ harness: Harness })), (c) =>
+      c.json(claude.profileUse(c.get('user'), c.req.valid('query').harness, c.req.param('name'))))
+    .delete('/profiles/:name', query(z.object({ harness: Harness })), async (c) =>
+      c.json(await claude.removeProfile(c.get('user'), c.req.valid('query').harness, c.req.param('name'))))
     .get('/memory', async (c) => c.json({ health: await claude.memoryHealth(c.get('user')) }))
     .post('/memory/restart', async (c) => {
       await claude.restartMemory(c.get('user'))
@@ -178,7 +188,7 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
     .put('/profiles/:name/memory', json(z.object({ enabled: z.boolean() })), async (c) => {
       return c.json(await claude.setMemory(c.get('user'), c.req.param('name'), c.req.valid('json').enabled))
     })
-    .put('/defaults', json(DefaultsInput), (c) => c.json({ defaults: claude.saveDefaults(c.get('user'), c.req.valid('json')) }))
+    .put('/defaults', json(DefaultsInput), async (c) => c.json({ defaults: await claude.saveDefaults(c.get('user'), c.req.valid('json')) }))
     // "Let teammates and automations use my Codex (Antigravity) sessions" (claude/service.ts ownerOnly).
     .put('/agents/:harness/open', json(z.object({ open: z.boolean() })), (c) =>
       c.json(claude.setOpen(c.get('user'), c.req.param('harness') as z.infer<typeof Harness>, c.req.valid('json').open)))

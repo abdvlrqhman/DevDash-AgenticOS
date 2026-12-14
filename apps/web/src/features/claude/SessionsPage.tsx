@@ -26,8 +26,8 @@ import { projectsQuery, type SessionSharing } from '../work/data'
 import { useArchiveSession } from './ArchiveSession'
 import { AgentUpdateNotice } from './AgentUpdate'
 import { ModelField } from './ModelChoices'
-import type { ModelInfo } from './models'
-import { byFolder, commandsQuery, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, type PermissionMode, type Session } from './data'
+import { effortNote, levelsFor, type ModelInfo } from './models'
+import { byFolder, commandsQuery, EFFORTS, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, type PermissionMode, type Session } from './data'
 import { HARNESS, harnessOf, offeredHarnesses, type Harness } from './harness'
 
 export function SessionsPage() {
@@ -179,6 +179,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   const [harness, setHarness] = useState<Harness>('claude')
   const [profile, setProfile] = useState('default')
   const [model, setModel] = useState('')
+  const [effort, setEffort] = useState('') // '': Auto
   const [perm, setPerm] = useState<PermissionMode>('bypassPermissions')
   const [openIn, setOpenIn] = useState<'chat' | 'cli'>('chat')
   const projects = useQuery({ ...projectsQuery, enabled: open }).data?.projects ?? []
@@ -187,14 +188,16 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   // Untouched, it follows the project's default for new sessions (the server applies the same one).
   const [sharingPick, setSharing] = useState<SessionSharing | null>(null)
   const picked = sharingPick ?? projects.find((p) => p.slug === project)?.sessionSharing ?? 'private'
+  // Each time it opens: what was picked for the last session (a one-off level, say) was for that one only.
   useEffect(() => {
-    if (!d) return
+    if (!d || !open) return
     setHarness(harnessOf(d))
     setProfile(d.profile)
     setModel(d.model ?? '')
+    setEffort(d.effort ?? '')
     setPerm(d.permission_mode as PermissionMode)
     setOpenIn(d.open_in)
-  }, [d])
+  }, [d, open])
   useEffect(() => { if (open) { setPrompt(initialPrompt); setCwd(initialCwd ?? sessionFolder()); setProject(initialProject ?? ''); setSharing(null) } }, [open, initialPrompt, initialCwd, initialProject])
 
   const agent = HARNESS[harness]
@@ -213,10 +216,13 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
   const offered = listed.data?.models as ModelInfo[] | undefined
   const models: ModelInfo[] = offered?.length ? offered : harness === 'claude' ? FALLBACK_MODELS : [{ value: '', displayName: 'Default' }]
   const modes = PERMISSION_MODES.slice(0, 4).filter((p) => agent.modes.includes(p.value))
+  const levels = levelsFor(harness, models, model.trim() || null, EFFORTS)
+  // Another agent, profile or model: a level this one doesn't have goes back to Auto.
+  useEffect(() => { if (effort && levels && !levels.includes(effort)) setEffort('') }, [effort, levels])
   const create = useMutation({
     mutationFn: () => unwrap(api.api.claude.sessions.$post({
       json: {
-        prompt, images: [], cwd, harness, profile: chosen ? profile : 'default', model: model && model !== 'default' ? model.trim() : null, effort: null, permissionMode: perm, mode: agent.cli ? openIn : 'chat',
+        prompt, images: [], cwd, harness, profile: chosen ? profile : 'default', model: model && model !== 'default' ? model.trim() : null, effort: effort || null, permissionMode: perm, mode: agent.cli ? openIn : 'chat',
         project: project || undefined, worktree: project ? worktree : undefined,
         ...(sharingPick && { shared: sharing !== 'private', sharedCanSend: sharing === 'shared_can_send' }),
         cols: Math.max(40, Math.min(220, Math.floor(innerWidth / 8.2))), rows: Math.max(15, Math.min(80, Math.floor(innerHeight / 19))),
@@ -268,7 +274,7 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
               <FieldDescription>A new folder of its own in your projects folder (~/projects). Rename it, or pick an existing folder to work there.</FieldDescription>
             </Field>
           )}
-          <Choice id="ns-agent" label="Agent" value={harness} onChange={(v) => { setHarness(v as Harness); setProfile('default'); setModel(''); setCustomModel(false) }}
+          <Choice id="ns-agent" label="Agent" value={harness} onChange={(v) => { setHarness(v as Harness); setProfile('default'); setModel(''); setEffort(''); setCustomModel(false) }}
             options={offeredHarnesses(setup.data?.agents as { harness: string; installed: boolean }[] | undefined, harness).map((h) => ({ value: h, label: HARNESS[h].label }))} description={agent.hint} />
           {missing && (
             <Alert variant="destructive">
@@ -293,6 +299,9 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
             <ModelField id="ns-model" harness={harness} models={models} value={model} onChange={setModel} custom={customModel} onCustom={setCustomModel}
               note="Change it any time in the session." />
           </Field>
+          <Choice id="ns-effort" label="Effort" value={effort} onChange={setEffort}
+            options={[{ value: '', label: 'Auto' }, ...[...(levels ?? []), ...(effort && !levels?.includes(effort) ? [effort] : [])].map((e) => ({ value: e, label: e.charAt(0).toUpperCase() + e.slice(1) }))]}
+            description={effortNote(levels, agent.label) ?? 'Set before the first message, which it answers at this level. Change it any time in the session.'} />
           <Choice id="ns-perm" label="Permissions" value={perm} onChange={(v) => setPerm(v as PermissionMode)}
             options={modes.map((p) => ({ value: p.value, label: p.label }))}
             description={PERMISSION_MODES.find((p) => p.value === perm)?.hint} />
