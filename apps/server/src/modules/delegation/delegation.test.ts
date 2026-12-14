@@ -507,3 +507,23 @@ test("messages DevDash queued in a busy child each get their report: a follow-up
   assert.deepEqual(t.sends('p1').slice(2).map((r) => /Coupons [a-z]+/.exec(t.textOf(r))?.[0]), ['Coupons started', 'Coupons done'])
   assert.equal(t.d(a).owes, 0)
 })
+
+test("every session of Ann's own hears where delegation stands: off and how to turn it on, then how to use it; Hamasa too; once each", async () => {
+  const t = setup()
+  t.db.prepare(`insert into claude_sessions (id, owner_id, title, cwd, started, listed, origin_kind) values ('h1', 1, 'Hamasa', '/home/ann', 1, 0, 'assistant')`).run()
+  t.db.prepare(`insert into claude_sessions (id, owner_id, title, cwd, started, listed, tool_policy) values ('f1', 1, 'A feature job', '/home/ann', 1, 0, '{}')`).run()
+  const say = async (id: string) => { await t.claude.send(t.ann, id, 'hi', [], [], [], { typed: true }); return t.textOf(t.sends(id).at(-1)!) }
+
+  const off = await say('p1')
+  assert.match(off, /^<system-reminder>DevDash lets Ann's coding agents .* hand tasks to each other: delegation\. .*It is off for Ann, so you can't delegate here\./s)
+  assert.match(off, /Agent setup → Delegation → "Agents can delegate"/)
+  assert.doesNotMatch(await say('p1'), /system-reminder/, 'told once, not every message')
+  assert.match(await say('h1'), /It is off for Ann\. If Ann wants several agents working together, tell them: Ann turns it on/)
+  assert.doesNotMatch(await say('f1'), /delegation/i, "a feature's own session hears nothing")
+
+  t.set()
+  const on = await say('p1')
+  assert.match(on, /^<system-reminder>Delegation \(set in DevDash\): you can hand a self-contained task/)
+  assert.match(on, /starting a message with @codex/)
+  assert.match(await say('h1'), /It is on for Ann\. In their own sessions, Ann can start a message with @codex/)
+})

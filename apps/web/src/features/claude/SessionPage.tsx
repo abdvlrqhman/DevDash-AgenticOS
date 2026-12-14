@@ -41,10 +41,10 @@ import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
 import { PlanUsage } from './Usage'
 import { agentName, HARNESS, harnessOf, offeredHarnesses, type Harness } from './harness'
-import { DelegationCtx, delegationsQuery } from './Delegations'
+import { DelegationTray, delegationsQuery } from './Delegations'
 import { servicesQuery, stateOf } from '../services/data'
 import { tailnetStatusQuery } from '../network/NetworkPage'
-import { buildTranscript, lastTurnSpoken, mergePage, mergeRaw, placeDelegations, sessionFacts, touchedFiles, type Raw } from './transcript'
+import { buildTranscript, lastTurnSpoken, mergePage, mergeRaw, sessionFacts, touchedFiles, type Raw } from './transcript'
 import { SubagentCtx } from './ToolSteps'
 import { useTopic } from '@/lib/live'
 import { usePageTitle } from '@/lib/title'
@@ -232,12 +232,11 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
     setCommentCount(info.data.comments)
   }, [info.data])
   const blocks = useMemo(() => buildTranscript(all), [all])
-  const shown = useMemo(() => placeDelegations(blocks, delegations.data?.children ?? []), [blocks, delegations.data])
   const spokenTurn = useMemo(() => lastTurnSpoken(all), [all])
   const touched = useMemo(() => touchedFiles(blocks), [blocks])
   // What arrives while you watch (your message, Claude's reply, the turn's result) lands instead of popping in.
   const transcript = useRef<HTMLDivElement>(null)
-  useArrivals(transcript, history.isSuccess ? shown.map((b) => b.key) : undefined)
+  useArrivals(transcript, history.isSuccess ? blocks.map((b) => b.key) : undefined)
   // So a Task step can fetch its subagent's activity and know, from the live task list, whether it is still running.
   const subagentCtx = useMemo(() => ({ sessionId: id, tasks: s?.tasks ?? [] }), [id, s?.tasks])
   const lastPromptAt = useMemo(() => blocks.findLast((b) => b.kind === 'user')?.at, [blocks]) as number | undefined
@@ -287,11 +286,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   const handOff = useMemo(() => (!embedded && delegations.data?.handOff ? offeredHarnesses(profiles?.agents as { harness: string; installed: boolean }[] | undefined).map((h) => ({ value: h, label: HARNESS[h].label })) : undefined),
     [embedded, delegations.data?.handOff, profiles?.agents])
   // In the side panel a child's own children open as pages: one panel at a time.
-  const delegationCtx = useMemo(() => ({
-    byId: new Map((delegations.data?.children ?? []).map((d) => [d.id, d])), isOwner: !!delegations.data?.isOwner,
-    owner: info.data?.session.owner.name.split(' ')[0] ?? 'the owner',
-    open: (sessionId: string) => (embedded ? void navigateTo({ to: '/sessions/$id', params: { id: sessionId } }) : setChild(sessionId)),
-  }), [delegations.data, info.data?.session.owner.name, embedded, navigateTo])
+  const openChild = (sessionId: string) => (embedded ? void navigateTo({ to: '/sessions/$id', params: { id: sessionId } }) : setChild(sessionId))
   const afterPlanApproved = () => unwrap(api.api.claude.sessions[':id'].$patch({
     param: { id }, json: { permissionMode: defaults && defaults.permission_mode !== 'plan' ? defaults.permission_mode as PermissionMode : 'acceptEdits' },
   }))
@@ -379,9 +374,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
               <ErrorAlert error={history.error} />
               {!s.started && !raw.length && (embedded?.empty?.((t) => void send(t, []).catch((err: Error) => toast.error(err.message))) ?? <p className="py-10 text-center text-muted-foreground">Tell {agentName(s.harness)} what to work on.</p>)}
               <SubagentCtx.Provider value={subagentCtx}>
-                <DelegationCtx.Provider value={delegationCtx}>
-                  <div ref={transcript}><Blocks blocks={shown} senders={history.data?.senders} live={working || s.status === 'waiting'} /></div>
-                </DelegationCtx.Provider>
+                <div ref={transcript}><Blocks blocks={blocks} senders={history.data?.senders} live={working || s.status === 'waiting'} /></div>
               </SubagentCtx.Provider>
               <LiveText store={liveText} working={working} since={lastPromptAt} onGrow={toBottom} agent={embedded?.name ?? agentName(s.harness)} spoken={spokenTurn} />
               {s.status === 'error' && s.statusDetail && <ErrorAlert error={s.statusDetail} />}
@@ -390,6 +383,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
           </div>
           <div className={cn('bg-background px-2 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]', embedded ? 'md:pb-3' : 'md:px-6 md:pb-4')}>
             <div className="mx-auto max-w-4xl">
+              <DelegationTray children={delegations.data?.children ?? []} isOwner={!!delegations.data?.isOwner} owner={info.data?.session.owner.name.split(' ')[0] ?? 'the owner'} open={openChild} />
               {embedded?.composer ?? (!embedded && canSend && voiceSnap.phase !== 'off' ? <VoiceBar client={voice} snap={voiceSnap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : <Composer sessionId={id} profile={s.profile} harness={harnessOf(s)} name={embedded?.name} agents={handOff} working={working || s.status === 'waiting'} startOver={isOwner} onSend={send} onStop={() => interrupt.mutate()}
                 // Voice mode where they can send (their own keys and voice; a voice message is them typing). Watching only: disabled, saying why.
                 tools={embedded ? embedded.voiceTool : <VoiceButton v={voiceSettings} snap={voiceSnap} onStart={() => void voice.start()} onSetup={toVoiceSettings} />}

@@ -346,19 +346,36 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
     }
   })
 
-  // Every session that may delegate learns how, with the member's routing hints, before the owner's first message
-  // and again when they change (DevDash's own reports don't carry it).
+  // Every session of the member's own learns where delegation stands, before their first message and again when it
+  // changes (DevDash's own reports don't carry it): how to use it where it can, and otherwise why not and how to turn it
+  // on, so the agent can point them there. Hamasa hears about it to guide them (it delegates with its own tools).
+  // Team roles' and features' own sessions hear nothing.
   const told = new Map<string, string>()
-  claude.addPreamble((s, o) => {
-    if (o.role || o.by) return []
-    const set = settings(s.owner_id)
-    if (cannot(s, set, false) || depthOf(s.id) >= set.maxDepth) return [] // o.role already said it isn't a role's
+  const ABOUT = "DevDash lets the member's coding agents (Claude Code, OpenCode, Codex, Antigravity) hand tasks to each other: delegation. A delegated task runs as its own session and its final reply comes back to the session that asked."
+  function stance(s: SessionRow, set: Settings) {
     const first = firstName(s.owner_name)
-    const text = `Delegation (set in DevDash): you can hand a self-contained task to another coding agent of ${first}'s with delegate_task; agents_available says who can take one now. It runs as a separate session of ${first}'s, in this folder or a fresh worktree, and sees only the task you write, so brief it completely. `
-      + 'DevDash posts its final reply here when it finishes, so carry on meanwhile. '
-      + "Delegate when another agent suits the task better or it can run alongside your work, not for quick things you can do yourself."
-      + (set.hints.trim() ? `\n${first}'s routing hints: ${set.hints.trim()}` : '')
-    if (told.get(s.id) === text) return []
+    const turnOn = `${first} turns it on in DevDash: Agent setup → Delegation → "Agents can delegate" (offered once two of their agents are installed and signed in), choosing which agents may take tasks and whether to approve each first. Then ${first} can also hand a task over directly by starting a message with @codex (or another agent's name) and the task.`
+    const why = cannot(s, set, false)
+    if (s.origin_kind === 'assistant') {
+      return `${ABOUT.replace("the member's", `${first}'s`)} It is ${set.enabled ? 'on' : 'off'} for ${first}.${set.enabled ? ` In their own sessions, ${first} can start a message with @codex (or another agent's name) and the task, and their agents can delegate by themselves.` : ` If ${first} wants several agents working together, tell them: ${turnOn}`}`
+    }
+    if (why === null && depthOf(s.id) >= set.maxDepth) {
+      return `Delegation (set in DevDash): on, but this session is already ${set.maxDepth} delegation levels deep, ${first}'s limit, so it can't delegate further. ${first} can raise "Levels" in Agent setup → Delegation.`
+    }
+    if (why === null) {
+      return `Delegation (set in DevDash): you can hand a self-contained task to another coding agent of ${first}'s with delegate_task; agents_available says who can take one now. It runs as a separate session of ${first}'s, in this folder or a fresh worktree, and sees only the task you write, so brief it completely. `
+        + 'DevDash posts its final reply here when it finishes, so carry on meanwhile. '
+        + "Delegate when another agent suits the task better or it can run alongside your work, not for quick things you can do yourself. "
+        + `${first} can also hand a task over directly by starting a message with @codex (or another agent's name), and changes who takes tasks in Agent setup → Delegation.`
+        + (set.hints.trim() ? `\n${first}'s routing hints: ${set.hints.trim()}` : '')
+    }
+    if (!set.enabled && cannot(s, { ...set, enabled: true }, false) === null) return `${ABOUT.replace("the member's", `${first}'s`)} It is off for ${first}, so you can't delegate here. If ${first} asks for another agent to take part of the work, or about agents working together, tell them: ${turnOn}`
+    return null
+  }
+  claude.addPreamble((s, o) => {
+    if (o.role || o.by || s.origin_kind === 'proposal' || isRole(s)) return []
+    const text = stance(s, settings(s.owner_id))
+    if (!text || told.get(s.id) === text) return []
     told.set(s.id, text)
     return [{ type: 'text', text: `<system-reminder>${text}</system-reminder>` }]
   })

@@ -133,8 +133,7 @@ test('a <voice> block is a spoken line only in reply to a spoken message; otherw
   assert.equal(lastTurnSpoken(raws.slice(0, 2)), true)
 })
 
-test("delegation cards sit where they happened, and DevDash's report of one is a quiet event, not the member typing", async () => {
-  const { placeDelegations } = await import('./transcript.ts')
+test("DevDash's report of a delegated task is a quiet event, not the member typing", () => {
   const raws: Raw[] = [
     { type: 'user', uuid: 'u1', timestamp: '2026-12-12T10:00:00Z', message: { content: 'review it' } },
     { type: 'assistant', uuid: 'a1', message: { content: [{ type: 'text', text: 'Handing the review to Codex.' }] } },
@@ -145,8 +144,4 @@ test("delegation cards sit where they happened, and DevDash's report of one is a
   const report = blocks.at(-1)!
   assert.equal(report.kind, 'event')
   assert.equal((report as { text: string }).text, 'Delegated task "Review" on Codex finished.')
-  const at = (iso: string) => Date.parse(iso) / 1000
-  const placed = placeDelegations(blocks, [{ id: 2, createdAt: at('2026-12-12T11:00:00Z') }, { id: 1, createdAt: at('2026-12-12T10:01:00Z') }])
-  assert.deepEqual(placed.map((b) => (b.kind === 'delegation' ? `d${b.id}` : b.kind)), ['user', 'text', 'd1', 'result', 'event', 'd2'])
-  assert.equal(placeDelegations(blocks, []), blocks)
 })
