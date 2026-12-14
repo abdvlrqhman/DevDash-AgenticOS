@@ -367,7 +367,7 @@ function OpenSwitch({ harness, opened }: { harness: 'codex' | 'antigravity'; ope
         <div className="flex-1">
           <FieldLabel htmlFor={`open-${harness}`}>Let teammates and automations use my {name} sessions</FieldLabel>
           <FieldDescription>
-            Off: only you drive them, by hand, and teammates only watch. On: you can let teammates send in them, {AGENT_NAME} can
+            Off: only you drive them, by hand (and {AGENT_NAME}, in its own chat, if you pick {name} for it there), and teammates only watch. On: you can let teammates send in them, {AGENT_NAME} can
             start, follow and reply in them, autopilot tends them by your rules, team roles can run on {name}, delegations to it
             follow your choice under Delegation, and DevDash's small jobs can use it.
           </FieldDescription>

@@ -5,7 +5,8 @@
 //
 // Only its owner drives a session, by hand, in Chat (the server enforces it, claude/service.ts soloAgent): Google's terms
 // don't allow one person's plan to be shared with others or used as a model backend, and DevDash's permission gate is
-// only verified where a person answers. So: no teammates sending, team roles, Hamasa, autopilot, one-off jobs or CLI mode.
+// only verified where a person answers. So: no teammates sending, team roles, autopilot, one-off jobs or CLI mode. Hamasa
+// runs on it only when its owner picks it for their own Hamasa chat, and then only in those conversations.
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'

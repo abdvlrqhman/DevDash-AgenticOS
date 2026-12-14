@@ -104,9 +104,6 @@ test('a chat per agent: switching keeps each conversation and its own settings, 
   await assistant.settings(ann, { model: 'opus', effort: 'high' })
 
   // The other agent's first chat: on its default account, with none of Claude Code's settings.
-  // Not Antigravity: Hamasa runs on its own, and Antigravity only by its owner's hand.
-  await assert.rejects(() => assistant.switchTo(ann, 'antigravity'), /doesn't run on Antigravity/)
-  await assert.rejects(() => assistant.setup(ann, { harness: 'antigravity', profile: 'default' }), /doesn't run on Antigravity/)
   const st = await assistant.switchTo(ann, 'opencode')
   const openChat = st.sessionId!
   assert.notEqual(openChat, claudeChat)
@@ -121,12 +118,6 @@ test('a chat per agent: switching keeps each conversation and its own settings, 
   await assistant.settings(ann, { drive: false })
   assert.deepEqual([session(claudeChat).drive, session(openChat).drive, session(openChat).model], [0, 0, 'anthropic/claude-opus-5-5'])
   await assert.rejects(assistant.switchTo(ann, 'nope'), /Unknown agent/)
-  await assert.rejects(assistant.switchTo(ann, 'codex'), /doesn't run on Codex/)
-  await assert.rejects(assistant.setup(ann, { harness: 'codex', profile: 'default' }), /doesn't run on Codex/)
-  // Opening Codex to automations lets Hamasa drive sessions on it, not move its own chat there.
-  claude.setOpen(ann, 'codex', true)
-  await assert.rejects(assistant.switchTo(ann, 'codex'), /doesn't run on Codex/)
-  claude.setOpen(ann, 'codex', false)
 
   // Each chat has its own dot; the launchers' shows either. Seeing one clears only its own.
   emit({ ev: 'claude.msg', id: openChat, msg: { type: 'result', subtype: 'success', result: 'Done.' } })
@@ -493,4 +484,54 @@ test("History: the member's own earlier chats, newest first, found by title; rea
   assert.equal(JSON.stringify(assistant.state(ann)), before, "reading History leaves the chats, agent and schedules as they were")
   assert.equal(sent.length, sends, 'and asks nothing of the agent')
   assert.ok(!h.some((x) => x.id === other))
+})
+
+test('Codex and Antigravity as Hamasa: picked like the others, each with its own chat, kept when switching', async () => {
+  const { assistant, session, ann } = setup()
+  const claudeChat = (await assistant.setup(ann, { harness: 'claude', profile: 'default', tz: 'UTC' })).sessionId!
+  const codex = await assistant.setup(ann, { harness: 'codex', profile: 'work' })
+  assert.deepEqual([codex.agent!.harness, codex.agent!.profile], ['codex', 'work'])
+  assert.deepEqual([session(codex.sessionId!).harness, session(codex.sessionId!).profile, session(codex.sessionId!).origin_kind], ['codex', 'work', 'assistant'])
+  await assistant.settings(ann, { model: 'gpt-5.5', effort: 'high' })
+  // Not opened to automations (Agent setup): Hamasa's own chat runs there anyway, by the member's choice.
+  const agy = await assistant.switchTo(ann, 'antigravity')
+  assert.deepEqual([agy.agent!.harness, session(agy.sessionId!).harness], ['antigravity', 'antigravity'])
+  // Every chat is kept, with its own account and settings.
+  const back = await assistant.switchTo(ann, 'codex')
+  assert.deepEqual([back.sessionId, back.agent!.profile, back.agent!.model, back.agent!.effort], [codex.sessionId, 'work', 'gpt-5.5', 'high'])
+  assert.equal((await assistant.switchTo(ann, 'claude')).sessionId, claudeChat)
+  assert.equal((await assistant.switchTo(ann, 'antigravity')).sessionId, agy.sessionId)
+  assert.deepEqual(assistant.state(ann).chats.map((c) => [c.harness, c.sessionId]), [['antigravity', agy.sessionId], ['claude', claudeChat], ['codex', codex.sessionId]])
+  for (const id of [claudeChat, codex.sessionId!, agy.sessionId!]) assert.equal(session(id).archived, 0)
+})
+
+test("on Codex or Antigravity, Hamasa's schedules, hand-offs and follow-ups send into its own conversations; nothing else does", async () => {
+  for (const harness of ['codex', 'antigravity'] as const) {
+    const { assistant, claude, rpc, sent, session, db, ann, bob } = setup()
+    const { sessionId: chat } = await assistant.setup(ann, { harness, profile: 'default', tz: 'UTC' })
+    const sends = () => sent.filter((r) => r.op === 'claude.send').map((r) => ({ to: (r.launch as { id: string }).id, text: (r.content as { text: string }[]).at(-1)!.text }))
+    // A schedule's run: its own conversation, on the agent they picked.
+    assistant.createSchedule(ann, { title: 'Brief', prompt: 'Brief me.', at: '09:00', days: 'daily' })
+    await assistant.tick(Date.parse('2026-11-05T09:00:30Z'))
+    const run = sends().at(-1)!
+    assert.ok(run.to !== chat && run.text.startsWith('⏰ Scheduled: Brief'), harness)
+    assert.equal(session(run.to).harness, harness)
+    // Its hand-off to their chat.
+    await rpc('ann', 'hand_off', run.to, { note: 'Nothing done yet.' })
+    assert.equal(sends().at(-1)!.to, chat)
+
+    // Anything else, into the same chat: a teammate can't even where everyone may send, nor can another feature sending
+    // as Ann (autopilot, say).
+    db.prepare('update claude_sessions set started = 1, shared = 1, shared_can_send = 1 where id = ?').run(chat)
+    await assert.rejects(claude.send(bob, chat!, 'hi', []), /Only the owner can send/)
+    if (harness === 'antigravity') {
+      await assert.rejects(claude.send(ann, chat!, '(Autopilot) go on', []), /take only what their owner types/)
+      // Her other Antigravity sessions keep their gate, even when told it's Hamasa's.
+      db.prepare("insert into claude_sessions (id, owner_id, harness, title, cwd, started) values ('agy', 1, 'antigravity', 'Mine', '/home/ann', 1)").run()
+      await assert.rejects(claude.send(ann, 'agy', 'go on', [], [], [], { hamasa: true }), /take only what their owner types/)
+      await assert.rejects(claude.create(ann, { prompt: 'x', images: [], cwd: '~', profile: 'default', model: null, effort: null, permissionMode: 'default', mode: 'chat', harness }), /Only you start/)
+    }
+    // Hamasa still doesn't start sessions on it unless she opened it to automations.
+    await assert.rejects(rpc('ann', 'session_create', chat, { prompt: 'Look around.', agent: harness }), /agent is one of/)
+  }
 })

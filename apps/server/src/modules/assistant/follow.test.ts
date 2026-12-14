@@ -150,6 +150,30 @@ test('Hamasa never replies into a Codex or Antigravity session it follows: it re
   assert.equal(t.sends().filter((x) => x.to === 'work').length, 1)
 })
 
+test("on Codex or Antigravity, follow-ups wake Hamasa's own chat; an agent it can't reach is said, not swapped", async () => {
+  for (const harness of ['codex', 'antigravity'] as const) {
+    const t = setup()
+    const { sessionId: chat } = await t.assistant.setup(t.ann, { harness, profile: 'default', tz: 'UTC' })
+    t.follow.setOn(t.ann, true)
+    t.session('work', 'Polish the panel')
+    t.follow.follow(t.ann, 'work', 'panel polished')
+    t.set(chat!, 'idle', 120)
+    t.set('work', 'idle', 5)
+    t.fake.failSendTo = chat
+    assert.equal(await t.follow.deliver(1), false)
+    assert.match(t.notified.at(-1)!.body!, /^agent unreachable /, harness)
+    t.fake.failSendTo = null
+    t.tick(11 * 60_000)
+    t.set(chat!, 'idle', 120)
+    assert.equal(await t.follow.deliver(1), true, harness)
+    assert.equal(t.sends().at(-1)!.to, chat)
+    // Her other sessions on that agent stay closed to Hamasa: it reports, she decides.
+    t.db.prepare('update claude_sessions set harness = ? where id = ?').run(harness, 'work')
+    await assert.rejects(t.rpc('follow_reply', chat!, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' }), /only its owner drives it/)
+    assert.equal(t.sends().filter((x) => x.to === 'work').length, 0)
+  }
+})
+
 test('off by default, and only an admin turns it on for themself', async () => {
   const t = setup()
   await t.assistant.setup(t.ann, { harness: 'claude', profile: 'default', tz: 'UTC' })

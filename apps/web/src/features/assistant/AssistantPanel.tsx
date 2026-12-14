@@ -87,7 +87,9 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
   const talking = snap.phase !== 'off'
   const toVoiceSettings = () => { closeOnPhones(); openVoiceSettings(navigate, { path: `${location.pathname}${location.search}`, label: 'where you were' }) }
   const active = st.schedules.filter((s) => s.enabled).length
-  const other = useOtherChat(st)
+  // One per agent, in a fixed order (so the hooks inside run the same each time); none for the chat they're in.
+  const others = HARNESSES.map((h) => useOtherChat(st, h)).filter((o) => !!o)
+  const other = others.find((o) => o.dot) ?? others[0] // the trigger's dot and label: one with news
 
   const header = (
     <header className="flex min-h-12 shrink-0 items-center gap-0.5 border-b pt-[env(safe-area-inset-top)] pr-2 pl-3">
@@ -104,7 +106,7 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
       <Button variant="ghost" size="icon" aria-label="Clear conversation" title="Clear conversation" disabled={fresh.isPending} onClick={async () => {
         if (await confirmAction({
           title: 'Clear the conversation?', action: 'Clear',
-          description: `Your ${HARNESS[agent.harness].label} chat with ${AGENT_NAME} starts afresh. This conversation moves to History, in the … menu, where you can open it again. Your other chat, schedules and settings stay.`,
+          description: `Your ${HARNESS[agent.harness].label} chat with ${AGENT_NAME} starts afresh. This conversation moves to History, in the … menu, where you can open it again. Your other chats, schedules and settings stay.`,
         })) fresh.mutate()
       }}><Eraser /></Button>
       <Button variant="ghost" size="icon" aria-label={`Schedules${active ? ` (${active} on)` : ''}`} title="Schedules" className="relative" onClick={() => onView('schedules')}>
@@ -120,14 +122,14 @@ function Chat({ st, onView }: { st: State; onView: (v: View) => void }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-52">
-          {other && (
-            <DropdownMenuItem disabled={other.switching} onSelect={other.switchTo}>
+          {others.map((o) => (
+            <DropdownMenuItem key={o.label} disabled={o.switching} onSelect={o.switchTo}>
               <ArrowLeftRight />
-              <span className="flex-1">{other.started ? `Switch to ${other.label}` : `Chat on ${other.label}`}</span>
-              {other.dot && <span className={cn('size-1.5 shrink-0 rounded-full', other.dot)} />}
-              {other.said && <span className="text-xs text-muted-foreground">{other.said}</span>}
+              <span className="flex-1">{o.started ? `Switch to ${o.label}` : `Chat on ${o.label}`}</span>
+              {o.dot && <span className={cn('size-1.5 shrink-0 rounded-full', o.dot)} />}
+              {o.said && <span className="text-xs text-muted-foreground">{o.said}</span>}
             </DropdownMenuItem>
-          )}
+          ))}
           {id && <DropdownMenuItem onSelect={() => { closeOnPhones(); void navigate({ to: '/sessions/$id', params: { id } }) }}><ExternalLink />Open as a full page</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => onView('history')}><HistoryIcon />History</DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -162,15 +164,14 @@ function describe(agent: NonNullable<State['agent']>, s: Session | undefined) {
 }
 
 /**
- * Hamasa keeps a chat on each agent; the header shows the one they're in. The other one, for the … menu: its agent,
+ * Hamasa keeps a chat on each agent; the header shows the one they're in. Another one, for the … menu: its agent,
  * its dot, live (working, waiting for them, or wrote since they looked), and switching to it, which also moves where
- * schedules hand over, follow-ups wake and voice talks. None when only one agent can be used here.
+ * schedules hand over, follow-ups wake and voice talks. None for the chat they're in, or an agent not installed here.
  */
-function useOtherChat(st: State) {
+function useOtherChat(st: State, harness: Harness) {
   const qc = useQueryClient()
   const agents = useQuery(profilesQuery).data?.agents as AgentInfo[] | undefined
   const current = st.agent!.harness
-  const harness = HARNESSES.find((h) => h !== current && !HARNESS[h].ownerOnly)!
   const chat = st.chats.find((c) => c.harness === harness)
   const id = chat?.sessionId ?? null
   const status = useQuery({ ...sessionQuery(id ?? ''), enabled: !!id }).data?.session.status ?? null
@@ -182,6 +183,7 @@ function useOtherChat(st: State) {
     onSuccess: (r) => qc.setQueryData(assistantQuery.queryKey, r),
     onError: (e) => toast.error(e.message),
   })
+  if (harness === current) return null
   // An agent not installed on this server can't be switched to, unless a chat on it is still there to go back to.
   if (harness !== 'claude' && !chat && !agents?.find((a) => a.harness === harness)?.installed) return null
   const dot = statusDot(status, chat?.unread)
@@ -240,8 +242,8 @@ function Starters({ send }: { send: (text: string) => void }) {
 }
 
 /**
- * Picking the agent to talk in (Claude Code or OpenCode) and the account it runs on. Each agent keeps its own chat:
- * picking the other one switches to it, and only another account for an agent starts its chat afresh.
+ * Picking the agent to talk in (any of them) and the account it runs on. Each agent keeps its own chat: picking another
+ * one switches to it, and only another account for an agent starts its chat afresh.
  */
 function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?: () => void }) {
   const current = st.agent
@@ -250,9 +252,9 @@ function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?:
   const agents = setup.data?.agents as AgentInfo[] | undefined
   const [harness, setHarness] = useState<Harness | null>(current?.harness ?? null)
   const [profile, setProfile] = useState<string | null>(null) // picked here; otherwise the agent's own
-  // Not an agent only its owner drives (Codex, Antigravity): the personal agent works on its own.
-  const usable = HARNESSES.filter((h) => !HARNESS[h].ownerOnly)
-  const picked = harness ?? (usable.includes(harnessOf(setup.data?.defaults)) ? harnessOf(setup.data?.defaults) : 'claude')
+  // Codex and Antigravity only by an explicit pick: preselected, Start alone would opt in to their unattended turns.
+  const def = harnessOf(setup.data?.defaults)
+  const picked = harness ?? (HARNESS[def].ownerOnly ? 'claude' : def)
   const chat = st.chats.find((c) => c.harness === picked)
   const installed = (h: Harness) => h === 'claude' || !!agents?.find((a) => a.harness === h)?.installed
   const profiles = picked === 'claude'
@@ -281,14 +283,14 @@ function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?:
           <div>
             <h2 className="text-sm font-semibold">Agent</h2>
             <p className="mt-1 text-xs text-pretty text-muted-foreground">
-              {AGENT_NAME} keeps a chat on each agent, with its own conversation, account and model. Pick the one you talk to; the other chat is kept
-              as you left it. The … menu above the chat switches too.
+              {AGENT_NAME} keeps a chat on each agent, with its own conversation, account and model. Pick the one you talk to; the other chats are kept
+              as you left them. The … menu above the chat switches too.
             </p>
           </div>
         )}
         {setup.isPending ? <Skeleton className="h-28" /> : (
           <RadioGroup value={picked} onValueChange={(v) => { setHarness(v as Harness); setProfile(null) }} className="gap-2" aria-label="Agent">
-            {usable.map((h) => {
+            {HARNESSES.map((h) => {
               const tag = current?.harness === h ? 'In use' : st.chats.some((c) => c.harness === h && c.sessionId) ? 'Chat kept' : null
               return (
                 <label key={h} className={cn('flex items-start gap-3 rounded-lg border p-3 text-sm has-[[data-state=checked]]:border-primary', !installed(h) && 'opacity-60')}>
@@ -320,7 +322,15 @@ function Setup({ st, onDone, onBack }: { st: State; onDone: () => void; onBack?:
         {current && (restarts || switches) && (
           <p className="text-xs text-pretty text-muted-foreground">
             {restarts ? `This clears your ${HARNESS[picked].label} chat and starts it afresh on this account.`
-              : chat?.sessionId ? `Your ${HARNESS[picked].label} chat opens as you left it.` : `A new chat on ${HARNESS[picked].label}; your other chat stays.`}
+              : chat?.sessionId ? `Your ${HARNESS[picked].label} chat opens as you left it.` : `A new chat on ${HARNESS[picked].label}; your other chats stay.`}
+          </p>
+        )}
+        {HARNESS[picked].ownerOnly && (
+          <p className="text-xs text-pretty text-muted-foreground">
+            {AGENT_NAME}'s schedules and follow-ups can then run on {HARNESS[picked].label} on their own, in your {AGENT_NAME} conversations only.
+            Your other {HARNESS[picked].label} sessions stay as you set them in <Link to="/sessions/setup" className="underline" onClick={closeOnPhones}>Agent setup</Link>.
+            If {HARNESS[picked].label} isn't installed or signed in, {AGENT_NAME} tells you instead of using another agent.
+            {picked === 'codex' && ' Codex asks only for what its permission level doesn\'t already allow, so pick that level with care.'}
           </p>
         )}
         <ErrorAlert error={save.error} />

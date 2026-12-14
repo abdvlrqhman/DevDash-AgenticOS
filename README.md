@@ -57,7 +57,7 @@ own sign-in.
 
 All get the same DevDash around them: the chat view with tool steps, diffs, permission prompts and questions, to-dos,
 subagents, cost and context; a worktree per session; and DevDash's own tools for tasks, notes and services. Claude Code
-and OpenCode also get sessions teammates can send in, team roles and Hamasa; Claude Code shows your Claude plan's
+and OpenCode also get sessions teammates can send in and team roles; any of the four can run Hamasa; Claude Code shows your Claude plan's
 limits, fast mode and Remote Control.
 
 Antigravity (Google's CLI, `agy`) gets the chat view, permission prompts, a worktree per session and DevDash's tools
@@ -67,7 +67,8 @@ unmodified CLI through another app's interface over ACP, as DevDash does, but no
 as a model backend; the question is still open on
 [Google's forum](https://discuss.ai.google.dev/t/can-a-local-ai-coordinator-launch-the-official-antigravity-cli-with-subscription-sign-in/186246),
 so check the terms yourself. DevDash's permission gate is also only verified with a person answering it. So teammates can watch an Antigravity session but not send in it, and team roles,
-Hamasa, autopilot, DevDash's own small jobs and CLI mode don't use it. Each member has one Antigravity sign-in (no extra
+autopilot, DevDash's own small jobs and CLI mode don't use it. Hamasa runs on it only if you pick it for your own Hamasa
+chat: then its schedules and follow-ups run there on their own, in your Hamasa conversations only. Each member has one Antigravity sign-in (no extra
 profiles), and its tokens stay in their own account.
 
 Each member can lift that for their own sessions: *Let teammates and automations use my Antigravity sessions*, under
@@ -83,8 +84,8 @@ would change something, which ends that turn. Your `~/.codex` settings apply, an
 config, rules and hooks, as a project's own Claude Code settings do: the session's repository counts as trusted. So a
 repository's rules can let commands run without asking (in Plan too), like a project's Claude Code allow rules, and in a
 shared project they are whatever a teammate committed. Because its gate doesn't see every step, teammates watch Codex
-sessions but only the owner and people with full access send, and team roles, Hamasa and autopilot run on Claude Code or
-OpenCode, unless the member turns on *Let teammates and automations use my Codex sessions* (off by default, as for
+sessions but only the owner and people with full access send, and team roles and autopilot run on Claude Code or OpenCode
+(Hamasa too, unless you pick Codex for it), unless the member turns on *Let teammates and automations use my Codex sessions* (off by default, as for
 Antigravity above; its approval prompts haven't been verified with every automation yet, and a teammate's turn isn't
 asked step by step). Codex's Linux sandbox needs unprivileged user namespaces, which Ubuntu 24.04 allows only to programs
 an AppArmor profile names: DevDash's deploy loads one for the bubblewrap Codex ships
@@ -136,10 +137,12 @@ Every member has their own agent, one shortcut away (⌘I or Ctrl+I) or a tap on
 - **Works on a schedule.** Ask for a morning brief on weekdays, or a one-off check after tonight's deploy. Each schedule
   runs on its own, out of your chat, and stays silent. When something needs you (a check-in, a question, a failure), it
   hands it to your chat: Hamasa writes to you there and you get one notification.
-- **Your agent, your access.** It runs as your own Linux user, with a chat on Claude Code and one on OpenCode, each
-  with its own conversation, account, model, effort and permission level (switch in its settings or its … menu). It
-  doesn't run on Codex or Antigravity, and starts and sends in sessions on them only if you let automations use them
-  (on *Agent setup*); otherwise those run only by your hand. Reading is free; anything that changes things asks first unless you choose otherwise. It
+- **Your agent, your access.** It runs as your own Linux user, with a chat on each agent you use (Claude Code, OpenCode, Codex,
+  Antigravity), each with its own conversation, account, model, effort and permission level (switch in its settings or
+  its … menu). Picking Codex or Antigravity for it lets its schedules and follow-ups run there on their own, in your
+  Hamasa conversations only; if that agent isn't installed or signed in, Hamasa tells you rather than using another. It
+  starts and sends in your other Codex and Antigravity sessions only if you let automations use them (on *Agent
+  setup*); otherwise those run only by your hand. Reading is free; anything that changes things asks first unless you choose otherwise. It
   can reach your tailnet and your Google Drive when you switch them on. It can't answer another session's questions
   for you: it tells you which one is waiting and links it.
 - **A real session underneath.** Questions, permissions, history and notifications work as in any

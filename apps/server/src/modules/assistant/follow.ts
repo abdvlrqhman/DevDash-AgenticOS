@@ -274,7 +274,7 @@ export function followService({ db, hub, agents, claude, assistant, autopilot, n
         const hashes = new Map(real.filter((i) => i.answer).map((i) => [i.follow.session_id, hash(i.answer!)]))
         waking.set(to, { userId, items, replied: new Set(), kept: new Set(), hashes })
         try {
-          await claude.send(user, to, reminder(first(user), items, !blocked), [])
+          await claude.send(user, to, reminder(first(user), items, !blocked), [], [], [], { hamasa: true })
         } catch (err) {
           waking.delete(to)
           throw err
@@ -282,7 +282,7 @@ export function followService({ db, hub, agents, claude, assistant, autopilot, n
       } catch (err) {
         console.error(`follow: waking ${user.username}'s ${AGENT_NAME}:`, (err as Error).message)
         for (const it of real) q.seen.run(it.follow.seen_activity, it.follow.id)
-        fallback(user, real)
+        fallback(user, real, (err as Error).message)
         return false
       }
       changed(userId)
@@ -293,13 +293,14 @@ export function followService({ db, hub, agents, claude, assistant, autopilot, n
   }
 
   /** Hamasa couldn't be woken, or its wake turn failed: the member hears it from DevDash, once, and sessions ping again. */
-  function fallback(user: User, items: Item[]) {
+  /** `why`: what stopped Hamasa (its agent isn't installed or signed in, say), said first: it doesn't move to another agent. */
+  function fallback(user: User, items: Item[], why?: string) {
     failedUntil.set(user.id, now() + RETRY_MS)
     const needs = items.some((i) => i.kind !== 'finished')
     const s = items[0]?.session
     void notify(user.id, needs ? 'needs_you' : 'finished', {
       title: `${AGENT_NAME} couldn't follow up`,
-      body: clip(items.map((i) => `${i.session?.title ?? 'A session'}: ${SAID[i.kind]}`).join('; '), 200),
+      body: clip(`${why ? `${why} ` : ''}${items.map((i) => `${i.session?.title ?? 'A session'}: ${SAID[i.kind]}`).join('; ')}`, 300),
       url: s ? `/sessions/${s.id}` : '/', tag: `assistant:${user.id}:follow`,
     }).catch(() => {})
   }

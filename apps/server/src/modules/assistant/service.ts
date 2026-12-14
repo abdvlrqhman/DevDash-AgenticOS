@@ -1,4 +1,4 @@
-// Each member's personal agent: a chat with it on each agent (Claude Code, OpenCode), side by side with their own
+// Each member's personal agent: a chat with it on each agent (Claude Code, OpenCode, Codex, Antigravity), side by side with their own
 // context, running as the member in their home folder, with DevDash tools across everything they can see (mcp.ts). The
 // one they last picked is the one they talk in: schedules hand over, follow-ups wake and voice talks there. Underneath
 // each is an ordinary session (unlisted, origin 'assistant'), so questions, permissions, models, history and
@@ -8,11 +8,11 @@ import type { Hub } from '../../core/hub.ts'
 import { AppError } from '../../core/http.ts'
 import { dueSlots, nextRun, slotKey, validSlots, validTz, type Slot } from '../../core/schedule.ts'
 import type { User } from '../auth/repo.ts'
-import { agentName, HARNESSES, ownerOnly, soloAgent, type ClaudeService, type Harness } from '../claude/service.ts'
+import { HARNESSES, type ClaudeService, type Harness } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { AGENT_NAME, instructions, READ_ONLY } from './prompt.ts'
 
-/** The member's Hamasa: the agent they talk in now, and what both chats share (what they reach, the time zone). */
+/** The member's Hamasa: the agent they talk in now, and what all its chats share (what they reach, the time zone). */
 type Member = { user_id: number; harness: Harness; reach_tailnet: number; drive: number; tz: string }
 /** One agent's chat: its account, how it works, its conversation and whether it wrote since they looked; with the shared part. */
 type Chat = {
@@ -34,8 +34,6 @@ type ScheduleRow = {
 type Notify = (userId: number, kind: NotificationKind, n: { title: string; body?: string; url?: string; tag?: string }) => Promise<void>
 
 const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
-/** Why the personal agent can't run on Antigravity (claude/service.ts soloAgent). */
-const SOLO = `${AGENT_NAME} doesn't run on Antigravity: it works on its own, on schedules, and Antigravity runs only by your hand.`
 const MAX_SCHEDULES = 50
 const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const DAY_WORDS: Record<string, number[]> = {
@@ -179,7 +177,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
       connected: { tailnet: !!tailnetConnected?.(user.id), drive: !!driveConnected?.(user.id) },
       sessionId: live(a), // the chat they talk in
       chats: list,
-      unread: list.some((t) => t.unread), // in either chat: the launchers' dot
+      unread: list.some((t) => t.unread), // in any chat: the launchers' dot
       schedules: schedules(user.id),
     }
   }
@@ -237,7 +235,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
     }).catch(() => {})
   })
   const scheduleSessions = (userId: number) => q.scheduleSessions.all(userId) as { id: string; harness: string }[]
-  /** Every conversation of theirs that gets Hamasa's instructions: both chats and the schedules' own. */
+  /** Every conversation of theirs that gets Hamasa's instructions: every chat and the schedules' own. */
   const conversations = (userId: number) =>
     [...chats(userId).map((c) => c.session_id), ...scheduleSessions(userId).map((s) => s.id)].filter((x): x is string => !!x && !!q.session.get(x))
   const configureAll = (u: { id: number; name: string; username: string }, tz: string) => {
@@ -260,7 +258,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
       const open = openChats(user.id)
       const where = open.length > 1 ? `\n\n(Their chats with you are sessions ${open.join(' and ')}: session_read them for what they said there today.)`
         : open.length ? `\n\n(Their chat with you is session ${open[0]}: session_read it for what they said there today.)` : ''
-      await claude.send(user, await conversationFor(user, s), `⏰ Scheduled: ${s.title}\n\n${s.prompt}${where}`, [])
+      await claude.send(user, await conversationFor(user, s), `⏰ Scheduled: ${s.title}\n\n${s.prompt}${where}`, [], [], [], { hamasa: true })
     } catch (err) {
       void notify(user.id, 'errors', { title: `Your schedule "${s.title}" couldn't run`, body: (err as Error).message, url: '/', tag: `schedule:${s.id}` })
         .catch(() => {})
@@ -290,15 +288,14 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
   for (const m of q.everyone.all() as { user_id: number; tz: string; name: string; username: string }[]) configureAll({ ...m, id: m.user_id }, m.tz)
 
   /**
-   * Hamasa's agents: not one only its owner drives (claude/service.ts ownerOnly). Its tools that reach past its own chat
-   * (other sessions, schedules) must ask, which Codex doesn't do for every call, its scheduled runs nobody watches, and
-   * Antigravity runs only by its owner's hand. Opening an agent to automations (Agent setup) lets Hamasa start and drive
-   * sessions on it, not run its own chat there: [] for "whatever they opened".
+   * Hamasa runs on any agent. Picking Codex or Antigravity for it is the member's opt-in to its schedules, hand-offs and
+   * follow-ups running there on their own (claude.send's `hamasa`); other sessions on those agents keep their gates
+   * (Agent setup's agent_open), and an agent that isn't installed or signed in fails with its own reason, never another agent.
+   * shortcut: Hamasa's tools that reach past its chat ask only if Codex asks for them (agent codex.ts modeFor says it
+   * does for MCP tools that may change something; not checked against a live Codex), verify before trusting Bypass-free runs.
    */
   const checkHarness = (h: string) => {
     if (!(HARNESSES as readonly string[]).includes(h)) throw new AppError(400, 'bad_harness', 'Unknown agent.')
-    if (soloAgent(h, [])) throw new AppError(400, 'solo', SOLO)
-    if (ownerOnly(h, [])) throw new AppError(400, 'bad_harness', `${AGENT_NAME} doesn't run on ${agentName(h)}: pick Claude Code or OpenCode.`)
   }
   /**
    * Picks the agent (and its account) to talk in, and makes it the chat they're in. Its first chat, or another account
@@ -338,7 +335,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
 
     /**
      * Model, effort, permission level and what it reaches: kept for new conversations, and applied to the current one.
-     * The first four are the agent's (the other chat keeps its own); what it reaches is the same in both chats.
+     * The first four are the agent's (the other chat keeps its own); what it reaches is the same in every chat.
      */
     async settings(user: User, p: Settings) {
       const m = member(user.id)
@@ -402,7 +399,7 @@ export function assistantService({ db, hub, claude, notify, tailnetConnected, dr
      */
     async handOff(user: User, title: string, note: string) {
       const chat = await current(user)
-      await claude.send(user, chat, `<system-reminder>Their schedule "${title}" ran on its own and handed this to you (they didn't write it): ${note}\nWrite to them about it now, in a few lines, in your own words, as the start of a conversation they can answer.</system-reminder>`, [])
+      await claude.send(user, chat, `<system-reminder>Their schedule "${title}" ran on its own and handed this to you (they didn't write it): ${note}\nWrite to them about it now, in a few lines, in your own words, as the start of a conversation they can answer.</system-reminder>`, [], [], [], { hamasa: true })
       handedOff.add(chat)
       return `Handed to their chat: ${AGENT_NAME} writes to them there, and they're notified.`
     },

@@ -30,8 +30,8 @@ type Info = {
   /** Its terminal app, for CLI mode; null: Chat only. */
   cli: string | null
   /**
-   * Only its owner drives it: teammates who'd send as guests watch its sessions, and team roles, the personal agent and
-   * autopilot's supervisor don't run on it (the server's ownerOnly).
+   * Only its owner drives it: teammates who'd send as guests watch its sessions, and team roles and autopilot's
+   * supervisor don't run on it (the server's ownerOnly). The personal agent does when the member picks it for it.
    */
   ownerOnly?: boolean
   /** And only by its owner's hand: nobody else sends, not even with full access (the server's soloAgent). */

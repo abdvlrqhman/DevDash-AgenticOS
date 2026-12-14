@@ -22,12 +22,12 @@ export const agentName = (harness: string) => ({ opencode: 'OpenCode', codex: 'C
 /**
  * Agents only their owner drives (the same in the member's agent, apps/agent/src/harness.ts). Teammates who'd send as
  * guests only watch their sessions, and team roles, Hamasa and DevDash's one-off jobs (which fall back to Claude Code)
- * don't run on them. Codex: its own approval modes are its gate, so the guest gate wouldn't see most of a teammate's
+ * don't run on them (Hamasa does when the member picks one for it: that is their opt-in). Codex: its own approval modes are its gate, so the guest gate wouldn't see most of a teammate's
  * turn; people with full access, whose messages run as the owner's anyway, still send.
  * `solo` (Antigravity, apps/agent/src/antigravity.ts): by its owner's hand alone, in Chat. Google's terms don't let one
  * person's plan serve others or be a model backend, and its gating is only verified with a person there: so nobody
  * else sends, not even with full access, and nothing starts or sends in it for them (schedules, autopilot, Hamasa,
- * approved proposals).
+ * approved proposals), except in their own Hamasa chat on it.
  * `opened`: the agents the member let teammates and automations use (Agent setup, agent_open; off by default). On one of
  * them, their sessions are like any other agent's: these gates open, at the member's own risk (the page says which).
  */
@@ -214,7 +214,7 @@ export type SessionExtras = {
   /** Where it came from when a person didn't start it themselves: a team role's approved code proposal, or the owner's
    *  personal agent (unlisted, but it tells its owner what needs them like any session of theirs). */
   origin?: { kind: 'proposal'; role: string } | { kind: 'assistant'; role?: 'schedule' }
-  /** The person started it themselves (the new-session dialog, Give to an agent): only then may it run a soloAgent. */
+  /** The person started it themselves (the new-session dialog, Give to an agent): only then may it run a soloAgent (or as their own Hamasa, origin 'assistant'). */
   byHand?: boolean
 }
 
@@ -1001,7 +1001,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     }, extra: SessionExtras = {}) {
       if (!PROFILE_RE.test(input.profile)) throw new AppError(400, 'bad_profile', 'Unknown profile.')
       if (chatOnly(input.harness) && input.mode === 'cli') throw new AppError(400, 'no_cli', `${agentName(input.harness!)} sessions run in Chat only.`)
-      if (soloAgent(input.harness, opened(user.id)) && !extra.byHand) throw new AppError(403, 'solo', `Only you start ${agentName(input.harness!)} sessions, yourself: no schedules, autopilot or agents.`)
+      if (soloAgent(input.harness, opened(user.id)) && !extra.byHand && extra.origin?.kind !== 'assistant') throw new AppError(403, 'solo', `Only you start ${agentName(input.harness!)} sessions, yourself: no schedules, autopilot or agents.`)
       const home = `/home/${user.username}`
       // In a project: its shared checkout, or a fresh worktree on its own branch so parallel sessions don't collide.
       const wt = input.project && input.worktree ? await projects.worktree(user, input.project) : null
@@ -1085,13 +1085,16 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
      * for them. Only the messages route says so.
      */
     /** `by`: DevDash sends it for the owner (a delegated task's report): features that watch the owner's word skip it. */
-    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by }: { typed?: boolean; by?: 'devdash' } = {}) {
+    /** `hamasa`: Hamasa's own schedules, hand-offs and follow-ups, into the member's own Hamasa conversation only. */
+    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by, hamasa }: { typed?: boolean; by?: 'devdash'; hamasa?: boolean } = {}) {
       const s = find(user, id)
       requireSend(user, s)
       if (s.mode === 'cli') throw new AppError(409, 'cli_mode', 'This session is open in the CLI. Switch to Chat to send from here.')
       // Delegation's own messages (by 'devdash': a report, or a follow-up to a child its owner allowed) may go in: Google's
       // terms allow calling Antigravity as a subagent from another harness (antigravity.google/terms §6).
-      if (soloAgent(s.harness, opened(s.owner_id)) && !typed && by !== 'devdash') throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
+      // Picking a solo agent for Hamasa is the member's opt-in to its own unattended turns there, and only there.
+      const ownHamasa = hamasa && s.origin_kind === 'assistant' && s.owner_id === user.id
+      if (soloAgent(s.harness, opened(s.owner_id)) && !typed && by !== 'devdash' && !ownHamasa) throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
       return sendTo(user, s, text, images, files, uploads, typed, by)
     },
 
