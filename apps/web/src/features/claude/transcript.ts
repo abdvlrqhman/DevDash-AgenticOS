@@ -49,6 +49,29 @@ export type Block =
   | { kind: 'event'; key: string; text: string; ok: boolean; tone?: EventTone; detail?: string; images?: string[] }
   /** A task this session handed to another agent (Delegations.tsx), where it happened in the conversation. */
 
+/** A background task the session has running now (a shell, a subagent, a monitor); `toolUseId`: the step that started it. */
+export type RunningTask = { id: string; type: string; description: string; toolUseId?: string }
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '')
+/** The task a Task/Agent step started: by its tool_use id when the subagent's meta file named it, else by description and type. */
+const taskOf = (t: ToolBlock, tasks: RunningTask[]) => tasks.find((task) => task.toolUseId
+  ? task.toolUseId === t.id : task.description === str(t.input.description) && (!str(t.input.subagent_type) || task.type === str(t.input.subagent_type)))
+/**
+ * A Task/Agent step's subagent still runs: while its background task is live (a background agent's step gets its
+ * "launched" result at once, so the result alone says nothing), and, right after spawning, while the turn runs and no
+ * result has come back.
+ */
+export const agentRunning = (t: ToolBlock, tasks: RunningTask[], live: boolean) => !!taskOf(t, tasks) || (!t.result && live)
+
+export type Subagent = { toolUseId: string; agentId: string | null; type: string; description: string; running: boolean; failed: boolean; steps: number }
+/** The session's own subagents (its top-level Task/Agent steps, not theirs), running ones first, then the newest. */
+export function subagents(blocks: Block[], tasks: RunningTask[], live: boolean): Subagent[] {
+  return blocks.flatMap((t) => (t.kind === 'tool' && (t.name === 'Task' || t.name === 'Agent') ? [{
+    toolUseId: t.id, agentId: taskOf(t, tasks)?.id ?? null, type: str(t.input.subagent_type) || 'Agent', description: str(t.input.description),
+    running: agentRunning(t, tasks, live), failed: t.result?.isError === true, steps: t.children.filter((c) => c.kind === 'tool').length,
+  }] : [])).reverse().sort((a, b) => Number(b.running) - Number(a.running))
+}
+
 /** Text of a tool result or message: text parts, plus names for what isn't text (images, files, loaded tools). */
 export function toText(c: unknown): string {
   if (typeof c === 'string') return c

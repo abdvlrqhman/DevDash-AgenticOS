@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildTranscript, mergePage, mergeRaw, touchedFiles, type Raw } from './transcript.ts'
+import { buildTranscript, mergePage, mergeRaw, subagents, touchedFiles, type Raw } from './transcript.ts'
 
 const msgs: Raw[] = [
   { type: 'user', uuid: 'u1', message: { role: 'user', content: 'Fix the login crash' } },
@@ -144,4 +144,28 @@ test("DevDash's report of a delegated task is a quiet event, not the member typi
   const report = blocks.at(-1)!
   assert.equal(report.kind, 'event')
   assert.equal((report as { text: string }).text, 'Delegated task "Review" on Codex finished.')
+})
+
+test("the session's own subagents: its Task/Agent steps (not theirs), running ones first, then the newest", () => {
+  const raw: Raw[] = [
+    { type: 'assistant', uuid: 'a1', message: { content: [{ type: 'tool_use', id: 'k1', name: 'Task', input: { description: 'Find the bug', subagent_type: 'Explore' } }] } },
+    { type: 'assistant', uuid: 'a2', parent_tool_use_id: 'k1', message: { content: [{ type: 'tool_use', id: 'k9', name: 'Agent', input: { description: 'nested' } }, { type: 'tool_use', id: 'g1', name: 'Grep', input: {} }] } },
+    { type: 'user', uuid: 'u1', message: { content: [{ type: 'tool_result', tool_use_id: 'k1', content: 'found', is_error: false }] } },
+    { type: 'assistant', uuid: 'a3', message: { content: [{ type: 'tool_use', id: 'k2', name: 'Agent', input: { description: 'Review it', subagent_type: 'code-reviewer' } }] } },
+    { type: 'user', uuid: 'u2', message: { content: [{ type: 'tool_result', tool_use_id: 'k2', content: 'Launched in the background', is_error: false }] } },
+    { type: 'assistant', uuid: 'a4', message: { content: [{ type: 'tool_use', id: 'k3', name: 'Task', input: { description: 'Write tests' } }] } },
+    { type: 'user', uuid: 'u3', message: { content: [{ type: 'tool_result', tool_use_id: 'k3', content: 'failed', is_error: true }] } },
+    { type: 'assistant', uuid: 'a5', message: { content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'ls' } }] } },
+  ]
+  const blocks = buildTranscript(raw)
+  // k2 runs in the background: its task is live though its step has a result.
+  const list = subagents(blocks, [{ id: 'agent-7', type: 'local_agent', description: 'Review it', toolUseId: 'k2' }], false)
+  assert.deepEqual(list.map((a) => [a.toolUseId, a.running, a.failed]), [['k2', true, false], ['k3', false, true], ['k1', false, false]])
+  assert.deepEqual(list[0], { toolUseId: 'k2', agentId: 'agent-7', type: 'code-reviewer', description: 'Review it', running: true, failed: false, steps: 0 })
+  assert.equal(list[2]!.type, 'Explore')
+  assert.equal(list[2]!.steps, 2, "its own steps, its nested subagent's call included")
+  // Right after spawning: no result yet while the turn runs.
+  const fresh = buildTranscript(raw.slice(0, 1))
+  assert.equal(subagents(fresh, [], true)[0]!.running, true)
+  assert.equal(subagents(fresh, [], false)[0]!.running, false, 'interrupted: the turn ended without its result')
 })

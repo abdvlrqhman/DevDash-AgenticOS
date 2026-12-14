@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { openDb } from '../../core/db.ts'
 import { createHub } from '../../core/hub.ts'
 import type { AgentsService } from '../agents/service.ts'
@@ -65,7 +66,7 @@ function setup({ waitMs = 1000 } = {}) {
   const end = (id: string, msg: Record<string, unknown> = {}) => emit({ ev: 'claude.msg', id, msg: { type: 'result', subtype: 'success', result: 'All done: 3 files changed.', uuid: `r-${Math.random()}`, ...msg } })
   // Ann turned delegation on (it starts off): automatic unless a test asks for approvals.
   const set = (s: Partial<ReturnType<typeof delegation.settings>> = {}) => delegation.saveSettings(ann, { ...delegation.settings(1), enabled: true, ask: false, ...s })
-  return { db, claude, delegation, sent, notified, emit, call, sends, textOf, row, d, end, set, ann, bob, ready }
+  return { db, hub, projects, claude, delegation, sent, notified, emit, call, sends, textOf, row, d, end, set, ann, bob, ready }
 }
 
 test('permission ceiling: plan < dontAsk < default < acceptEdits < auto < bypass, within what the agent runs', () => {
@@ -110,7 +111,7 @@ test('delegate_task starts a private child in the same folder, briefs it, and it
   assert.equal(child.worktree, null, "never the parent's worktree row: archiving the child must not remove it")
   assert.equal(child.shared, 0, "private, whatever the project's default")
   assert.equal(child.title, 'Write the tests for checkout')
-  assert.equal(child.listed, 1, 'a normal session in their list')
+  assert.equal(child.listed, 0, "a sub-session: reached from its parent, not in Ann's list")
   assert.equal(r.permission_mode, 'bypassPermissions')
   const first = t.textOf(t.sends(r.id)[0]!)
   assert.match(first, /\(DevDash\) A task from Ann's Claude session "Build the shop":\n\nWrite the tests/)
@@ -223,7 +224,8 @@ test('limits: depth, children per session and running at once (parallel calls in
   const t = setup()
   t.set({ maxDepth: 2, maxRunning: 2, maxChildren: 3 })
   const child = (await t.call('delegate_task', 'p1', { agent: 'claude', task: 'a' }) as { id: string }).id
-  assert.equal(await t.call('delegation_here', child), true, 'a child may delegate once more')
+  assert.equal(t.row(child).listed, 0)
+  assert.equal(await t.call('delegation_here', child), true, 'a child may delegate once more, unlisted as it is')
   const grandchild = (await t.call('delegate_task', child, { agent: 'opencode', task: 'b' }) as { id: string }).id
   assert.equal(t.d(grandchild).depth, 2)
   assert.equal(await t.call('delegation_here', grandchild), false, 'a grandchild may not')
@@ -385,7 +387,8 @@ test("the parent link and children are shown only to who may see them; worktree 
   assert.equal(r.folder, '/srv/devdash/worktrees/app/new1')
   assert.equal(t.row(r.id).worktree, '/srv/devdash/worktrees/app/new1', 'its own worktree, removed when it is archived')
   assert.deepEqual(t.delegation.list(t.ann, r.id).parent, { id: 'p1', title: 'Build the shop' })
-  assert.equal(t.delegation.list(t.bob, 'p1').children.length, 0, "Ann's child is private: Bob doesn't see it in her shared session")
+  const seen = t.delegation.list(t.bob, 'p1').children
+  assert.deepEqual(seen.map((c) => [c.sessionId, c.task]), [[r.id, null]], "Bob watches Ann's shared session, so its children too (not her task's text)")
   t.db.prepare("update claude_sessions set project_id = null where id = 'p1'").run()
   await assert.rejects(t.call('delegate_task', 'p1', { agent: 'claude', task: 'x', worktree: 'new' }), /needs a DevDash project/)
 })
@@ -526,4 +529,67 @@ test("every session of Ann's own hears where delegation stands: off and how to t
   assert.match(on, /^<system-reminder>Delegation \(set in DevDash\): you can hand a self-contained task/)
   assert.match(on, /starting a message with @codex/)
   assert.match(await say('h1'), /It is on for Ann\. In their own sessions, Ann can start a message with @codex/)
+})
+
+test("a child is in no list (sessions, search, the project's page) yet its owner hears from it, and its parent's page hears every change", async () => {
+  const t = setup()
+  t.set()
+  const child = (await t.call('delegate_task', 'p1', { agent: 'claude', task: 'Check the totals' }) as { id: string }).id
+  assert.deepEqual(t.claude.list(t.ann, false).map((s) => s.id), ['p1'])
+  assert.deepEqual(t.claude.inProject(t.ann, 'app', false).sessions.map((s) => s.id), ['p1'])
+  assert.equal(t.claude.inProject(t.bob, 'app', false).hidden.count, 0, "nor counted among Ann's private sessions for Bob")
+  assert.equal((await t.claude.get(t.ann, child)).session.listed, false, 'but it opens, by its address')
+  assert.equal(t.delegation.list(t.ann, 'p1').children[0]?.sessionId, child)
+
+  const told: string[] = []
+  const publish = t.hub.publish
+  t.hub.publish = (topic, payload, allow) => { if ((payload as { type: string }).type === 'delegation') told.push(topic); publish(topic, payload, allow) }
+  t.emit({ ev: 'claude.status', id: child, status: 'working' })
+  assert.deepEqual(told, ['session:p1'], "the parent's page refetches its children (status comes with them)")
+  assert.equal(t.delegation.list(t.ann, 'p1').children[0]?.status, 'working')
+  t.emit({ ev: 'claude.status', id: 'p1', status: 'working' })
+  assert.equal(told.length, 1, "a session that isn't a child tells no one")
+
+  t.notified.length = 0
+  t.emit({ ev: 'claude.status', id: child, status: 'error', detail: 'boom' })
+  assert.ok(t.notified.some((n) => n.userId === 1 && n.kind === 'errors'), 'Ann still hears when it fails')
+})
+
+test('migration 073 unlists the children delegated before it', () => {
+  const t = setup()
+  t.db.prepare("insert into claude_sessions (id, owner_id, title, cwd, listed) values ('old', 1, 'Old child', '/home/ann', 1), ('mine', 1, 'Mine', '/home/ann', 1)").run()
+  t.db.prepare("insert into claude_delegations (parent_id, child_id, owner_id, harness, title, task, depth, state) values ('p1', 'old', 1, 'claude', 'x', 'x', 1, 'started')").run()
+  t.db.exec(readFileSync(new URL('../../../migrations/073_delegation_unlisted.sql', import.meta.url), 'utf8'))
+  assert.equal(t.row('old').listed, 0)
+  assert.equal(t.row('mine').listed, 1)
+  assert.equal(t.row('p1').listed, 1)
+})
+
+test("a child's viewers are its parent's: a teammate who can watch the parent watches the child, without sending; nobody else", async () => {
+  const t = setup()
+  t.set({ ask: true })
+  const r = await t.call('delegate_task', 'p1', { agent: 'claude', task: 'Read the logs' }) as { status: string }
+  assert.equal(r.status, 'awaiting_approval')
+  assert.equal(t.delegation.list(t.bob, 'p1').children.length, 0, "Ann's approval card is hers alone")
+  t.set({ ask: false })
+  const child = (await t.call('delegate_task', 'p1', { agent: 'claude', task: 'Fix the totals' }) as { id: string }).id
+  assert.equal(t.row(child).shared, 0)
+
+  const got = await t.claude.get(t.bob, child)
+  assert.equal(got.canSend, false, "watching only: the child's own sharing decides who sends")
+  assert.equal(got.access, 'watch')
+  assert.deepEqual(t.delegation.list(t.bob, 'p1').children.map((c) => c.sessionId), [child])
+  assert.deepEqual(t.delegation.list(t.bob, child).parent, { id: 'p1', title: 'Build the shop' })
+
+  // A private project's sessions stay inside it, the parent's sharing notwithstanding.
+  const projects = t.projects as unknown as { access?: { sees: (userId: number) => boolean } }
+  projects.access = { sees: (userId) => userId === 1 }
+  await assert.rejects(t.claude.get(t.bob, child), /does not exist or is private/)
+  delete projects.access
+
+  // Ann stops sharing the parent: Bob sees neither.
+  t.db.prepare("update claude_sessions set shared = 0 where id = 'p1'").run()
+  assert.throws(() => t.delegation.list(t.bob, 'p1'), /does not exist or is private/)
+  await assert.rejects(t.claude.get(t.bob, child), /does not exist or is private/)
+  assert.equal((await t.claude.get(t.ann, child)).canSend, true)
 })

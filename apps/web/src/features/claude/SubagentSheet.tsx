@@ -10,11 +10,13 @@ import { Blocks } from './Blocks'
 import { subagentQuery } from './data'
 import { buildTranscript, type Raw } from './transcript'
 
-export type OpenAgent = { id: string; type: string; description: string }
+/** A background task's subagent by its id, or one of the session's Task/Agent steps by its tool_use id (its id may be unknown). */
+export type OpenAgent = { id: string; type: string; description: string; toolUseId?: string }
 
 /** A subagent's own conversation, side by side with the session: live while it runs, kept open once it finishes. */
 export function SubagentSheet({ sessionId, agent, running, canSend, onClose }: { sessionId: string; agent: OpenAgent | null; running: boolean; canSend: boolean; onClose: () => void }) {
-  const q = useQuery({ ...subagentQuery(sessionId, { agentId: agent?.id ?? '' }, running), enabled: !!agent })
+  const q = useQuery({ ...subagentQuery(sessionId, agent?.toolUseId ? { toolUseId: agent.toolUseId } : { agentId: agent?.id ?? '' }, running), enabled: !!agent })
+  const agentId = agent?.id || q.data?.agentId
   // One more read as it finishes, so its last steps land after polling stops.
   const { refetch } = q
   useEffect(() => { if (agent && !running) void refetch() }, [agent, running, refetch])
@@ -22,7 +24,7 @@ export function SubagentSheet({ sessionId, agent, running, canSend, onClose }: {
   const kind = (agent?.type ?? 'Subagent').replace(/[-_]/g, ' ')
   const [text, setText] = useState('')
   const send = useMutation({
-    mutationFn: () => unwrap(api.api.claude.sessions[':id'].subagent.message.$post({ param: { id: sessionId }, json: { agentId: agent!.id, text } })),
+    mutationFn: () => unwrap(api.api.claude.sessions[':id'].subagent.message.$post({ param: { id: sessionId }, json: { agentId: agentId!, text } })),
     onSuccess: () => { setText(''); toast.success('Sent. Claude passes it on to this subagent.') },
     onError: (e) => toast.error(e.message),
   })
@@ -40,7 +42,7 @@ export function SubagentSheet({ sessionId, agent, running, canSend, onClose }: {
               ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />Loading its conversation…</p>
               : <p className="text-sm text-muted-foreground">{running ? 'Waiting for it to start…' : 'No activity recorded for this subagent.'}</p>}
         </div>
-        {canSend && agent && (
+        {canSend && agentId && (
           <form className="flex flex-col gap-2 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
             onSubmit={(e) => { e.preventDefault(); if (text.trim()) send.mutate() }}>
             <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder="Message this subagent"

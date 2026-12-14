@@ -145,6 +145,8 @@ export function toDto(s: SessionRow) {
     id: s.id, title: s.title, cwd: s.cwd, harness: s.harness, profile: s.profile, mode: s.mode, status: s.status, statusDetail: s.status_detail,
     model: s.model, effort: s.effort, permissionMode: s.permission_mode, started: !!s.started,
     shared: !!s.shared, sharedCanSend: !!s.shared_can_send, archived: !!s.archived,
+    // Unlisted (Hamasa's, a team role's, a delegated task's): never in the member's own session list.
+    listed: !!s.listed,
     // Who can see it: just the owner, the whole team, or the members it's shared with by name (`sharedWith` of them).
     audience: (s.shared ? 'everyone' : s.people > 0 ? 'people' : 'private') as Audience, sharedWith: s.people ?? 0,
     owner: { id: s.owner_id, username: s.owner_username, name: s.owner_name },
@@ -341,7 +343,14 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   // The owner, everyone while it's shared with the team, or the members it's shared with by name.
   // Shared, but never beyond its project's people: a private project's sessions stay inside it (projects/access.ts).
   const seesProject = (userId: number, projectId: number | null | undefined) => projects.access?.sees(userId, projectId) ?? true
-  const canView = (u: Pick<User, 'id'>, s: SessionRow) => s.owner_id === u.id || ((s.shared === 1 || repo.isViewer(s.id, u.id)) && seesProject(u.id, s.project_id))
+  // A delegated task's session is a sub-session of the one that handed it out: whoever can view that one can watch it.
+  const parentOf = db.prepare('select parent_id from claude_delegations where child_id = ?')
+  const viewsParent = (u: Pick<User, 'id'>, s: SessionRow) => {
+    const parent = repo.byId((parentOf.get(s.id) as { parent_id: string } | undefined)?.parent_id ?? '')
+    return !!parent && canView(u, parent)
+  }
+  const canView = (u: Pick<User, 'id'>, s: SessionRow): boolean => s.owner_id === u.id
+    || ((s.shared === 1 || repo.isViewer(s.id, u.id) || viewsParent(u, s)) && seesProject(u.id, s.project_id))
   // A failing turn can report twice (its result, then the process exiting): one error alert per session per minute.
   const lastError = new Map<string, number>()
   // Per session: the id of the last message of the answer being written (the saved numbers go after it).
@@ -405,6 +414,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   const othersTurn = new Map<string, boolean>()
   // Features told when a person (or an agent for them) stops a session or archives it: delegation stops its children.
   const stops = new Set<(s: SessionRow) => void>()
+  // Features told whenever a session changes (status, archived, title…): delegation updates the parent's list.
+  const changes = new Set<(id: string) => void>()
   // Features that check (and may refuse, by throwing) a new permission mode before it applies: delegation's ceiling.
   const modeChecks = new Set<(s: SessionRow, mode: string) => void>()
   const stopped = (s: SessionRow) => {
@@ -434,6 +445,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   }
   // How notifications name who's talking: the session's agent, or the owner's personal agent by its own name.
   const nameOf = (s: SessionRow) => (s.origin_kind === 'assistant' ? 'Hamasa' : agentName(s.harness))
+  // Its owner hears from it like from any session of theirs: listed, their Hamasa, or a delegated task (unlisted, a
+  // sub-session of its parent). Other unlisted ones report through the feature that started them.
+  const pings = (s: SessionRow) => !!s.listed || s.origin_kind === 'assistant' || !!parentOf.get(s.id)
   // The agent's own notifications (DevDash's notify tool, packages/claude-plugin/mcp/devdash.mjs): it decides when and to
   // whom. DevDash writes the title (whose agent, which session), so a message can't pass for DevDash itself.
   const notifiedAt = new Map<string, number>()
@@ -443,7 +457,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     const s = c.sessionId ? repo.byId(c.sessionId) : undefined
     if (!s || s.owner_username !== username) throw new AppError(400, 'no_session', 'Only a DevDash session can send notifications.')
     // Like alert(): a session a feature started (a team role's, a review's) reports through that feature.
-    if (!s.listed && s.origin_kind !== 'assistant') return 'Not sent: this session reports through the feature that started it.'
+    if (!pings(s)) return 'Not sent: this session reports through the feature that started it.'
     // A personal agent's schedule runs out of their sight: it hands what needs them to their chat (hand_off) instead.
     if (s.origin_kind === 'assistant' && s.origin_role === 'schedule') return "Not sent: a schedule's run doesn't ping them; hand_off puts it in their chat, and that notifies them."
     if (reported(s)) return 'Not sent: Hamasa is following this session and reports it to them. Just finish your answer.'
@@ -474,7 +488,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   }
 
   const alert = (s: SessionRow, kind: NotificationKind, title: string, body?: string) => {
-    if (!s.listed && s.origin_kind !== 'assistant') return // the feature that started an unlisted session tells people what matters
+    if (!pings(s)) return // the feature that started an unlisted session tells people what matters
     if (kind === 'errors') {
       if (Date.now() - (lastError.get(s.id) ?? 0) < 60_000) return
       lastError.set(s.id, Date.now())
@@ -560,6 +574,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     const dto = toDto(s)
     hub.publish('sessions', { type: 'session', session: dto }, (u) => canView(u, s))
     hub.publish(`session:${id}`, { type: 'session', session: dto }, (u) => canView(u, s))
+    for (const fn of changes) {
+      try { fn(id) } catch (err) { console.error('change listener:', err) }
+    }
   }
 
   hub.authorize('sessions', () => true)
@@ -680,7 +697,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         if (ev.ownerOnly && askedBy) {
           // Only the owner can allow it: tell them, not the others who can send.
           const n = requestNotification(String(ev.toolName), (ev.input as Record<string, unknown>) ?? {}, s.title, nameOf(s))
-          if (s.listed || s.origin_kind === 'assistant') {
+          if (pings(s)) {
             void notify(s.owner_id, 'needs_you', { title: `${askedBy.name} asked ${nameOf(s)} to use your access`, body: n.body ?? s.title, url: `/sessions/${s.id}`, tag: `session:${s.id}` })
               .catch((err) => console.error('notify:', err))
           }
@@ -1382,6 +1399,12 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     onStop(fn: (s: SessionRow) => void) {
       stops.add(fn)
       return () => void stops.delete(fn)
+    },
+
+    /** Tells `fn` whenever a session changes (whatever its viewers are told). Returns a function that stops it. */
+    onChange(fn: (id: string) => void) {
+      changes.add(fn)
+      return () => void changes.delete(fn)
     },
 
     /** `fn` says when a feature reports a session to its owner itself: the session's own pings to them don't go out then. */

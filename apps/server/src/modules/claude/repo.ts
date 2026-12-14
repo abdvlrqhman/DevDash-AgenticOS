@@ -82,15 +82,18 @@ export type Patch = Partial<Pick<SessionRow, (typeof PATCHABLE)[number]>>
 
 const toComment = (r: { id: number; body: string; created_at: number; user_id: number; name: string }): Comment => ({ id: r.id, body: r.body, createdAt: r.created_at, user: { id: r.user_id, name: r.name } })
 
+const NOT_CHILD = 'not exists (select 1 from claude_delegations d where d.child_id = s.id)'
+
 export function claudeRepo(db: Db) {
   const s = {
     byId: db.prepare(`${SELECT} where s.id = ?`),
     visible: db.prepare(`${SELECT} where ${canSeeSql('?1')} and s.archived = ?2 and s.listed = 1 order by s.last_activity_at desc limit 200`),
-    // Unlisted ones too (a team role's chat and shifts): a project's page shows everything in it the member may open.
-    inProject: db.prepare(`${SELECT} where s.project_id = ?1 and s.archived = ?2 and ${canSeeSql('?3')}
+    // Unlisted ones too (a team role's chat and shifts): a project's page shows everything in it the member may open,
+    // but a delegated task's session only from the session that handed it out.
+    inProject: db.prepare(`${SELECT} where s.project_id = ?1 and s.archived = ?2 and ${canSeeSql('?3')} and ${NOT_CHILD}
       order by s.last_activity_at desc limit 500`),
     hiddenInProject: db.prepare(`select u.name, count(*) as n from claude_sessions s join users u on u.id = s.owner_id
-      where s.project_id = ?1 and s.archived = ?2 and not ${canSeeSql('?3')} group by u.id order by n desc, u.name`),
+      where s.project_id = ?1 and s.archived = ?2 and not ${canSeeSql('?3')} and ${NOT_CHILD} group by u.id order by n desc, u.name`),
     ownedActive: db.prepare(`${SELECT} where u.username = ? and s.archived = 0`),
     insert: db.prepare(`insert into claude_sessions (id, owner_id, harness, profile, title, cwd, mode, model, effort, permission_mode)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),

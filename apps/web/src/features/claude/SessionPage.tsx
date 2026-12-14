@@ -41,10 +41,11 @@ import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
 import { PlanUsage } from './Usage'
 import { agentName, HARNESS, harnessOf, offeredHarnesses, type Harness } from './harness'
-import { DelegationTray, delegationsQuery } from './Delegations'
+import { AgentsChip, DelegationTray, delegationsQuery } from './Delegations'
 import { servicesQuery, stateOf } from '../services/data'
 import { tailnetStatusQuery } from '../network/NetworkPage'
-import { buildTranscript, lastTurnSpoken, mergePage, mergeRaw, sessionFacts, touchedFiles, type Raw } from './transcript'
+import { buildTranscript, lastTurnSpoken, mergePage, mergeRaw, sessionFacts, subagents, touchedFiles, type Raw, type Subagent } from './transcript'
+import { SubagentSheet, type OpenAgent } from './SubagentSheet'
 import { SubagentCtx } from './ToolSteps'
 import { useTopic } from '@/lib/live'
 import { usePageTitle } from '@/lib/title'
@@ -239,6 +240,10 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   useArrivals(transcript, history.isSuccess ? blocks.map((b) => b.key) : undefined)
   // So a Task step can fetch its subagent's activity and know, from the live task list, whether it is still running.
   const subagentCtx = useMemo(() => ({ sessionId: id, tasks: s?.tasks ?? [] }), [id, s?.tasks])
+  // Its own subagents for the agents bar, from the conversation loaded so far; the one open beside it stays open as it finishes.
+  const live = s?.status === 'working' || s?.status === 'waiting'
+  const subs = useMemo(() => subagents(blocks, s?.tasks ?? [], live), [blocks, s?.tasks, live])
+  const [sub, setSub] = useState<OpenAgent | null>(null)
   const lastPromptAt = useMemo(() => blocks.findLast((b) => b.kind === 'user')?.at, [blocks]) as number | undefined
   const toBottom = () => {
     const el = scroller.current
@@ -309,6 +314,12 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   const working = s.status === 'working'
   const watching = viewers.filter((v) => v.id !== me.id).length
   const showComments = s.shared || commentCount > 0
+  const voiceOn = !embedded && canSend && voiceSnap.phase !== 'off'
+  // Other agents' tasks and its own subagents: above the box while any runs, a chip under it once all are done.
+  const agentsBar = {
+    children: delegations.data?.children ?? [], subagents: subs, open: openChild,
+    openSubagent: (a: Subagent) => setSub({ id: a.agentId ?? '', type: a.type, description: a.description, toolUseId: a.toolUseId }),
+  }
 
 
   // File paths in the conversation open in the file viewer, relative ones from the session's folder.
@@ -383,15 +394,16 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
           </div>
           <div className={cn('bg-background px-2 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]', embedded ? 'md:pb-3' : 'md:px-6 md:pb-4')}>
             <div className="mx-auto max-w-4xl">
-              <DelegationTray children={delegations.data?.children ?? []} isOwner={!!delegations.data?.isOwner} owner={info.data?.session.owner.name.split(' ')[0] ?? 'the owner'} open={openChild} />
-              {embedded?.composer ?? (!embedded && canSend && voiceSnap.phase !== 'off' ? <VoiceBar client={voice} snap={voiceSnap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : <Composer sessionId={id} profile={s.profile} harness={harnessOf(s)} name={embedded?.name} agents={handOff} working={working || s.status === 'waiting'} startOver={isOwner} onSend={send} onStop={() => interrupt.mutate()}
+              <DelegationTray {...agentsBar} isOwner={!!delegations.data?.isOwner} owner={info.data?.session.owner.name.split(' ')[0] ?? 'the owner'}
+                chip={!embedded?.composer && !voiceOn && canSend} />
+              {embedded?.composer ?? (voiceOn ? <VoiceBar client={voice} snap={voiceSnap} onSettings={() => { voice.stop(); toVoiceSettings() }} /> : <Composer sessionId={id} profile={s.profile} harness={harnessOf(s)} name={embedded?.name} agents={handOff} working={working || s.status === 'waiting'} startOver={isOwner} onSend={send} onStop={() => interrupt.mutate()}
                 // Voice mode where they can send (their own keys and voice; a voice message is them typing). Watching only: disabled, saying why.
                 tools={embedded ? embedded.voiceTool : <VoiceButton v={voiceSettings} snap={voiceSnap} onStart={() => void voice.start()} onSetup={toVoiceSettings} />}
                 disabledReason={canSend ? undefined : <div className="flex items-center gap-1">
                   {!embedded && <VoiceButton v={voiceSettings} snap={voiceSnap} onStart={() => {}} onSetup={toVoiceSettings} cannot="You can only watch this session, so you can't talk to it." />}
                   <div className="min-w-0 flex-1"><WatchOnly id={id} owner={s.owner.name} onComment={() => setCommentsOpen(true)} /></div>
                 </div>}
-                footer={<><SessionChips s={s} isOwner={isOwner} canSend={canSend} working={working} onUpdate={(v) => update.mutate(v)}
+                footer={<><AgentsChip {...agentsBar} /><SessionChips s={s} isOwner={isOwner} canSend={canSend} working={working} onUpdate={(v) => update.mutate(v)}
                   onCompact={() => void send('/compact', []).catch((err: Error) => toast.error(err.message))} /></>} />)}
             </div>
           </div>
@@ -401,6 +413,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
       )}
       <Comments id={id} open={commentsOpen} onOpenChange={setCommentsOpen} me={me.id} />
       {!embedded && <DelegationSheet id={child} onClose={() => setChild(null)} />}
+      <SubagentSheet sessionId={id} agent={sub} running={!!sub && subs.some((a) => a.toolUseId === sub.toolUseId && a.running)} canSend={canSend} onClose={() => setSub(null)} />
       {isOwner && <RenameDialog open={settings} onOpenChange={setSettings} s={s} onSave={(title) => update.mutate({ title })} />}
       {isOwner && <TailnetDialog open={tailnet} onOpenChange={setTailnet} s={s} onUpdate={(v) => update.mutateAsync(v)} />}
       {isOwner && <ShareDialog open={share} onOpenChange={setShare} s={s} me={me.id} people={info.data!.people} writers={info.data!.writers} onSaved={() => void info.refetch()} />}

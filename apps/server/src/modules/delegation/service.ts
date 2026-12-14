@@ -158,8 +158,8 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
   function cannot(s: SessionRow, set: Settings, role?: boolean) {
     if (s.origin_kind === 'assistant') return `${AGENT_NAME} has its own tools for sessions: delegation isn't one of them.`
     if (s.origin_kind === 'proposal' || (role ?? isRole(s))) return "A team role's session doesn't delegate."
-    // Unlisted, or limited in its tools: a DevDash feature started it for its own job (none other today; safe by default).
-    if (!s.listed || s.tool_policy) return 'A session a DevDash feature started for its own job doesn\'t delegate.'
+    // Unlisted (but a delegated task's own), or limited in its tools: a DevDash feature started it for its own job.
+    if ((!s.listed && !q.byChild.get(s.id)) || s.tool_policy) return 'A session a DevDash feature started for its own job doesn\'t delegate.'
     if (s.archived) return 'This session is archived.'
     if (!set.enabled) return `${firstName(s.owner_name)} turned delegation off (Agent setup in DevDash).`
     return null
@@ -176,6 +176,11 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
     return { user, s, set }
   }
   const publish = (parentId: string) => hub.publish(`session:${parentId}`, { type: 'delegation' })
+  // A child isn't in the member's session list: its parent's page hears of every change (status, archived) from here.
+  claude.onChange((id) => {
+    const d = q.byChild.get(id) as DelegationRow | undefined
+    if (d) publish(d.parent_id)
+  })
 
   /** Whether one of the member's agents can take a task now: null, or why not (not installed, not signed in). */
   async function readiness(user: User) {
@@ -228,7 +233,7 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
     : `(DevDash) A task from ${firstName(user.name)}'s ${agentName(parent.harness)} session "${parent.title}":`}\n\n${d.task}\n\n`
     + 'Work on it on your own. Your final reply goes back to that session as your report: end with what you did, what you found and anything left open.'
 
-  /** Starts the child: a normal, private session of the member, in the parent's folder or a fresh worktree. */
+  /** Starts the child: a private session of the member (unlisted: reached from its parent), in the parent's folder or a fresh worktree. */
   async function start(d: DelegationRow, user: User, parent: SessionRow) {
     const def = claude.defaults(user)
     const same = d.harness === def.harness
@@ -242,7 +247,7 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
         cwd: d.worktree === 'same' ? parent.cwd : '', project: d.worktree === 'new' ? parent.project_slug ?? undefined : undefined, worktree: d.worktree === 'new' || undefined,
         profile: same ? def.profile : 'default', model: d.model ?? (same ? def.model : null), effort: same ? def.effort : null,
         permissionMode: childMode(parent.permission_mode, def.permission_mode, d.harness),
-      }, { title: d.title, shared: false, byHand: hand })
+      }, { title: d.title, shared: false, byHand: hand, listed: false }) // a sub-session: reached from its parent, not listed
       childId = child.id
       q.started.run(child.id, d.id)
       publish(parent.id)
@@ -558,7 +563,7 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
       const def = claude.defaults(user)
       const children = (q.ofParent.all(sessionId) as DelegationRow[]).flatMap((d) => {
         const c = childRow(user, d)
-        if (d.child_id ? !c : user.id !== d.owner_id) return [] // private to the owner: approval cards, children not shared
+        if (d.child_id ? !c : user.id !== d.owner_id) return [] // a child as its parent's viewers may see it; approval cards are the owner's
         return [{
           id: d.id, sessionId: d.child_id, agent: d.harness, title: d.title, task: user.id === d.owner_id ? d.task : null, model: d.model,
           worktree: d.worktree, byHand: !!d.by_hand, state: d.state, createdAt: d.created_at,

@@ -68,7 +68,8 @@ export function useLiveSessions() {
     qc.setQueryData(sessionsQuery(false).queryKey, (old) => {
       if (!old) return old
       const rest = old.sessions.filter((x) => x.id !== s.id)
-      return { sessions: s.archived ? rest : [s, ...rest].sort((a, b) => b.lastActivityAt - a.lastActivityAt) }
+      // Unlisted ones (Hamasa's, a team role's, a delegated task's) have their own places, not this list.
+      return { sessions: s.archived || !s.listed ? rest : [s, ...rest].sort((a, b) => b.lastActivityAt - a.lastActivityAt) }
     })
   }, () => void qc.invalidateQueries({ queryKey: ['claude', 'sessions'] }))
 }
