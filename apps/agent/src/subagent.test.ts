@@ -41,3 +41,17 @@ test('shapeSubagent drops lines with no message or no uuid', () => {
   ]
   assert.deepEqual(shapeSubagent(lines).map((m) => m.uuid), ['a1'])
 })
+
+test('shapeSubagent shows a message sent to it while it worked (a queued_command attachment) as a prompt, in place', () => {
+  const lines = [
+    { type: 'user', uuid: 'u0', isSidechain: true, message: { role: 'user', content: 'Build the bar' }, timestamp: 't0' },
+    { type: 'assistant', uuid: 'a1', isSidechain: true, message: { role: 'assistant', content: [{ type: 'text', text: 'On it' }] }, timestamp: 't1' },
+    { type: 'attachment', uuid: 'q1', isSidechain: true, attachment: { type: 'queued_command', prompt: 'Also let teammates see it' }, timestamp: 't2' },
+    { type: 'attachment', uuid: 'x1', isSidechain: true, attachment: { type: 'todo_reminder' } }, // other bookkeeping stays out
+    { type: 'assistant', uuid: 'a2', isSidechain: true, message: { role: 'assistant', content: [{ type: 'text', text: 'Added' }] }, timestamp: 't3' },
+  ]
+  const out = shapeSubagent(lines)
+  assert.deepEqual(out.map((m) => [m.uuid, m.type]), [['u0', 'user'], ['a1', 'assistant'], ['q1', 'user'], ['a2', 'assistant']])
+  assert.equal((out[2]!.message as { content: unknown }).content, 'Also let teammates see it')
+  assert.equal(out[2]!.timestamp, 't2')
+})

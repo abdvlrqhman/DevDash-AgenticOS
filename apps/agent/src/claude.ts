@@ -943,6 +943,9 @@ const SUBAGENT_CAP = 2000
  */
 export function shapeSubagent(lines: TranscriptLine[]): (HistoryMessage & { timestamp?: string })[] {
   const out = lines
+    // A message sent to it while it worked (SendMessage) is kept only as a queued_command attachment: shown as a prompt.
+    .map((m) => (m.type === 'attachment' && m.attachment?.type === 'queued_command' && m.uuid
+      ? { ...m, type: 'user', message: { role: 'user', content: m.attachment.prompt } } as TranscriptLine : m))
     .filter((m) => (m.type === 'user' || m.type === 'assistant') && !!m.message && !!m.uuid)
     .map((m) => ({ type: m.type!, uuid: m.uuid!, parent_tool_use_id: null, message: m.message, ...(m.timestamp ? { timestamp: m.timestamp } : {}), ...(m.cwd ? { cwd: m.cwd } : {}) }))
   return out.length > SUBAGENT_CAP ? out.slice(-SUBAGENT_CAP) : out
