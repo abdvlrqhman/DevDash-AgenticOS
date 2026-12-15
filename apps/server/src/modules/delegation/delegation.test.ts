@@ -463,6 +463,22 @@ test("a child's turn ends: the task's and follow-ups' report; Ann's own turns wa
   assert.match(t.textOf(t.sends('p1').at(-1)!), /OpenCode crashed[\s\S]*Done once more\./)
 })
 
+test("a child woken by a job it started (claude/wake.ts) reports that turn's answer too, like DevDash's own message", async () => {
+  const t = setup()
+  t.set()
+  const a = (await t.call('delegate_task', 'p1', { agent: 'opencode', task: 'Render the video' }) as { id: string }).id
+  t.end(a, { result: 'Render started; a job wakes me when it ends.' })
+  t.emit({ ev: 'claude.status', id: a, status: 'idle' })
+  await tick()
+  assert.equal(t.sends('p1').length, 1)
+  t.delegation.owe(a)
+  t.end(a, { result: 'Render finished: out.mp4.' })
+  t.emit({ ev: 'claude.status', id: a, status: 'idle' })
+  await tick()
+  assert.equal(t.sends('p1').length, 2)
+  assert.match(t.textOf(t.sends('p1').at(-1)!), /Render finished: out\.mp4\./)
+})
+
 test('Codex and Antigravity opened to automations: delegations to them follow her ask setting; closed again, they wait for her Allow', async () => {
   const t = setup({ waitMs: 50 })
   t.set()

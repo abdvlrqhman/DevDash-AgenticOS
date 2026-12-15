@@ -232,4 +232,6 @@ const DRASTIC = [
   /\bcrontab\b(?!\s+-l\b)/,
   /\bsystemctl\s+--user\s+(?:\S+\s+)*?(start|stop|restart|reload|enable|disable|mask|unmask|edit|link|revert|daemon-reload|set-environment|import-environment|kill)\b/,
   /\bloginctl\s+(enable-linger|disable-linger|terminate-\w+|kill-\w+)\b/,
+  // Messages into the owner's sessions, which run as the owner's own word (server claude/wake.ts).
+  /(^|[\s;&|(`'"/])devdash\s+sessions?\b/,
 ]

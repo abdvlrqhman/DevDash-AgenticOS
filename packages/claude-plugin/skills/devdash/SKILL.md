@@ -21,6 +21,10 @@ You run on a shared DevDash server that the team uses from their phones and PCs.
 - Look first: `services_list` / `devdash service ls` and `devdash service ports`. Reuse what's running.
 - A service opens for whoever its project is shared with. When the person wants it to themselves: `devdash service add … --private`, or `devdash service private <name> on|off` later (only its owner or an admin can; going private turns a public link off).
 
+## Long jobs (renders, builds, test suites)
+- Don't poll or sleep on them: `setsid nohup devdash session after -- <command> > /tmp/<name>.log 2>&1 &`, then end your turn. DevDash wakes this session with the exit code, duration and last lines ("(DevDash) Job: …"). `devdash session send "<text>"` sends anything else. In Codex's sandbox, run it outside the sandbox.
+- Another of the person's sessions waiting on you: `sessions_mine` for its id, `session_message` to tell it.
+
 ## Branches
 - If this session runs in a worktree (`/srv/devdash/worktrees/...`), you're on your own `dd/…` branch: commit there; the person merges or opens a PR.
 

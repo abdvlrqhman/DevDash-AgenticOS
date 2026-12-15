@@ -395,6 +395,11 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
 
   return {
     settings,
+    /** A job or a sibling session woke a delegated child (claude/wake.ts): its answer reports to the parent like DevDash's own. */
+    owe(childId: string) {
+      const d = q.byChild.get(childId) as DelegationRow | undefined
+      if (d?.state === 'started') q.owe.run(d.id)
+    },
     /** How many of the member's agents can take a task now (installed and signed in; Claude Code counts). */
     ready: async (user: User) => [...(await readiness(user)).values()].filter((why) => why === null).length,
     saveSettings(user: User, s: Settings) {

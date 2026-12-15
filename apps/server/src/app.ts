@@ -19,6 +19,7 @@ import { voiceService } from './modules/voice/service.ts'
 import { registerAutopilotMcp } from './modules/autopilot/mcp.ts'
 import { delegationRoutes } from './modules/delegation/routes.ts'
 import { delegationService } from './modules/delegation/service.ts'
+import { registerWake } from './modules/claude/wake.ts'
 import { autopilotRoutes } from './modules/autopilot/routes.ts'
 import { autopilotService } from './modules/autopilot/service.ts'
 import { filesRoutes, publicShareRoutes } from './modules/files/routes.ts'
@@ -273,6 +274,8 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
   registerAssistantMcp({ agents, claude, assistant, projects, notify: notifications.notify, follow })
   registerAutopilotMcp({ agents, autopilot })
   delegation.registerMcp()
+  // Jobs (`devdash session send|after`) and the member's other sessions (session_message) waking a session.
+  registerWake({ db, agents, claude, notify: notifications.notify, owe: (id) => delegation.owe(id) })
   reviews.registerMcp()
   deploys.registerMcp()
   deploys.resume()

@@ -1,4 +1,4 @@
-// `devdash service ...` for members and their Claude sessions (deploy/devdash-cli routes here).
+// `devdash service|db|session ...` for members and their sessions (deploy/devdash-cli routes here).
 // Talks to the member's own agent socket, which relays to the DevDash server: no tokens, the socket is the identity.
 import { connect } from 'node:net'
 import { userInfo } from 'node:os'
@@ -20,7 +20,9 @@ DevDash keeps them running after you close everything, and restarts them if they
   devdash service port <name>                                     just the port number
 
 The command must listen on $PORT, bound to 127.0.0.1. Never pick a port yourself.
-Docker: docker run --rm -p 127.0.0.1:$PORT:<container-port> ...   Compose: "127.0.0.1:\${PORT}:<port>"`
+Docker: docker run --rm -p 127.0.0.1:$PORT:<container-port> ...   Compose: "127.0.0.1:\${PORT}:<port>"
+
+Waking a session when a job finishes instead of polling it: devdash session help`
 
 const DB_HELP = `Each worktree's own copy of the project's dev database (when its main checkout's .env has DEVDASH_WORKTREE_DB=<variable>).
 
@@ -57,6 +59,11 @@ async function main(argv: string[]) {
     if (cmd && cmd !== 'reset' && cmd !== 'status') return console.log(DB_HELP)
     const { cli } = await import('./worktree-db.ts')
     return console.log(await cli(process.cwd(), cmd ?? 'status'))
+  }
+  // `devdash session send|after`: a job wakes a session (session-cli.ts).
+  if (group === 'session' || group === 'sessions') {
+    const { cli } = await import('./session-cli.ts')
+    return void (process.exitCode = await cli(cmd, rest, call))
   }
   if (!['service', 'services', 'svc'].includes(group ?? '') || !cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     console.log(HELP)

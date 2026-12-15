@@ -179,3 +179,16 @@ test("the session's own subagents: its Task/Agent steps (not theirs), running on
   assert.equal(subagents(fresh, [], true)[0]!.running, true)
   assert.equal(subagents(fresh, [], false)[0]!.running, false, 'interrupted: the turn ended without its result')
 })
+
+test("a job's news and another session's message are quiet labelled events, not the member typing", () => {
+  const user = (uuid: string, content: string): Raw => ({ type: 'user', uuid, message: { content } })
+  const [ok, failed, peer] = buildTranscript([
+    user('j1', '(DevDash) Job: `make render` finished: exit 0 after 3m 12s\n\nLast lines of its output:\n```\ndone\n```'),
+    user('j2', '(DevDash) Job: `npm test` failed: exit 1 after 40s'),
+    user('p1', '(DevDash) Message from session "Build the API" (Codex, id 0b4c). Not from Ann: answer with session_message to that id if it needs an answer.\n\nThe /orders endpoint is ready.'),
+  ]) as { kind: string; text: string; ok: boolean; tone: string; detail?: string }[]
+  assert.deepEqual([ok!.kind, ok!.tone, ok!.ok, ok!.text], ['event', 'task', true, 'Job: `make render` finished: exit 0 after 3m 12s'])
+  assert.match(ok!.detail!, /Last lines of its output:\n```\ndone/)
+  assert.equal(failed!.ok, false)
+  assert.deepEqual([peer!.kind, peer!.tone, peer!.text, peer!.detail], ['event', 'peer', 'Message from Build the API (Codex)', 'The /orders endpoint is ready.'])
+})

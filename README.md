@@ -288,6 +288,14 @@ The server takes care of itself.
   restarts if it crashes, starts with the server and opens at a members-only URL, or inside DevDash itself. It opens
   for whoever its project is shared with, or, if its owner makes it private, for them alone; a private service has no
   public link and is hidden from everyone else's lists, ports and logs.
+- **Jobs wake their session:** a long render or build runs detached and wakes the session when it ends, on every agent,
+  so none of them polls or burns its plan waiting. `devdash session after -- <command>` runs it and sends the session
+  its exit code, duration and last lines of output; `devdash session send "<text>"` sends anything else. Both go to the
+  session the job was started from (`$DEVDASH_SESSION_ID`) or one passed by id, only the member's own, queued while it
+  works. Agents start them as `setsid nohup devdash session after -- make render > /tmp/render.log 2>&1 &` and end
+  their turn. Antigravity sessions take a job's news only from a job they started themselves, unless their owner opened
+  them to automations. Sessions coordinate with the member's other sessions through the `session_message` tool, with a
+  hop limit and a per-pair rate limit against loops.
 - **Builds:** run GitHub Actions workflows, follow their logs and download artifacts, using each member's own `gh` login.
 - **One-click updates:** the *Server* page lists new commits on your DevDash repository. The one you approve is built,
   health-checked and rolled back on its own if it isn't healthy. Agents in DevDash's own project can ask for a deploy,

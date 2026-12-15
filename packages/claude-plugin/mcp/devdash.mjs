@@ -39,6 +39,12 @@ const TOOLS = [
       link: { type: 'string', description: 'A DevDash page to open instead of this session, like /tasks/shop/12.' },
     }, ['message']),
   },
+  { name: 'sessions_mine', description: "The person's other DevDash sessions (ids, titles, agents, status, folders), to find one for session_message.", inputSchema: obj({}) },
+  {
+    name: 'session_message',
+    description: "Send a message to another of the person's own sessions, on any agent: queued if it's working, starting it if it's idle. It sees who sent it (this session's title and id) and answers with this same tool, if at all. For coordinating sibling work (an API change the other side needs, a result it's waiting on), not chatter; to hand off a whole task use delegate_task.",
+    inputSchema: obj({ id: { type: 'string', description: 'The session id (sessions_mine lists them).' }, text: { type: 'string', description: 'Self-contained: it has none of this conversation.' } }, ['id', 'text']),
+  },
   { name: 'services_list', description: "The long-running services on this server you can see (yours, and those in projects shared with you that their owner didn't make private), with ports and state. Start new ones with `devdash service add` in Bash.", inputSchema: obj({}) },
   { name: 'review_card_update', description: 'After you merge a dd/* branch into the default branch (or abandon it), close its "Ready to review" card so the founder doesn\'t see a card for work that already landed: status "merged" (pass merged_commit when you have it) or "dismissed" (give a short reason). Call this in the same step you merge a dd/* branch.', inputSchema: obj({ branch: { type: 'string', description: 'The dd/* branch of the card.' }, status: { type: 'string', enum: ['merged', 'dismissed'] }, reason: { type: 'string', description: 'For "dismissed": why, in a few words.' }, merged_commit: { type: 'string', description: 'The merge commit sha, if you have it.' } }, ['branch', 'status']) },
 ]

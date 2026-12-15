@@ -123,6 +123,11 @@ function injected(r: Raw, text: string, key: string, images: string[] = []): Blo
   // DevDash's word on a task this session delegated: its report, a decline, or a start that failed (delegation/service.ts).
   const delegated = /^\(DevDash\) ((?:Delegated task|.+ declined handing|".+" couldn't start)[^\n]*)/.exec(text.trim())
   if (delegated) return ev('peer', firstLine(delegated[1]!), text, !/stopped with an error|couldn't start/.test(delegated[1]!))
+  // A job's news (`devdash session send|after`) and another of the owner's sessions writing (server claude/wake.ts).
+  const job = /^\(DevDash\) Job: ([^\n]*)/.exec(text.trim())
+  if (job) return ev('task', firstLine(`Job: ${job[1]}`), text.trim().slice('(DevDash) Job: '.length), !/\b(failed|killed|couldn't start)\b/.test(job[1]!))
+  const peer = /^\(DevDash\) Message from session "(.*)" \(([^,]+), id [^)]*\)\.[^\n]*\n\n?/.exec(text.trim())
+  if (peer) return ev('peer', firstLine(`Message from ${peer[1]} (${peer[2]})`), text.trim().slice(peer[0].length))
   if (o?.kind === 'peer') return ev('peer', `Message from ${o.name || o.from || 'another session'}`, o.body ?? text)
   if (o?.kind === 'channel') return ev('peer', `Message via ${o.server ?? 'a channel'}`)
   if (o?.kind === 'task-notification') return ev(o.subkind === 'scheduled-trigger' ? 'schedule' : 'task', o.subkind === 'scheduled-trigger' ? 'A scheduled run started' : firstLine(text) || 'Background task update')
