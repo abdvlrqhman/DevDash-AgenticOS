@@ -1,7 +1,7 @@
 import { AppError } from '../../core/http.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
-import { ADVISORS, agentName, HARNESSES, ownerOnly, soloAgent, PERMISSION_MODES, type ClaudeService, type Harness } from '../claude/service.ts'
+import { ADVISORS, HARNESSES, PERMISSION_MODES, type ClaudeService, type Harness } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { Create as ProjectCreate } from '../projects/routes.ts'
 import type { ProjectsService } from '../projects/service.ts'
@@ -107,16 +107,11 @@ export function registerAssistantMcp({ agents, claude, assistant, projects, noti
   on('session_create', async (c) => {
     const prompt = need(c.args.prompt, 'the prompt: the whole job, as you would brief a colleague')
     const d = claude.defaults(c.user)
-    const opened = claude.opened(c.user.id)
-    // Codex's own-hand rule is about teammates (claude/service.ts ownerOnly): the member's own Hamasa starts Codex sessions,
-    // also on its own (a schedule, a plan it is following). Antigravity runs only by their hand (soloAgent): the member
-    // asking for it in this chat, in their own words, is that, like typing @codex; Hamasa's own runs need it opened.
-    const byOwner = claude.typedByOwner(c.sessionId)
-    const allowed = HARNESSES.filter((h) => byOwner || !soloAgent(h, opened))
-    const harness = (str(c.args.agent) ?? ((allowed as readonly string[]).includes(d.harness) ? d.harness : 'claude')) as Harness
-    if (!(allowed as readonly string[]).includes(harness)) {
-      throw new AppError(400, 'bad_args', `agent is one of: ${allowed.join(', ')}.${(HARNESSES as readonly string[]).includes(harness) ? ` ${agentName(harness)} starts from here only when they ask for it in this chat themselves, or once they let automations use it (Agent setup).` : ''}`)
-    }
+    // The member's own personal agent starts sessions on any of their agents, also on its own (a schedule, a plan it is
+    // following): Codex's and Antigravity's own-hand rules are about teammates and other automations, and the member
+    // chose to let Hamasa run them. It is their hand for the session it starts (claude.create's byHand).
+    const harness = (str(c.args.agent) ?? d.harness) as Harness
+    if (!(HARNESSES as readonly string[]).includes(harness)) throw new AppError(400, 'bad_args', `agent is one of: ${HARNESSES.join(', ')}.`)
     const same = harness === d.harness
     const mode = str(c.args.permission_mode) ?? d.permission_mode
     if (!(PERMISSION_MODES as readonly string[]).includes(mode)) throw new AppError(400, 'bad_args', `permission_mode is one of: ${PERMISSION_MODES.join(', ')}.`)
@@ -125,7 +120,7 @@ export function registerAssistantMcp({ agents, claude, assistant, projects, noti
       prompt, images: [], cwd: str(c.args.folder) ?? '~', harness, profile: str(c.args.profile) ?? (same ? d.profile : 'default'),
       model: str(c.args.model) ?? (same ? d.model : null), effort: str(c.args.effort) ?? (same ? d.effort : null), permissionMode: mode, mode: 'chat',
       project, worktree: project ? c.args.worktree !== false : undefined,
-    }, { byHand: byOwner })
+    }, { byHand: true })
     // Followed from its first message: its whole run reports back here.
     const goal = str(c.args.follow)
     const following = goal && follow && claude.typedByOwner(c.sessionId) ? (() => { try { return follow.follow(c.user, s.id, goal) } catch (err) { return (err as Error).message } })() : undefined

@@ -27,7 +27,7 @@ export const ASSISTANT_TOOLS = [
       project: { type: 'string', description: "Project short name. Leave out for a folder outside projects (then give folder)." },
       folder: { type: 'string', description: 'Outside a project: the folder, e.g. ~/sessions/research.' },
       worktree: { type: 'boolean', description: 'In a project: false to work in the shared checkout instead of a fresh worktree.' },
-      agent: { type: 'string', enum: ['claude', 'opencode', 'codex', 'antigravity'], description: "claude = Claude Code. Antigravity: only when the person asks for it in this chat, or once they let automations use it (Agent setup)." },
+      agent: { type: 'string', enum: ['claude', 'opencode', 'codex', 'antigravity'], description: 'claude = Claude Code.' },
       profile: { type: 'string', description: 'Account (profile) name.' },
       model: { type: 'string' },
       effort: { type: 'string', description: "How hard it thinks: one of the model's levels (Claude Code: low, medium, high, xhigh, max)." },

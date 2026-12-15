@@ -254,12 +254,11 @@ test('a new project only on the member\'s own word: made like the Projects page 
 
   // Once her turn is over, the next one isn't hers until she writes again.
   quiet()
-  // Then Hamasa on its own starts Codex (its rule is about teammates), not Antigravity unless she let automations use it.
-  assert.equal(session((await rpc('ann', 'session_create', id, { prompt: 'Look around.', agent: 'codex', folder: '~' }) as { id: string }).id).harness, 'codex')
-  await assert.rejects(rpc('ann', 'session_create', id, { prompt: 'Look around.', agent: 'antigravity' }), /agent is one of: claude, opencode, codex\. Antigravity starts from here only when they ask/)
-  claude.setOpen(ann, 'antigravity', true)
-  assert.equal(session((await rpc('ann', 'session_create', id, { prompt: 'Look around.', agent: 'antigravity', folder: '~' }) as { id: string }).id).harness, 'antigravity')
-  claude.setOpen(ann, 'antigravity', false)
+  // Then Hamasa on its own starts them too: she chose to let her personal agent run them.
+  for (const agent of ['codex', 'antigravity']) {
+    assert.equal(session((await rpc('ann', 'session_create', id, { prompt: 'Look around.', agent, folder: '~' }) as { id: string }).id).harness, agent)
+  }
+  await assert.rejects(rpc('ann', 'session_create', id, { prompt: 'Look around.', agent: 'gemini' }), /agent is one of/)
   await assert.rejects(create({ name: 'Another' }), /Only Ann/)
 
   // A teammate's message, even typed, never counts as hers; nor does her agent writing to a session for her.
@@ -535,8 +534,7 @@ test("on Codex or Antigravity, Hamasa's schedules, hand-offs and follow-ups send
       await assert.rejects(claude.send(ann, 'agy', 'go on', [], [], [], { hamasa: true }), /take only what their owner types/)
       await assert.rejects(claude.create(ann, { prompt: 'x', images: [], cwd: '~', profile: 'default', model: null, effort: null, permissionMode: 'default', mode: 'chat', harness }), /Only you start/)
     }
-    // On its own, Hamasa starts Codex sessions; Antigravity ones only once she opened it to automations.
-    if (harness === 'antigravity') await assert.rejects(rpc('ann', 'session_create', chat, { prompt: 'Look around.', agent: harness }), /agent is one of/)
-    else assert.equal(session((await rpc('ann', 'session_create', chat, { prompt: 'Look around.', agent: harness, folder: '~' }) as { id: string }).id).harness, harness)
+    // On its own, Hamasa starts sessions on it too.
+    assert.equal(session((await rpc('ann', 'session_create', chat, { prompt: 'Look around.', agent: harness, folder: '~' }) as { id: string }).id).harness, harness)
   }
 })
