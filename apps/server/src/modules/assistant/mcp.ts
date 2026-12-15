@@ -1,7 +1,7 @@
 import { AppError } from '../../core/http.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
-import { ADVISORS, agentName, HARNESSES, ownerOnly, PERMISSION_MODES, type ClaudeService, type Harness } from '../claude/service.ts'
+import { ADVISORS, agentName, HARNESSES, ownerOnly, soloAgent, PERMISSION_MODES, type ClaudeService, type Harness } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { Create as ProjectCreate } from '../projects/routes.ts'
 import type { ProjectsService } from '../projects/service.ts'
@@ -108,11 +108,11 @@ export function registerAssistantMcp({ agents, claude, assistant, projects, noti
     const prompt = need(c.args.prompt, 'the prompt: the whole job, as you would brief a colleague')
     const d = claude.defaults(c.user)
     const opened = claude.opened(c.user.id)
-    // Codex and Antigravity run only by their owner's hand unless they opened them to automations (claude/service.ts
-    // ownerOnly). The owner asking for one in this chat, in their own words, is their hand, like typing @codex: Hamasa
-    // starts it. Its own runs (schedules, follow-ups) don't, unless the agent is opened.
+    // Codex's own-hand rule is about teammates (claude/service.ts ownerOnly): the member's own Hamasa starts Codex sessions,
+    // also on its own (a schedule, a plan it is following). Antigravity runs only by their hand (soloAgent): the member
+    // asking for it in this chat, in their own words, is that, like typing @codex; Hamasa's own runs need it opened.
     const byOwner = claude.typedByOwner(c.sessionId)
-    const allowed = HARNESSES.filter((h) => byOwner || !ownerOnly(h, opened))
+    const allowed = HARNESSES.filter((h) => byOwner || !soloAgent(h, opened))
     const harness = (str(c.args.agent) ?? ((allowed as readonly string[]).includes(d.harness) ? d.harness : 'claude')) as Harness
     if (!(allowed as readonly string[]).includes(harness)) {
       throw new AppError(400, 'bad_args', `agent is one of: ${allowed.join(', ')}.${(HARNESSES as readonly string[]).includes(harness) ? ` ${agentName(harness)} starts from here only when they ask for it in this chat themselves, or once they let automations use it (Agent setup).` : ''}`)
