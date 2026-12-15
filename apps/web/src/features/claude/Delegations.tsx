@@ -7,6 +7,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { api, unwrap } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { cn } from '@/lib/utils'
+import { useNow } from '@/lib/use-now'
+import { took } from './Blocks'
 import { modeLabel, relativeTime, STATUS_LABEL, type Session } from './data'
 import { HARNESS, harnessOf } from './harness'
 import type { Subagent } from './transcript'
@@ -134,8 +136,10 @@ function Row({ d, open }: { d: Delegation; open: (sessionId: string) => void }) 
   const agent = HARNESS[harnessOf({ harness: d.agent })].label
   const label = STATE[d.state] ?? (status === 'archived' ? 'Archived' : status ? STATUS_LABEL[status as Session['status']] ?? status : '')
   const running = status === 'working' || status === 'waiting'
-  // Cost before the rest, so a narrow list cuts the mode, not what it cost.
-  const facts = [d.byHand ? `${agent}, by hand` : agent, label, !running && d.cost ? `$${d.cost.toFixed(2)}` : null, relativeTime(d.createdAt),
+  const now = useNow(running)
+  // Cost before the rest, so a narrow list cuts the mode, not what it cost. Running: for how long since it was handed over.
+  const facts = [d.byHand ? `${agent}, by hand` : agent, running ? `${label} for ${took(Math.max(0, Math.round(now / 1000 - d.createdAt)))}` : label,
+    !running && d.cost ? `$${d.cost.toFixed(2)}` : null, relativeTime(d.createdAt),
     d.worktree === 'new' ? 'own worktree' : null, modeLabel(d.permissionMode)].filter(Boolean).join(' · ')
   return (
     <button type="button" disabled={!d.sessionId} onClick={() => d.sessionId && open(d.sessionId)} className={rowClass}>
@@ -150,7 +154,11 @@ function Row({ d, open }: { d: Delegation; open: (sessionId: string) => void }) 
 
 /** One of the session's subagents: what it was asked, its kind, whether it still runs and how many steps it took; opens its conversation. */
 function SubRow({ a, open }: { a: Subagent; open: () => void }) {
-  const facts = [kindOf(a), a.running ? 'Running' : a.failed ? 'Stopped with an error' : 'Finished', a.steps ? `${a.steps} ${a.steps === 1 ? 'step' : 'steps'}` : null].filter(Boolean).join(' · ')
+  const now = useNow(a.running && !!a.startedAt)
+  const secs = (to: number) => took(Math.max(0, Math.round((to - a.startedAt!) / 1000)))
+  // How long: so far while it runs, the whole run once it answered (a background one's end isn't known here).
+  const time = !a.startedAt ? null : a.running ? `for ${secs(now)}` : a.endedAt ? `in ${secs(a.endedAt)}` : null
+  const facts = [kindOf(a), [a.running ? 'Running' : a.failed ? 'Stopped with an error' : 'Finished', time].filter(Boolean).join(' '), a.steps ? `${a.steps} ${a.steps === 1 ? 'step' : 'steps'}` : null].filter(Boolean).join(' · ')
   return (
     <button type="button" onClick={open} className={rowClass}>
       <StatusLight state={a.running ? 'live' : a.failed ? 'error' : 'idle'} className="mt-1" />

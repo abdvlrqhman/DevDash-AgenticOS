@@ -10,6 +10,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { api, unwrap } from '@/lib/api'
 import { openExternal } from '@/lib/shell'
 import { cn } from '@/lib/utils'
+import { useNow } from '@/lib/use-now'
+import { took } from './Blocks'
 import { agentName, harnessOf } from './harness'
 import type { Session } from './data'
 import { SubagentSheet, type OpenAgent } from './SubagentSheet'
@@ -77,13 +79,15 @@ const TASK_KIND: Record<string, string> = { local_bash: 'Shell', bash: 'Shell', 
 
 /** Shells, subagents and monitors Claude left running: how many, what each is doing, and Stop. */
 function BackgroundTasks({ id, tasks, canStop, onOpen }: { id: string; tasks: Session['tasks']; canStop: boolean; onOpen: (t: OpenAgent) => void }) {
+  const [open, setOpen] = useState(false)
+  const now = useNow(open)
   const stop = useMutation({
     mutationFn: (taskId: string) => unwrap(api.api.claude.sessions[':id'].tasks[':taskId'].stop.$post({ param: { id, taskId } })),
     onSuccess: () => toast.success('Stopped. Claude gets a note that it was stopped.'),
     onError: (e) => toast.error(e.message),
   })
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <Chip label={`${tasks.length} running in the background`} tone="live"><StatusLight state="live" />{tasks.length} running</Chip>
       <PopoverContent align="start" className="w-80 text-sm">
         <p className="font-medium">Running in the background</p>
@@ -93,7 +97,7 @@ function BackgroundTasks({ id, tasks, canStop, onOpen }: { id: string; tasks: Se
             <li key={t.id} className="flex items-start gap-2 py-2">
               <div className="min-w-0 flex-1">
                 <div className="line-clamp-2">{t.description || 'A background task'}</div>
-                <div className="text-xs text-muted-foreground">{TASK_KIND[t.type] ?? t.type}</div>
+                <div className="text-xs text-muted-foreground tabular-nums">{TASK_KIND[t.type] ?? t.type}{t.startedAt ? ` · ${took(Math.max(0, Math.round((now - t.startedAt) / 1000)))}` : ''}</div>
               </div>
               {t.agent && <Button size="sm" variant="outline" className="h-7 shrink-0" onClick={() => onOpen(t)}>Open</Button>}
               {canStop && (

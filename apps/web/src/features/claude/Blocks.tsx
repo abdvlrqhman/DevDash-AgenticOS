@@ -142,7 +142,7 @@ export function clock(ms: number) {
   if (days < 7) return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`
   return `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${time}`
 }
-const took = (s: number) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`)
+export const took = (s: number) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`)
 const kTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n))
 
 /** Under each answer: when it finished, how long it took, the tokens it used and what that would cost on the API. */

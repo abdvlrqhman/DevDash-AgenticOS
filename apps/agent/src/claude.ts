@@ -93,7 +93,8 @@ export type Guest = { id: number; name: string }
 /** `bg`: background shells, subagents and monitors still running; Claude picks their results up when they finish. */
 /** `remote`: the claude.ai link while Remote Control is on. */
 /** `tasks`: background shells, subagents and monitors still running (Claude picks up their results when they finish). */
-type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string }
+/** `startedAt`: when DevDash first saw it running (epoch ms), so its time so far can be shown. */
+type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string; startedAt: number }
 /** `guest`: a teammate's message is being handled, so what would use the owner's access waits for them (guest.ts). */
 type Chat = {
   launch: Launch; q: Query; inbox: Inbox; pending: Map<string, Pending>; status: Status; lastActive: number; bg: number; tasks: Task[]
@@ -414,12 +415,13 @@ async function pump(c: Chat) {
         setStatus(c, id, 'idle')
         refreshTitle(c.launch)
       } else if (msg.type === 'system' && msg.subtype === 'background_tasks_changed') {
+        const since = new Map(c.tasks.map((t) => [t.id, t.startedAt]))
         c.tasks = (msg.tasks as { task_id: string; task_type: string; description: string; subagent_type?: string; ambient?: boolean }[])
           .filter((t) => !t.ambient)
           .map((t) => {
             const agent = t.task_type === 'local_agent'
             const toolUseId = agent ? subagentMeta(c.launch, t.task_id)?.toolUseId : undefined
-            return { id: t.task_id, type: t.subagent_type ?? t.task_type, description: t.description, ...(agent ? { agent } : {}), ...(toolUseId ? { toolUseId } : {}) }
+            return { id: t.task_id, type: t.subagent_type ?? t.task_type, description: t.description, ...(agent ? { agent } : {}), ...(toolUseId ? { toolUseId } : {}), startedAt: since.get(t.task_id) ?? Date.now() }
           })
         c.bg = c.tasks.length
         if (c.status === 'idle') endGuest(c)

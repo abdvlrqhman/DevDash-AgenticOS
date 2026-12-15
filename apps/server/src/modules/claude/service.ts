@@ -108,7 +108,7 @@ export function parseTailnetMcps(s: { tailnet_mcps: string | null; tailnet_mcp: 
  * whether fast mode is actually serving (it can be on but unavailable, e.g. without extra usage on the plan).
  */
 /** `agent`: a subagent, whose transcript can be opened (its id is the subagent's); `toolUseId`: the Agent step that started it. */
-type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string }
+type Task = { id: string; type: string; description: string; agent?: boolean; toolUseId?: string; startedAt?: number }
 /** `efforts`: the effort levels of the model an agent other than Claude Code runs now (OpenCode's variants). */
 /** `crons`: how many wakeups and loops it has scheduled (ScheduleWakeup, CronCreate, /loop); they live in its process. */
 type Live = { remoteUrl?: string | null; remoteError?: string | null; fast?: { state: string; reason: string | null }; tasks?: Task[]; efforts?: string[]; crons?: number }

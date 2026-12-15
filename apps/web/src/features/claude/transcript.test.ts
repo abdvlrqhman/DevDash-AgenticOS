@@ -192,3 +192,18 @@ test("a job's news and another session's message are quiet labelled events, not 
   assert.equal(failed!.ok, false)
   assert.deepEqual([peer!.kind, peer!.tone, peer!.text, peer!.detail], ['event', 'peer', 'Message from Build the API (Codex)', 'The /orders endpoint is ready.'])
 })
+
+test("a subagent's time: from its call to its answer; a background one's while it runs, from its task's start", () => {
+  const blocks = buildTranscript([
+    { type: 'assistant', uuid: 'a1', timestamp: '2026-12-15T10:00:00Z', message: { content: [
+      { type: 'tool_use', id: 'k1', name: 'Agent', input: { description: 'Find it', subagent_type: 'Explore' } },
+      { type: 'tool_use', id: 'k2', name: 'Agent', input: { description: 'Review it', run_in_background: true } },
+    ] } },
+    { type: 'user', uuid: 'u1', timestamp: '2026-12-15T10:02:30Z', message: { content: [{ type: 'tool_result', tool_use_id: 'k1', content: 'Found' }] } },
+    { type: 'user', uuid: 'u2', timestamp: '2026-12-15T10:00:01Z', message: { content: [{ type: 'tool_result', tool_use_id: 'k2', content: 'Launched' }] } },
+  ] as Raw[])
+  const at = (iso: string) => Date.parse(iso)
+  const [bg, fg] = subagents(blocks, [{ id: 't2', type: 'local_agent', description: 'Review it', toolUseId: 'k2', startedAt: at('2026-12-15T10:00:05Z') }], false)
+  assert.deepEqual([fg!.description, fg!.startedAt, fg!.endedAt], ['Find it', at('2026-12-15T10:00:00Z'), at('2026-12-15T10:02:30Z')])
+  assert.deepEqual([bg!.description, bg!.running, bg!.startedAt, bg!.endedAt], ['Review it', true, at('2026-12-15T10:00:05Z'), undefined], "its 'launched' answer isn't its end")
+})

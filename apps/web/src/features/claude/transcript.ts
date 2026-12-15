@@ -31,6 +31,9 @@ export type ToolBlock = {
   /** `images`: pictures the tool returned (Read on an image); `structured`: the tool's own output object (live only). */
   result?: { text: string; isError: boolean; images: string[]; structured?: unknown }
   children: Block[]
+  /** When it was called and when its result came back, epoch ms, where the messages say. */
+  at?: number
+  endAt?: number
 }
 /** What Claude Code itself put in the conversation: not the person, shown as a quiet line with the raw text one tap away. */
 export type EventTone = 'task' | 'skill' | 'peer' | 'schedule' | 'system'
@@ -52,7 +55,7 @@ export type Block =
   /** A task this session handed to another agent (Delegations.tsx), where it happened in the conversation. */
 
 /** A background task the session has running now (a shell, a subagent, a monitor); `toolUseId`: the step that started it. */
-export type RunningTask = { id: string; type: string; description: string; toolUseId?: string }
+export type RunningTask = { id: string; type: string; description: string; toolUseId?: string; startedAt?: number }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 /** The task a Task/Agent step started: by its tool_use id when the subagent's meta file named it, else by description and type. */
@@ -65,12 +68,18 @@ const taskOf = (t: ToolBlock, tasks: RunningTask[]) => tasks.find((task) => task
  */
 export const agentRunning = (t: ToolBlock, tasks: RunningTask[], live: boolean) => !!taskOf(t, tasks) || (!t.result && live)
 
-export type Subagent = { toolUseId: string; agentId: string | null; type: string; description: string; running: boolean; failed: boolean; steps: number }
+/**
+ * `startedAt`: when it was asked (or its background task began); `endedAt`: when its answer came back. A background
+ * subagent's step answers at once ("launched"), so it has no end here, only how long it has run while it runs.
+ */
+export type Subagent = { toolUseId: string; agentId: string | null; type: string; description: string; running: boolean; failed: boolean; steps: number; startedAt?: number; endedAt?: number }
+const since = (startedAt?: number, endedAt?: number) => ({ ...(startedAt ? { startedAt } : {}), ...(endedAt ? { endedAt } : {}) })
 /** The session's own subagents (its top-level Task/Agent steps, not theirs), running ones first, then the newest. */
 export function subagents(blocks: Block[], tasks: RunningTask[], live: boolean): Subagent[] {
   return blocks.flatMap((t) => (t.kind === 'tool' && (t.name === 'Task' || t.name === 'Agent') ? [{
     toolUseId: t.id, agentId: taskOf(t, tasks)?.id ?? null, type: str(t.input.subagent_type) || 'Agent', description: str(t.input.description),
     running: agentRunning(t, tasks, live), failed: t.result?.isError === true, steps: t.children.filter((c) => c.kind === 'tool').length,
+    ...since(taskOf(t, tasks)?.startedAt ?? t.at, t.input.run_in_background === true ? undefined : t.endAt),
   }] : [])).reverse().sort((a, b) => Number(b.running) - Number(a.running))
 }
 
@@ -162,7 +171,7 @@ export function buildTranscript(raws: Raw[]): Block[] {
         else if (b.type === 'thinking' && String(b.thinking ?? '').trim()) list.push({ kind: 'thinking', key: k, text: String(b.thinking) })
         else if (b.type === 'tool_use' || b.type === 'server_tool_use' || b.type === 'mcp_tool_use') {
           const name = b.type === 'mcp_tool_use' ? `mcp__${String(b.server_name ?? 'mcp')}__${String(b.name)}` : String(b.name)
-          const t: ToolBlock = { kind: 'tool', key: k, id: String(b.id), name, input: (b.input as Record<string, unknown>) ?? {}, children: [] }
+          const t: ToolBlock = { kind: 'tool', key: k, id: String(b.id), name, input: (b.input as Record<string, unknown>) ?? {}, children: [], at: when(r) }
           tools.set(t.id, t)
           list.push(t)
         } else if (b.type.endsWith('_tool_result') && b.tool_use_id) {
@@ -178,7 +187,7 @@ export function buildTranscript(raws: Raw[]): Block[] {
       if (Array.isArray(content)) {
         for (const res of content.filter((b) => b.type === 'tool_result')) {
           const t = tools.get(String(res.tool_use_id))
-          if (t) t.result = { text: toText(res.content), isError: res.is_error === true, images: imagesOf(res.content), structured: r.tool_use_result }
+          if (t) { t.result = { text: toText(res.content), isError: res.is_error === true, images: imagesOf(res.content), structured: r.tool_use_result }; t.endAt = when(r) }
         }
       }
       if (r.parent_tool_use_id) return // a subagent's prompt: the tool call already shows it
