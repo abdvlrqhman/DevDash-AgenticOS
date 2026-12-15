@@ -513,10 +513,25 @@ function endGuest(c: Chat) {
 }
 
 /**
+ * The ids of the messages each session took while this agent runs. A send that comes again with the same id (its answer
+ * was lost on the way back, so the person sent it again) is taken once. Marked only once taken: a retry after a real
+ * failure still goes. Shared with the other agents' driver (harness.ts).
+ */
+// shortcut: in memory and never trimmed (one id per message); an agent restart between a send and its retry forgets it.
+const taken = new Map<string, Set<string>>()
+export const tookAlready = (id: string, uuid: string) => !!taken.get(id)?.has(uuid)
+export function took(id: string, uuid: string) {
+  if (!taken.has(id)) taken.set(id, new Set())
+  taken.get(id)!.add(uuid)
+}
+
+/**
  * Sends a user message in Chat mode, starting or resuming the SDK process if needed. `guest`: a teammate sent it, so this
  * turn runs behind the guest gate; the owner's own messages don't lift it while a teammate's is still being handled.
+ * False: this message was already taken (see tookAlready), nothing was sent.
  */
 export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null) => serial(l.id, async () => {
+  if (tookAlready(l.id, uuid)) return false
   if (await hasSession(cliName(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
   const c = chats.get(l.id) ?? (await startChat(l))
   c.launch = { ...c.launch, guestCaps: l.guestCaps ?? [] }
@@ -525,8 +540,10 @@ export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest |
   c.inbox.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: l.id, uuid })
   if (!outboxes.has(l.id)) outboxes.set(l.id, new Map())
   outboxes.get(l.id)!.set(uuid, { content, at: Date.now() })
+  took(l.id, uuid)
   c.lastActive = Date.now()
   setStatus(c, l.id, 'working')
+  return true
 })
 
 export function answer(id: string, requestId: string, result: PermissionResult, by?: { owner?: boolean }) {
@@ -684,6 +701,11 @@ type TranscriptLine = {
   cwd?: string
   /** A message taken in mid-turn is kept only as this (type "queued_command"), under the id DevDash sent it with. */
   attachment?: { type?: string; prompt?: unknown; source_uuid?: string }
+  /**
+   * Messages sent close together that Claude Code ran as this one prompt (its content has all of them): the ids DevDash
+   * sent the others with, which appear nowhere else in the transcript.
+   */
+  mergedSendUuids?: string[]
 }
 
 /**
@@ -724,7 +746,7 @@ const outboxes = new Map<string, Map<string, Sent>>()
 
 /** Drops what the transcript shows delivered and returns the rest, oldest first; `ended`: what's left can't arrive now. */
 export function settleOutbox(box: Map<string, Sent>, lines: TranscriptLine[], ended = false) {
-  const delivered = new Set(lines.flatMap((m) => [m.uuid, m.attachment?.source_uuid]))
+  const delivered = new Set(lines.flatMap((m) => [m.uuid, m.attachment?.source_uuid, ...(m.mergedSendUuids ?? [])]))
   for (const [uuid, s] of box) {
     if (delivered.has(uuid)) box.delete(uuid)
     else if (ended) s.lost = true
@@ -883,6 +905,7 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
   let all = active
   const times = new Map<string, string>()
   const folders = new Map<string, string>()
+  const merged = new Map<string, string[]>()
   let waiting: [string, Sent][] = []
   try {
     // The transcript on disk carries the pre-compaction turns the SDK drops, and the timestamps and folders it leaves out.
@@ -894,6 +917,7 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
     for (const e of lines) {
       if (e.uuid && e.timestamp) times.set(e.uuid, e.timestamp)
       if (e.uuid && e.cwd && e.cwd !== l.cwd) folders.set(e.uuid, e.cwd) // only where Claude had moved: most messages don't need it
+      if (e.uuid && e.mergedSendUuids?.length) merged.set(e.uuid, e.mergedSendUuids)
     }
   } catch {
     // an unreadable transcript shouldn't lose the active thread
@@ -902,7 +926,9 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
   const messages = all.slice(start, end).map((m) => {
     const timestamp = times.get(m.uuid)
     const cwd = folders.get(m.uuid)
-    return timestamp || cwd ? { ...m, ...(timestamp ? { timestamp } : {}), ...(cwd ? { cwd } : {}) } : m
+    // The web drops the messages shown on their own under these ids: this one prompt holds them.
+    const mergedSendUuids = merged.get(m.uuid)
+    return timestamp || cwd || mergedSendUuids ? { ...m, ...(timestamp ? { timestamp } : {}), ...(cwd ? { cwd } : {}), ...(mergedSendUuids ? { mergedSendUuids } : {}) } : m
   })
   // At the end of the latest page: messages sent that Claude Code hasn't taken in yet, or never will (the process ended).
   if (!o.before) {

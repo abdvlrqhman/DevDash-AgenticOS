@@ -77,6 +77,13 @@ test("sent messages stay listed until the transcript shows them, and are marked 
   assert.deepEqual(settleOutbox(box, [rawPrompt('m3')]), [], 'a lost one that shows up after all is dropped')
 })
 
+test('messages Claude Code ran together as one prompt are all delivered, not left queued beside it', () => {
+  // Two sends close together: Claude Code writes one prompt holding both, under the second's id, naming the first only
+  // in mergedSendUuids (seen in Claude Code 2.1.308 to 2.1.327 transcripts). Left queued, m1 showed twice until the end.
+  const box = new Map([['m1', { content: [], at: 1 }], ['m2', { content: [], at: 2 }]])
+  assert.deepEqual(settleOutbox(box, [{ ...rawPrompt('m2', 'first second'), mergedSendUuids: ['m1'] }], true), [])
+})
+
 test("a session's own flag settings: fast mode and the advisor only when it turns them on", () => {
   assert.equal(flagSettings({}), null)
   assert.deepEqual(flagSettings({ advisor: 'opus' }), { advisorModel: 'opus' })

@@ -449,8 +449,62 @@ test("Codex's /goal going on by itself: shown as work, its reply kept once, also
     const kept = (H.history(d.l, {}).messages as { message: { content: { type: string; text?: string }[] } }[]).map((m) => m.message.content.find((b) => b.type === 'text')?.text)
     assert.deepEqual(kept.slice(1), ['CHECKPOINT_A', 'PARTIAL', 'And now?', '4'])
     assert.equal(d.status.at(-1), 'idle')
+
+    // Its compaction failing in that turn: the turn ends as failed, saying why, and so does the step it left open.
+    const e = await run()
+    await H.send(e.l, [{ type: 'text', text: '/goal fail' }], randomUUID())
+    await until(() => e.results.length === 2)
+    const failed = e.results[1] as Msg & { is_error?: boolean; result?: string }
+    assert.deepEqual([failed.is_error, failed.result], [true, 'Your input exceeds the context window of this model.'])
+    const step = (H.history(e.l, {}).messages as { message: { content: { type: string; is_error?: boolean; content?: string }[] } }[])
+      .flatMap((m) => m.message.content).find((b) => b.type === 'tool_result')!
+    assert.deepEqual([step.is_error, step.content], [true, 'Your input exceeds the context window of this model.'])
+    assert.equal(e.status.at(-1), 'idle')
   } finally {
     for (const id of ids) await H.stop(id)
+  }
+})
+
+test('a reopened conversation replayed one chunk per block adds nothing DevDash already has', async () => {
+  // codex-acp replays a prompt as one user chunk per content block, and DevDash's notes are blocks of their own: counted
+  // as several prompts, the replay looked longer than DevDash's transcript and its last turn was kept a second time.
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => { if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.() })
+  const turn = (l: Parameters<typeof H.send>[0], content: { type: string; text: string }[]) =>
+    new Promise<void>((done) => { ended = done; void H.send(l, content, randomUUID()) })
+  const l = { id: randomUUID(), harness: 'codex', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false }
+  rmSync(logFile, { force: true })
+  process.env.FAKE_ACP_REPLAY = '1'
+  try {
+    await turn(l, [{ type: 'text', text: '<system-reminder>a note</system-reminder>' }, { type: 'text', text: 'first' }])
+    await turn({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'second' }])
+    await H.stop(l.id)
+    await turn({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'third' }])
+    assert.ok(received().some((m) => m.method === 'session/load'), 'reopened')
+    const prompts = (H.history(l, {}).messages as { type: string; message: { content: { type: string; text?: string }[] } }[])
+      .filter((m) => m.type === 'user').map((m) => m.message.content.map((b) => b.text).at(-1))
+    assert.deepEqual(prompts, ['first', 'second', 'third'])
+  } finally {
+    delete process.env.FAKE_ACP_REPLAY
+    await H.stop(l.id)
+  }
+})
+
+test('a message sent again with the same id (its answer was lost on the way back) is taken once', async () => {
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => { if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.() })
+  const l = { id: randomUUID(), harness: 'opencode', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false }
+  const uuid = randomUUID()
+  rmSync(logFile, { force: true })
+  try {
+    const done = new Promise<void>((r) => { ended = r })
+    assert.equal(await H.send(l, [{ type: 'text', text: 'What is 2+2?' }], uuid), true)
+    await done
+    assert.equal(await H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'What is 2+2?' }], uuid), false)
+    assert.equal(received().filter((m) => m.method === 'session/prompt').length, 1)
+    assert.equal((H.history(l, {}).messages as { type: string }[]).filter((m) => m.type === 'user').length, 1)
+  } finally {
+    await H.stop(l.id)
   }
 })
 

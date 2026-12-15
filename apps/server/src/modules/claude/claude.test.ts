@@ -56,6 +56,42 @@ test('/model and /effort typed in Chat are run by DevDash, like its model menu; 
   await assert.rejects(() => claude.command(bob, 's1', '/model haiku'), /Only the owner can send/, 'watching only')
 })
 
+test("a message sent again under the page's own id is delivered once, and nobody can send under someone else's", async () => {
+  // Ann's agent took the first send, but its answer never reached her page, so the page sends it again.
+  const taken = new Set<string>()
+  const { claude, sent, ann, bob } = setup({ reply: (req) => (req.op === 'claude.send' ? { ok: true, duplicate: taken.has(req.uuid as string) || !taken.add(req.uuid as string) } : { ok: true }) })
+  claude.setSharing(ann, 's1', { audience: 'everyone', everyoneCanSend: true })
+  const id = '0b9a3c51-2f3e-4d8a-9c1e-7a5b6d4e3f21'
+  assert.equal(await claude.send(ann, 's1', 'ship it', [], [], [], { typed: true, uuid: id }), id)
+  assert.equal(await claude.send(ann, 's1', 'ship it', [], [], [], { typed: true, uuid: id }), id)
+  assert.deepEqual(sent.filter((r) => r.op === 'claude.send').map((r) => r.uuid), [id, id], 'the agent decides: it was asked twice')
+  assert.equal(taken.size, 1)
+  await assert.rejects(claude.send(bob, 's1', 'it was me', [], [], [], { typed: true, uuid: id }), /belongs to another message/)
+})
+
+test('a send whose answer never came (the agent took it, the server stopped waiting) is finished by the retry', async () => {
+  let first = true
+  const taken = new Set<string>()
+  const { claude, db, ann } = setup({
+    reply: (req) => {
+      if (req.op !== 'claude.send') return { ok: true }
+      const duplicate = taken.has(req.uuid as string)
+      taken.add(req.uuid as string)
+      if (first) { first = false; throw new Error('timed out') }
+      return { ok: true, duplicate }
+    },
+  })
+  db.prepare("update claude_sessions set started = 0 where id = 's1'").run()
+  const heard: string[] = []
+  claude.onMessage((_s, m) => heard.push((m as { uuid: string }).uuid))
+  const id = '5d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  await assert.rejects(claude.send(ann, 's1', 'ship it', [], [], [], { typed: true, uuid: id }), /timed out/)
+  assert.equal(await claude.send(ann, 's1', 'ship it', [], [], [], { typed: true, uuid: id }), id)
+  assert.equal(await claude.send(ann, 's1', 'ship it', [], [], [], { typed: true, uuid: id }), id)
+  assert.equal((db.prepare("select started from claude_sessions where id = 's1'").get() as { started: number }).started, 1)
+  assert.deepEqual(heard, [id], 'once')
+})
+
 test("another agent's effort: checked against its model's levels, saved once the running agent took it", async () => {
   // Codex's adapter as Ann's agent reports it: its models' own levels; running, it refuses a level its model lacks.
   let running = true

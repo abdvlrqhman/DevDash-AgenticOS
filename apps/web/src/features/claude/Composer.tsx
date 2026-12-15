@@ -73,7 +73,8 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
   tools?: ReactNode
   /** The owner may send it in a new conversation when the agent couldn't reopen the earlier one. */
   startOver?: boolean
-  onSend: (text: string, images: Img[], files: Doc[], uploads: Upload[], o?: { newConversation?: boolean }) => Promise<unknown>
+  /** `uuid`: the message's own id, kept while the same message is sent again after a failure, so it's delivered once. */
+  onSend: (text: string, images: Img[], files: Doc[], uploads: Upload[], o: { newConversation?: boolean; uuid: string }) => Promise<unknown>
   onStop: () => void
 }) {
   // The text draft is kept per session (see draft.ts): restore this session's on mount, and keep it written as it
@@ -216,22 +217,28 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
   useEffect(() => { if (working) holdStop() }, [working])
   const stop = () => { if (Date.now() >= stopArmedAt.current) onStop() }
 
+  // A send that failed may still have got there (only its answer was lost): the same message sent again keeps its id, so
+  // the server takes it once. Anything changed in it makes it a new message.
+  const lastTry = useRef<{ uuid: string; text: string; images: Img[]; files: Doc[]; bigs: Big[] } | null>(null)
   const submit = (o?: { newConversation?: boolean }) => {
     if (sending || empty || uploading || disabledReason) return
     holdStop()
     const sent = { text, images, files, bigs }
+    const t = lastTry.current
+    const uuid = t && t.text === text && t.images === images && t.files === files && t.bigs === bigs ? t.uuid : crypto.randomUUID()
+    lastTry.current = { uuid, ...sent }
     setSending(true)
     setError(null)
     // Dispatch the POST first and synchronously (hono fires the fetch on the call, before it awaits), so an immediate
     // session switch that unmounts us can't pre-empt it. Clear the box right away so the text can't reappear, but keep
     // the stored draft until the server has it — if the send fails we put everything back and show why.
-    const posting = onSend(sent.text, sent.images, sent.files, sent.bigs.map(({ upload, name, size }) => ({ upload, name, size })), o)
+    const posting = onSend(sent.text, sent.images, sent.files, sent.bigs.map(({ upload, name, size }) => ({ upload, name, size })), { ...o, uuid })
     setText('')
     setImages([])
     setFiles([])
     setBigs([])
     posting.then(
-      () => { saveDraft(sessionId, ''); setSending(false); area.current?.focus() },
+      () => { lastTry.current = null; saveDraft(sessionId, ''); setSending(false); area.current?.focus() },
       (e: unknown) => {
         write(sent.text); setImages(sent.images); setFiles(sent.files); setBigs(sent.bigs)
         setError(e); setSending(false); area.current?.focus()

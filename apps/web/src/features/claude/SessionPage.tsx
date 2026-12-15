@@ -251,7 +251,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
   }
   useEffect(toBottom, [blocks, pending])
 
-  const send = async (said: string, images: Img[], files: Doc[] = [], uploads: Upload[] = [], o: { newConversation?: boolean } = {}) => {
+  const send = async (said: string, images: Img[], files: Doc[] = [], uploads: Upload[] = [], o: { newConversation?: boolean; uuid?: string } = {}) => {
     const text = embedded?.prefix && !said.startsWith('/') ? `${embedded.prefix()}\n\n${said}` : said
     const { uuid, command } = await unwrap(api.api.claude.sessions[':id'].messages.$post({
       param: { id }, json: { text, images, files: files.map(({ name, mediaType, data }) => ({ name, mediaType, data })), uploads, ...o },

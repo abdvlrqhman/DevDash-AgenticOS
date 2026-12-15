@@ -69,10 +69,12 @@ const commands = (sessionId) => setTimeout(() => update(sessionId, { sessionUpda
 ] }), 5)
 
 // Codex's /goal, in the order codex-acp 2.14 sends it: the prompt's turn ends (its thread active, then idle), then its
-// thread goes on by itself in a turn no prompt answers. "/goal hold": that turn waits until it is cancelled.
+// thread goes on by itself in a turn no prompt answers. "/goal hold": that turn waits until it is cancelled. "/goal
+// fail": that turn starts compacting (its "Compact conversation" step) and fails, which codex-acp says only in its
+// session info, as it does for any turn that isn't the prompt's.
 let onCancel = () => {}
 const threadStatus = (sessionId, type) => update(sessionId, { sessionUpdate: 'session_info_update', _meta: { codex: { threadStatus: type === 'active' ? { type, activeFlags: [] } : { type } } } })
-const goal = (sessionId, hold) => {
+const goal = (sessionId, hold, fail) => {
   const reply = (text) => {
     update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: `msg-${text}`, content: { type: 'text', text } })
     update(sessionId, { sessionUpdate: 'usage_update', used: 20, size: 1000 })
@@ -83,6 +85,11 @@ const goal = (sessionId, hold) => {
   setTimeout(() => {
     threadStatus(sessionId, 'active')
     setTimeout(() => {
+      if (fail) {
+        update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'compact_1', title: 'Compact conversation', kind: 'think', status: 'in_progress' })
+        update(sessionId, { sessionUpdate: 'session_info_update', _meta: { codex: { error: { message: 'Your input exceeds the context window of this model.', turnId: 't2', willRetry: false } } } })
+        return threadStatus(sessionId, 'idle')
+      }
       reply(hold ? 'PARTIAL' : 'CHECKPOINT_B')
       if (hold) onCancel = () => threadStatus(sessionId, 'idle')
       else threadStatus(sessionId, 'idle')
@@ -109,6 +116,15 @@ const handlers = {
     if (process.env.FAKE_SIGNED_OUT) return { error: { code: -32000, message: 'Authentication required' } }
     if (login === 'elsewhere') return { error: { code: -32603, message: `no rollout found for thread id ${p.sessionId}` } }
     commands(p.sessionId)
+    // FAKE_ACP_REPLAY: it replays the prompts it took (its log), as codex-acp does: one chunk per block, under one id.
+    if (process.env.FAKE_ACP_REPLAY) {
+      const took = readFileSync(process.env.FAKE_ACP_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+        .filter((m) => m.method === 'session/prompt' && m.params.sessionId === p.sessionId)
+      took.forEach((m, i) => {
+        for (const block of m.params.prompt) update(p.sessionId, { sessionUpdate: 'user_message_chunk', messageId: `user_${i}`, content: block })
+        update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: `reply_${i}`, content: { type: 'text', text: '4' } })
+      })
+    }
     const { sessionId: _, modes: __, ...r } = opened(p.sessionId)
     return r
   },
@@ -125,7 +141,7 @@ const handlers = {
   'session/prompt': async (p) => {
     if (login === 'expired') return { error: { code: -32000, message: 'Authentication required' } }
     const text = p.prompt.map((b) => b.text ?? '').join(' ')
-    if (codex && text.startsWith('/goal')) return goal(p.sessionId, text.includes('hold'))
+    if (codex && text.startsWith('/goal')) return goal(p.sessionId, text.includes('hold'), text.includes('fail'))
     if (text.startsWith('/compact')) {
       update(p.sessionId, { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'completed', messageId: 'msg_c', reason: 'manual' } } })
       return { stopReason: 'end_turn' }

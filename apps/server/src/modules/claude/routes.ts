@@ -51,7 +51,8 @@ const UploadId = z.string().regex(/^[a-f0-9]{16,64}$/)
 const Uploads = z.array(z.object({ upload: UploadId, name: z.string().min(1).max(255), size: z.number().int().min(0) })).max(6).default([])
 const PIECE = 32 * MB // Cloudflare caps a request at 100 MB, so a big attachment arrives in pieces.
 // newConversation: the owner's choice after the agent couldn't reopen the earlier one (claude.send), sent in a new one.
-const SendInput = z.object({ text: z.string().max(200_000), images: Images, files: Files, uploads: Uploads, newConversation: z.boolean().optional() })
+// uuid: the page's own id for the message, the same when it sends it again after a failure: delivered once.
+const SendInput = z.object({ text: z.string().max(200_000), images: Images, files: Files, uploads: Uploads, newConversation: z.boolean().optional(), uuid: z.uuid().optional() })
   .refine((v) => v.text.trim() || v.images.length || v.files.length || v.uploads.length, 'Write a message or attach a file')
 const AnswerInput = z.object({
   requestId: z.uuid(),
@@ -123,14 +124,14 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
       return c.json({ ok: true })
     })
     .post('/sessions/:id/messages', json(SendInput), async (c) => {
-      const { text, images, files, uploads, newConversation } = c.req.valid('json')
+      const { text, images, files, uploads, newConversation, uuid } = c.req.valid('json')
       // /model and /effort are run here (claude.command), not sent to Claude; so is an @agent hand-over.
       const done = !images.length && !files.length && !uploads.length
         ? await claude.command(c.get('user'), c.req.param('id'), text) ?? await mention?.(c.get('user'), c.req.param('id'), text) ?? null
         : null
       const sent: { uuid: string | null; command: string | null } = done
         ? { uuid: null, command: done }
-        : { uuid: await claude.send(c.get('user'), c.req.param('id'), text, images, files, uploads, { typed: true, newConversation }), command: null }
+        : { uuid: await claude.send(c.get('user'), c.req.param('id'), text, images, files, uploads, { typed: true, newConversation, uuid }), command: null }
       return c.json(sent)
     })
     .post('/sessions/:id/uploads', query(z.object({ upload: UploadId, name: z.string().min(1).max(255), offset: z.coerce.number().int().min(0), total: z.coerce.number().int().min(1) })), async (c) => {

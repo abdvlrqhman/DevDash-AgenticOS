@@ -123,7 +123,8 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   // The member's cloud storage remote (apps/agent/src/storage.ts): set up when they connect, removed when they disconnect.
   'storage.configure': async (r) => ({ changed: await storage.configure(r.storage as storage.Storage) }),
   'storage.remove': async (r) => ({ changed: await storage.remove(str(r.remote, 'remote'), str(r.tokenUrl, 'tokenUrl')) }),
-  'claude.send': async (r) => (await (acp(r) ? harness : claude).send(launchOf(r), r.content as unknown[], str(r.uuid, 'uuid'), guestFrom(r.guest)), { ok: true }),
+  // duplicate: a message this session already took (a retried send), not sent again.
+  'claude.send': async (r) => ({ ok: true, duplicate: !(await (acp(r) ? harness : claude).send(launchOf(r), r.content as unknown[], str(r.uuid, 'uuid'), guestFrom(r.guest))) }),
   'claude.answer': (r) => (running(str(r.id, 'id')).answer(str(r.id, 'id'), str(r.requestId, 'requestId'), r.result as never, { owner: (r.by as { owner?: unknown } | undefined)?.owner === true }), { ok: true }),
   'claude.interrupt': async (r) => (await running(str(r.id, 'id')).interrupt(str(r.id, 'id')), { ok: true }),
   // live false: no process of another agent runs it, so it applies when the session next starts.

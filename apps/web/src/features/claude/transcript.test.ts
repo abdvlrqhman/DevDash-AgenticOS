@@ -47,6 +47,16 @@ test('a fresh latest page slides: an exchange that dropped out of it stays above
   assert.deepEqual(mergePage(turn(4, 13), page).map((m) => m.uuid), ['p2', 'a2', 'p3', 'a3', 'p4', 'a4'])
 })
 
+test('a message Claude Code ran together with the one before it goes once a page shows them as one prompt', () => {
+  // Sent close together, each shown under its own id; Claude Code wrote them as one prompt that names the other.
+  const have: Raw[] = [
+    { type: 'user', uuid: 'm1', message: { role: 'user', content: 'first' } },
+    { type: 'user', uuid: 'm2', message: { role: 'user', content: 'second' } },
+  ]
+  const page: Raw[] = [{ type: 'user', uuid: 'm1', mergedSendUuids: ['m2'], message: { role: 'user', content: [{ type: 'text', text: 'first' }, { type: 'text', text: 'second' }] } }]
+  assert.deepEqual(mergePage(have, page).map((m) => m.uuid), ['m1'])
+})
+
 test('images in user messages become data URLs', () => {
   const b = buildTranscript([{ type: 'user', uuid: 'x', message: { content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAA' } }, { type: 'text', text: 'this' }] } }])
   assert.ok(b[0]!.kind === 'user' && b[0]!.images[0] === 'data:image/png;base64,AAA')

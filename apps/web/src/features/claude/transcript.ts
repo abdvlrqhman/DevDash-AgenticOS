@@ -13,6 +13,8 @@ export type Raw = {
   message?: { role?: string; content?: string | Content[] }
   /** The folder Claude was in, when it had moved from the session's own (cd, a worktree); the agent adds it. */
   cwd?: string
+  /** Messages sent close together that Claude Code ran as this one prompt: their own ids, which it holds now. */
+  mergedSendUuids?: string[]
   /** Set by Claude Code on user-role messages it writes itself (skill text, notices); history leaves it out. */
   isSynthetic?: boolean
   /** Who a user-role message came from: a person, a background task, another session, Claude Code itself. */
@@ -245,7 +247,7 @@ export function mergeRaw(existing: Raw[], incoming: Raw[]): Raw[] {
  * page doesn't have yet (live messages not on disk yet) goes after it.
  */
 export function mergePage(have: Raw[], page: Raw[]): Raw[] {
-  const inPage = new Set(page.map((r) => r.uuid).filter(Boolean))
+  const inPage = new Set(page.flatMap((r) => [r.uuid, ...(r.mergedSendUuids ?? [])]).filter(Boolean))
   const anchor = have.findIndex((r) => r.uuid && inPage.has(r.uuid))
   const start = page.map(when).find((t) => t !== undefined)
   const before: Raw[] = []

@@ -264,11 +264,20 @@ export class Transcriber {
     }
   }
 
-  /** A user message replayed by session/load (a turn typed in the agent's own terminal app). */
+  /**
+   * A user message replayed by session/load (a turn typed in the agent's own terminal app). A prompt comes back as one
+   * chunk per block (codex-acp: under one messageId; DevDash's notes are blocks of their own), so the chunks that follow
+   * one another are one message: counted as several prompts, the replay would look longer than DevDash's transcript.
+   */
   userText(text: string, id?: string) {
     this.flush()
-    this.emit({ type: 'user', uuid: id ?? randomUUID(), parent_tool_use_id: null, session_id: this.o.sessionId, message: { role: 'user', content: [{ type: 'text', text }] } })
+    if (this.user && this.user.id === id) return void this.user.content.push({ type: 'text', text })
+    const content: Record<string, unknown>[] = [{ type: 'text', text }]
+    this.emit({ type: 'user', uuid: id ?? randomUUID(), parent_tool_use_id: null, session_id: this.o.sessionId, message: { role: 'user', content } })
+    this.user = { id, content }
   }
+  /** The replayed user message the next chunk may belong to (userText); anything else said in between ends it. */
+  private user: { id?: string; content: Record<string, unknown>[] } | null = null
 
   private tool(t: ToolCall) {
     const was = this.tools.get(t.toolCallId)
@@ -329,13 +338,14 @@ export class Transcriber {
   /** The end of a turn: anything still unsaid, unfinished tool steps closed, and the result Claude Code would send. */
   end(o: { stopReason: string; durationMs: number; costUsd: number | null; usage?: Usage | null; error?: string; fresh: boolean }) {
     this.flush()
+    this.user = null
     // An error the agent answered with is said in the conversation too, as Claude Code says its own.
     if (o.error) this.assistant(`error-${randomUUID().slice(0, 8)}`, [{ type: 'text', text: o.error }])
     const error = o.error ?? this.failed ?? undefined
     for (const t of this.tools.values()) {
       if (t.used && !t.done) {
         t.done = true
-        this.result(t.toolCallId, o.stopReason === 'cancelled' ? 'Stopped.' : 'No result.', true)
+        this.result(t.toolCallId, o.stopReason === 'cancelled' ? 'Stopped.' : error ?? 'No result.', true)
       }
     }
     this.tools.clear()
@@ -360,10 +370,12 @@ export class Transcriber {
   }
 
   private assistant(uuid: string, content: Record<string, unknown>[]) {
+    this.user = null
     this.emit({ type: 'assistant', uuid, parent_tool_use_id: this.o.parent ?? null, session_id: this.o.sessionId, message: { id: uuid, role: 'assistant', model: this.o.model() ?? undefined, content } })
   }
 
   private result(id: string, text: string, isError: boolean) {
+    this.user = null
     this.emit({ type: 'user', uuid: `result-${id}`, parent_tool_use_id: this.o.parent ?? null, session_id: this.o.sessionId, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: isError }] } })
   }
 }

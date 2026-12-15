@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { notFound, PROTOCOL_VERSION, Rpc, Transcriber, type ToolCall, type Usage } from './acp.ts'
 import {
-  cliSession, ensureStorage, IDLE_CLOSE_MS, pageOf, PLUGIN_DIR, PROFILE_RE, setupTailnet, systemAppend, teardownTailnet, validate,
+  cliSession, ensureStorage, IDLE_CLOSE_MS, pageOf, PLUGIN_DIR, PROFILE_RE, setupTailnet, systemAppend, teardownTailnet, took, tookAlready, validate,
   type Guest, type HistoryMessage, type Launch, type Pending, type Status,
 } from './claude.ts'
 import { guestMay } from './guest.ts'
@@ -152,7 +152,7 @@ type Chat = {
   /** When it started, and whether a turn failed for want of a sign-in: it read its login once, then (retire). */
   startedAt: number; authFailed: boolean
   /** A turn its thread took by itself, no prompt started it (Codex's /goal going on): since when, and whether it was stopped. */
-  followUp: { at: number; cancelled: boolean } | null
+  followUp: { at: number; cancelled: boolean; error?: string } | null
   childTranscriber: (sessionId: string, parent?: string) => Transcriber
   done: Promise<void>
 }
@@ -169,7 +169,8 @@ function readTranscript(id: string): (HistoryMessage & { timestamp?: string })[]
   const out: (HistoryMessage & { timestamp?: string })[] = []
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue
-    try { out.push(JSON.parse(line)) } catch { /* a line being written */ }
+    // A hard reboot leaves the writes it lost as NULs, glued to the front of the next line written: that line is good.
+    try { out.push(JSON.parse(line.replace(/^\0+/, ''))) } catch { /* a line being written */ }
   }
   return out
 }
@@ -604,9 +605,16 @@ function update(c: Chat, p: Record<string, unknown>) {
     }
     case 'session_info_update': {
       if (typeof u.title === 'string' && u.title.trim() && !c.replay) emit({ ev: 'claude.title', id, title: u.title.trim().slice(0, 120) })
-      const meta = (u._meta ?? {}) as Record<string, { error?: { message?: string }; status?: string; threadStatus?: { type?: string } } | null | undefined>
+      const meta = (u._meta ?? {}) as Record<string, { error?: { message?: string; willRetry?: boolean }; status?: string; threadStatus?: { type?: string } } | null | undefined>
       const thread = meta.codex?.threadStatus?.type
       if (thread && !c.replay) threadStatus(c, thread)
+      // Codex says here what went wrong in a turn no prompt of ours started (its thread going on by itself, a compaction
+      // failing in it): unsaid, that turn would end as if it had finished, its open step "failed" with no reason.
+      const failed = meta.codex?.error
+      if (failed?.message && !c.replay) {
+        if (failed.willRetry) setStatus(c, id, 'working', `Retrying: ${failed.message}`.slice(0, 300))
+        else if (c.followUp) c.followUp.error = (c.agent.explain?.(failed.message) ?? failed.message).slice(0, 500)
+      }
       if ('opencode/retry' in meta && !c.replay) {
         const r = meta['opencode/retry']
         setStatus(c, id, 'working', r ? `Retrying: ${r.error?.message ?? 'the model call failed'}`.slice(0, 300) : undefined)
@@ -662,7 +670,7 @@ function endFollowUp(c: Chat) {
   c.followUp = null
   for (const t of c.children.values()) t.flush()
   c.children.clear()
-  if (c.t.said) c.t.end({ stopReason: f.cancelled ? 'cancelled' : 'end_turn', durationMs: Date.now() - f.at, costUsd: c.cost, fresh: c.fresh })
+  if (c.t.said || f.error) c.t.end({ stopReason: f.cancelled ? 'cancelled' : 'end_turn', durationMs: Date.now() - f.at, costUsd: c.cost, fresh: c.fresh, error: f.error })
   if (!c.pending.size && !c.turn) setStatus(c, c.launch.id, 'idle')
 }
 
@@ -862,7 +870,9 @@ const signedIn = new Map<string, number>()
 const retire = (c: Chat) => (c.authFailed || (signedIn.get(`${c.launch.harness}:${c.launch.profile}`) ?? 0) > c.startedAt)
   && !c.turn && !c.followUp && !c.pending.size && !c.queue.length
 
+/** False: this message was already taken (claude.ts tookAlready), nothing was sent. */
 export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null) => serial(l.id, async () => {
+  if (tookAlready(l.id, uuid)) return false
   if (await hasSession(cliSession(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
   // Its gate never sees every call, so a teammate's message can't run as the owner (the server doesn't send one either),
   // unless the owner opened this agent to teammates, knowing that (the server's ownerOnly).
@@ -882,9 +892,11 @@ export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest |
   const command = guest ? null : commandText(content, c.commands)
   keep(l.id, [{ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content: command ?? content } }])
   c.queue.push({ content, uuid, guest: !!guest })
+  took(l.id, uuid)
   c.lastActive = Date.now()
   setStatus(c, l.id, 'working')
   void runTurns(c)
+  return true
 })
 
 export function answer(id: string, requestId: string, result: PermissionResult, by?: { owner?: boolean }) {

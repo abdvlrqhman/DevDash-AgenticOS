@@ -872,12 +872,18 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     return { docs, note }
   }
 
-  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash', newConversation = false) {
+  // shortcut: in memory and never trimmed (one short id per message typed); a server restart forgets it, and a send
+  // retried across one repeats the broadcast below (pages dedupe it by id). Move to the senders table if that matters.
+  const finished = new Set<string>()
+  /** `id`: the sender's own id for the message; sent again with it (its answer was lost), the agent takes it once. */
+  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash', newConversation = false, id?: string) {
     const inline = [...images, ...files].reduce((n, a) => n + (a.data.length * 3) / 4, 0)
     if (inline + uploads.reduce((n, u) => n + u.size, 0) > MAX_ATTACHMENTS_BYTES) {
       throw new AppError(400, 'too_big', 'Attachments can add up to 250 MB per message.')
     }
-    const uuid = randomUUID()
+    const uuid = id ?? randomUUID()
+    // Someone else's message id would put their name on this one.
+    if (id && (repo.senders(s.id)[id]?.id ?? user.id) !== user.id) throw new AppError(409, 'id_taken', 'That message id belongs to another message.')
     const { docs, note } = await attach(s, uuid, files, uploads)
     repo.addSender(s.id, uuid, user.id)
     typedTurn.set(s.id, (typedTurn.get(s.id) ?? true) && typed && user.id === s.owner_id)
@@ -892,11 +898,16 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         return []
       }
     }) : []
-    await agents.request(s.owner_username, {
+    const sent = await agents.request<{ duplicate?: boolean }>(s.owner_username, {
       // No native id: the agent starts a new conversation, and the claude.native it reports replaces the saved one.
       op: 'claude.send', launch: newConversation ? { ...launch(s), nativeId: null } : launch(s), uuid, guest,
       content: guest ? [guestNote(guest, s), ...message.content] : [...before, ...message.content],
     })
+    // Sent again under the page's id: what follows runs once, also when the first send's answer never came (a timeout).
+    if (id) {
+      if (sent.duplicate && finished.has(`${s.id}:${id}`)) return uuid
+      finished.add(`${s.id}:${id}`)
+    }
     if (!s.started) repo.patch(s.id, { started: 1 })
     repo.touch(s.id)
     publish(s.id)
@@ -1111,7 +1122,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
      */
     /** `by`: DevDash sends it for the owner (a delegated task's report): features that watch the owner's word skip it. */
     /** `hamasa`: Hamasa's own schedules, hand-offs and follow-ups, into the member's own Hamasa conversation only. */
-    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by, hamasa, newConversation = false }: { typed?: boolean; by?: 'devdash'; hamasa?: boolean; newConversation?: boolean } = {}) {
+    /** `uuid`: the sender's own id for the message, so sending it again can't deliver it twice (sendTo). */
+    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by, hamasa, newConversation = false, uuid }: { typed?: boolean; by?: 'devdash'; hamasa?: boolean; newConversation?: boolean; uuid?: string } = {}) {
       const s = find(user, id)
       requireSend(user, s)
       if (newConversation) {
@@ -1124,7 +1136,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       // Picking a solo agent for Hamasa is the member's opt-in to its own unattended turns there, and only there.
       const ownHamasa = hamasa && s.origin_kind === 'assistant' && s.owner_id === user.id
       if (soloAgent(s.harness, opened(s.owner_id)) && !typed && by !== 'devdash' && !ownHamasa) throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
-      return sendTo(user, s, text, images, files, uploads, typed, by, newConversation)
+      return sendTo(user, s, text, images, files, uploads, typed, by, newConversation, uuid)
     },
 
     /**
