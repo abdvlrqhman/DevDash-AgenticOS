@@ -7,7 +7,7 @@ import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import type { SessionRow } from './repo.ts'
-import { agentName, soloAgent, type ClaudeService } from './service.ts'
+import { agentName, sendNote, soloAgent, type ClaudeService, type SendOut } from './service.ts'
 
 const TEXT_MAX = 8000
 /** A job's messages into one session, and one session's into another, per 10 minutes: enough to report, not to flood. */
@@ -64,11 +64,11 @@ export function registerWake({ db, agents, claude, notify, owe = () => {}, now =
     if (!t) throw new AppError(400, 'bad_args', 'Give the message.')
     return t.length > TEXT_MAX ? `${t.slice(0, TEXT_MAX - 1)}…` : t
   }
-  async function deliver(user: User, s: SessionRow, message: string) {
+  async function deliver(user: User, s: SessionRow, message: string, out: SendOut = {}) {
     // by 'devdash': not the member's own word (autopilot, typed-only tools and Hamasa's follow-ups tell the difference).
-    await claude.send(user, s.id, message, [], [], [], { by: 'devdash' })
+    await claude.send(user, s.id, message, [], [], [], { by: 'devdash', out })
     owe(s.id)
-    return s.status === 'working' || s.status === 'waiting' ? `queued: "${s.title}" is working and takes it after this turn` : `"${s.title}" starts on it now`
+    return out.queued ? `queued: "${s.title}" is busy and takes it after ${out.ahead ? `this turn and ${out.ahead} more` : 'this turn'}` : `"${s.title}" starts on it now`
   }
 
   /**
@@ -83,7 +83,7 @@ export function registerWake({ db, agents, claude, notify, owe = () => {}, now =
    * Teammates' words must not come back as the owner's: a guest turn needs the owner's approval to run `devdash session`
    * (apps/agent/src/guest.ts DRASTIC, a command-line check a script can get round), and while the session, or the one
    * the job came from, is in a teammate's turn, the news goes to the owner as a notification instead of into it. So does
-   * news for a session open in its terminal, which takes no messages from DevDash.
+   * news for a session open in its terminal, which takes no messages from DevDash, and for one a person stopped.
    */
   agents.onRpc('session.send', async (username, params) => {
     const p = (params ?? {}) as { id?: unknown; text?: unknown; from?: unknown; check?: unknown }
@@ -97,6 +97,7 @@ export function registerWake({ db, agents, claude, notify, owe = () => {}, now =
     if (!allow(`job:${s.id}`, JOB_MAX)) throw new AppError(429, 'too_many', `Jobs sent "${s.title}" ${JOB_MAX} messages in the last 10 minutes: wait, or put it all in one.`)
     const from = typeof p.from === 'string' && p.from !== s.id ? (() => { try { return claude.session(user, p.from as string) } catch { return undefined } })() : undefined
     const aside = s.mode === 'cli' ? 'it is open in its terminal'
+      : s.stopped_by ? 'it was stopped, and stays stopped until you resume it'
       : claude.teammateTurn(s) || (from && claude.teammateTurn(from)) ? "a teammate's request is running there" : null
     if (aside) {
       const line = body.split('\n')[0]!
@@ -124,6 +125,17 @@ export function registerWake({ db, agents, claude, notify, owe = () => {}, now =
       ...(soloAgent(x.harness, opened) ? { messages: 'only what the person types' } : x.mode === 'cli' ? { messages: 'not while open in its terminal' } : {}),
     }))
   })
+  // Stopping another of the member's own sessions, on any agent (Codex and Antigravity too: stopping is the safe
+  // direction). Like their Stop button: it stays stopped until they write in it or resume it. Never a teammate's.
+  agents.onRpc('mcp.session_interrupt', async (username, params) => {
+    const c = (params ?? {}) as Ctx
+    const { user, s } = source(username, c)
+    const t = own(user, c.args?.id, { cli: true })
+    if (t.id === s.id) throw new AppError(400, 'bad_args', 'That is this session: just end your turn.')
+    if (!t.listed) throw new AppError(403, 'not_here', `"${t.title}" isn't one of the sessions in your list (Hamasa's, a team role's or a delegated task's): use the tools for those.`)
+    await claude.interrupt(user, t.id, { hold: true })
+    return `Stopped "${t.title}". It stays stopped until ${user.name.split(' ')[0]} writes in it or resumes it.`
+  })
   agents.onRpc('mcp.session_message', async (username, params) => {
     const c = (params ?? {}) as Ctx
     const { user, s } = source(username, c)
@@ -138,8 +150,9 @@ export function registerWake({ db, agents, claude, notify, owe = () => {}, now =
     const n = (claude.typedByOwner(s.id) || !was || now() - was.at > HOP_MS ? 0 : was.n) + 1
     if (n > MAX_HOPS) throw new AppError(429, 'too_many_hops', `Your sessions have passed messages on ${MAX_HOPS} times without ${user.name.split(' ')[0]}: stop here and tell them where it stands.`)
     if (!allow(`pair:${s.id}:${t.id}`, PAIR_MAX)) throw new AppError(429, 'too_many', `This session sent "${t.title}" ${PAIR_MAX} messages in the last 10 minutes: wait for its answer.`)
-    const note = await deliver(user, t, peerText(s, body))
+    const out: SendOut = {}
+    await deliver(user, t, peerText(s, body), out)
     hops.set(t.id, { n, at: now() })
-    return `Sent (${note}). Its answer, if any, comes here the same way.`
+    return `${sendNote(out)}. Its answer, if any, comes here the same way.`
   })
 }

@@ -156,10 +156,13 @@ export function claudeRoutes(claude: ClaudeService, mw: ReturnType<typeof authMi
       await claude.answer(c.get('user'), c.req.param('id'), requestId, result)
       return c.json({ ok: true })
     })
+    // The Stop button: it stays stopped until they write in it again or press Resume.
     .post('/sessions/:id/interrupt', async (c) => {
-      await claude.interrupt(c.get('user'), c.req.param('id'))
+      await claude.interrupt(c.get('user'), c.req.param('id'), { hold: true })
       return c.json({ ok: true })
     })
+    .post('/sessions/:id/resume', async (c) => c.json({ session: await claude.resume(c.get('user'), c.req.param('id')) }))
+    .post('/sessions/:id/queued/discard', async (c) => c.json({ session: await claude.discardQueued(c.get('user'), c.req.param('id')) }))
     .post('/sessions/:id/mode', json(ModeInput), async (c) => {
       const { mode, cols, rows } = c.req.valid('json')
       return c.json({ session: await claude.switchMode(c.get('user'), c.req.param('id'), mode, cols, rows) })

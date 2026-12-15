@@ -504,7 +504,7 @@ test("messages DevDash queued in a busy child each get their report: a follow-up
   t.set({ maxRunning: 10 })
   const a = (await t.call('delegate_task', 'p1', { agent: 'opencode', task: 'Write the tests' }) as { id: string }).id
   t.emit({ ev: 'claude.status', id: a, status: 'working' })
-  assert.match(await t.call('delegation_message', 'p1', { id: a, text: 'Also cover refunds.' }) as string, /queued: it is working/)
+  assert.match(await t.call('delegation_message', 'p1', { id: a, text: 'Also cover refunds.' }) as string, /^Queued, it's busy \(next in line\)/)
   t.end(a, { result: 'Tests written.' })
   t.end(a, { result: 'Refunds covered.' })
   t.emit({ ev: 'claude.status', id: a, status: 'idle' })
@@ -608,4 +608,19 @@ test("a child's viewers are its parent's: a teammate who can watch the parent wa
   assert.throws(() => t.delegation.list(t.bob, 'p1'), /does not exist or is private/)
   await assert.rejects(t.claude.get(t.bob, child), /does not exist or is private/)
   assert.equal((await t.claude.get(t.ann, child)).canSend, true)
+})
+
+test("a child's report into a parent its owner stopped goes to Ann as a notification; a follow-up into a stopped child is refused", async () => {
+  const t = setup()
+  t.set()
+  const r = await t.call('delegate_task', 'p1', { agent: 'opencode', task: 'Write the tests' }) as { id: string }
+  t.db.prepare("update claude_sessions set stopped_by = 1 where id = 'p1'").run()
+  const before = t.sends('p1').length
+  t.end(r.id, { result: 'Added 12 tests.' })
+  await tick()
+  assert.equal(t.sends('p1').length, before, 'not into it: it stays stopped')
+  assert.match(t.notified.at(-1)!.title, /Write the tests/)
+  t.db.prepare("update claude_sessions set stopped_by = null where id = 'p1'").run()
+  t.db.prepare('update claude_sessions set stopped_by = 1 where id = ?').run(r.id)
+  await assert.rejects(t.call('delegation_message', 'p1', { id: r.id, text: 'Also refunds.' }), /was stopped by its owner; it won't take messages until they resume it/)
 })

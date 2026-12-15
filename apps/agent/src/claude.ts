@@ -101,6 +101,8 @@ type Chat = {
   remote: string | null; fresh: boolean; done?: Promise<void>; guest: Guest | null; crons: { recurring: boolean }[]
   /** When the context meter was last read (reportContext). */
   ctxAt?: number
+  /** Closed by a Stop that holds its queued messages (interrupt): what it hadn't taken stays queued, not lost. */
+  holding?: boolean
 }
 
 let emit: (ev: Record<string, unknown>) => void = () => {}
@@ -411,6 +413,7 @@ async function pump(c: Chat) {
         const s = msg.state
         setStatus(c, id, s === 'running' ? 'working' : s === 'requires_action' ? 'waiting' : 'idle')
         if (s === 'idle') endGuest(c)
+        if (s === 'idle' && outboxes.has(id)) unsent(c.launch) // the server learns what it took (claude.taken)
       } else if (msg.type === 'result' && !c.pending.size) {
         setStatus(c, id, 'idle')
         refreshTitle(c.launch)
@@ -444,8 +447,9 @@ async function pump(c: Chat) {
     if (chats.get(id) === c) chats.delete(id)
     teardownTailnet(id) // the session process is gone: close its tailnet MCP forwarder
     // Messages it never took in (it was stopped, or crashed, with them queued) can't arrive any more: mark them lost.
-    const box = outboxes.get(id)
-    if (box) try { settleOutbox(box, transcriptLines(c.launch), true) } catch { /* an unreadable transcript: they stay queued */ }
+    // Closed by a Stop that holds them: they stay queued, to be sent again when the session is resumed.
+    if (outboxes.has(id)) try { settle(c.launch, transcriptLines(c.launch), !c.holding) } catch { /* an unreadable transcript: they stay queued */ }
+    if (c.holding) for (const [uuid] of outboxes.get(id) ?? []) forget(id, uuid)
     // Clear any still-open question/permission on viewers' screens: the session is gone, nothing can answer it now.
     for (const p of c.pending.values()) {
       emit({ ev: 'claude.permission_done', id, requestId: p.requestId })
@@ -528,16 +532,32 @@ export function took(id: string, uuid: string) {
   if (!taken.has(id)) taken.set(id, new Set())
   taken.get(id)!.add(uuid)
 }
+/** A message dropped before it ran (a stop, a crash): sent again under its id, it goes. */
+export const forget = (id: string, uuid: string) => void taken.get(id)?.delete(uuid)
+
+/**
+ * What became of a message sent (both drivers): `queued`, it waits behind a running turn, after `ahead` messages sent
+ * before it; otherwise it starts a turn now. `duplicate`: it was taken already (see tookAlready) and nothing was sent;
+ * `queued` then says whether it is still waiting.
+ */
+export type Took = { duplicate: boolean; queued: boolean; ahead?: number }
 
 /**
  * Sends a user message in Chat mode, starting or resuming the SDK process if needed. `guest`: a teammate sent it, so this
  * turn runs behind the guest gate; the owner's own messages don't lift it while a teammate's is still being handled.
- * False: this message was already taken (see tookAlready), nothing was sent.
  */
-export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null) => serial(l.id, async () => {
-  if (tookAlready(l.id, uuid)) return false
+/** `requeue`: the server sends again what was queued when this agent (or the session) went away: once, if it isn't in the transcript. */
+export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null, requeue = false) => serial(l.id, async (): Promise<Took> => {
+  if (tookAlready(l.id, uuid)) return { duplicate: true, queued: waits(l.id, uuid) }
+  if (requeue && !settleOutbox(new Map([[uuid, { content: [], at: 0 }]]), (() => { try { return transcriptLines(l) } catch { return [] } })()).length) {
+    took(l.id, uuid)
+    return { duplicate: true, queued: false }
+  }
   if (await hasSession(cliName(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
   const c = chats.get(l.id) ?? (await startChat(l))
+  const busy = c.status === 'working' || c.status === 'waiting'
+  // Behind the messages sent before it that Claude Code hasn't taken in yet (the running turn's own prompt is taken).
+  const ahead = busy ? unsent(c.launch).length : 0
   c.launch = { ...c.launch, guestCaps: l.guestCaps ?? [] }
   if (guest) c.guest = guest
   else if (c.status === 'idle') endGuest(c)
@@ -547,7 +567,7 @@ export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest |
   took(l.id, uuid)
   c.lastActive = Date.now()
   setStatus(c, l.id, 'working')
-  return true
+  return { duplicate: false, queued: busy, ahead }
 })
 
 export function answer(id: string, requestId: string, result: PermissionResult, by?: { owner?: boolean }) {
@@ -561,10 +581,21 @@ export function answer(id: string, requestId: string, result: PermissionResult, 
   setStatus(c, id, 'working')
 }
 
-export async function interrupt(id: string) {
+/**
+ * `hold`: a person's Stop, which also holds what was queued. Claude Code still runs what it had queued once a turn is
+ * stopped (its receipt lists them) and the SDK can't cancel them: then the process closes instead, and they wait here,
+ * unsent, until the session is resumed (the server sends them again). Its background commands end with it.
+ */
+export async function interrupt(id: string, hold = false) {
   const c = chats.get(id)
-  if (c) await c.q.interrupt()
-  else if (await hasSession(cliName(id))) await tmux('send-keys', '-t', `=${cliName(id)}`, 'Escape')
+  if (c) {
+    const r = await c.q.interrupt()
+    // An older Claude Code gives no receipt: then what DevDash sent and it hasn't taken in yet.
+    if (hold && (r?.still_queued ? r.still_queued.some((u) => outboxes.get(id)?.has(u)) : unsent(c.launch).length > 0)) {
+      c.holding = true
+      await stop(id)
+    }
+  } else if (await hasSession(cliName(id))) await tmux('send-keys', '-t', `=${cliName(id)}`, 'Escape')
 }
 
 /**
@@ -758,6 +789,35 @@ export function settleOutbox(box: Map<string, Sent>, lines: TranscriptLine[], en
   return [...box]
 }
 
+/**
+ * Settles the session's outbox against its transcript, and tells the server which messages are no longer waiting (taken
+ * in, or lost: `ended`), so it stops keeping them to send again (claude.taken). Returns the rest, oldest first.
+ */
+function settle(l: Launch, lines: TranscriptLine[], ended = false) {
+  const box = outboxes.get(l.id)
+  if (!box) return []
+  const before = [...box].filter(([, s]) => !s.lost).map(([u]) => u)
+  const rest = settleOutbox(box, lines, ended)
+  const gone = before.filter((u) => !box.get(u) || box.get(u)!.lost)
+  for (const u of gone) if (box.get(u)?.lost) forget(l.id, u)
+  if (gone.length) emit({ ev: 'claude.taken', id: l.id, uuids: gone })
+  if (!box.size) outboxes.delete(l.id)
+  return rest
+}
+/** The session's messages sent but not taken in yet (or never, if `lost`), oldest first. */
+function unsent(l: Launch) {
+  if (!outboxes.has(l.id)) return []
+  try { return settle(l, transcriptLines(l)) } catch { return [...outboxes.get(l.id) ?? []] } // an unreadable transcript: all still wait
+}
+/** Drops queued messages the person discarded (a stopped session's), here and in what's sent again. */
+export function discard(id: string, uuids: string[]) {
+  for (const u of uuids) {
+    outboxes.get(id)?.delete(u)
+    forget(id, u)
+  }
+}
+const waits = (id: string, uuid: string) => { const s = outboxes.get(id)?.get(uuid); return !!s && !s.lost }
+
 /** A message the person typed (not a tool result Claude Code sends back as a "user" message). */
 function isPrompt(m: HistoryMessage) {
   if (m.type !== 'user' || m.parent_tool_use_id) return false
@@ -915,9 +975,7 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
     // The transcript on disk carries the pre-compaction turns the SDK drops, and the timestamps and folders it leaves out.
     const lines = transcriptLines(l)
     all = withAbsorbed(mergeHistory(active, lines), lines)
-    const box = outboxes.get(l.id)
-    if (box) waiting = settleOutbox(box, lines)
-    if (box && !box.size) outboxes.delete(l.id)
+    waiting = settle(l, lines)
     for (const e of lines) {
       if (e.uuid && e.timestamp) times.set(e.uuid, e.timestamp)
       if (e.uuid && e.cwd && e.cwd !== l.cwd) folders.set(e.uuid, e.cwd) // only where Claude had moved: most messages don't need it

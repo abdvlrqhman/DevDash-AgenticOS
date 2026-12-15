@@ -295,7 +295,11 @@ The server takes care of itself.
   works. Agents start them as `setsid nohup devdash session after -- make render > /tmp/render.log 2>&1 &` and end
   their turn. Antigravity sessions take a job's news only from a job they started themselves, unless their owner opened
   them to automations. Sessions coordinate with the member's other sessions through the `session_message` tool, with a
-  hop limit and a per-pair rate limit against loops.
+  hop limit and a per-pair rate limit against loops, and stop one with `session_interrupt`.
+- **Stop means stop:** a session someone stopped stays stopped until they (or its owner) write in it or press Resume:
+  no restart, job, other session, Hamasa run, autopilot or delegation wakes it. Messages queued in a busy session are
+  kept by the server until its agent takes them in, so an agent restart doesn't lose them; a stopped session holds them
+  until it's resumed, or its owner discards them.
 - **Builds:** run GitHub Actions workflows, follow their logs and download artifacts, using each member's own `gh` login.
 - **One-click updates:** the *Server* page lists new commits on your DevDash repository. The one you approve is built,
   health-checked and rolled back on its own if it isn't healthy. Agents in DevDash's own project can ask for a deploy,

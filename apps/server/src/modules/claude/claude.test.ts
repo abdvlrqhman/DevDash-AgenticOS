@@ -811,3 +811,119 @@ test("a session's plan limits: the owner's, for that session's profile, to whoev
   assert.deepEqual(u.limits, { five_hour: limits.five_hour }, "not the owner's extra-usage spending")
   assert.deepEqual((await claude.sessionLimits(ann, 's1')).limits, limits, 'the owner sees it all')
 })
+
+test('a session someone stopped stays stopped: no restart wake, no automated message; their own message or Resume starts it', async () => {
+  const { claude, db, sent, emit, ann, bob, cat } = setup()
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd, started, status) values ('s2', 1, 'Build', '/home/ann', 1, 'working')").run()
+  db.prepare("insert into claude_sessions (id, owner_id, title, cwd, started, status) values ('s3', 1, 'Docs', '/home/ann', 1, 'working')").run()
+  claude.setSharing(ann, 's1', { audience: 'everyone', everyoneCanSend: true })
+  await claude.interrupt(ann, 's2', { hold: true })
+  assert.deepEqual(sent.at(-1), { op: 'claude.interrupt', id: 's2', hold: true }, 'the agent is told it is a stop that holds')
+  assert.deepEqual(claude.session(ann, 's2').stopped_by, 1)
+  sent.length = 0
+  // Both were working when the agent went away: only the one nobody stopped carries on.
+  emit({ ev: 'snapshot', sessions: [] })
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(sent.filter((r) => r.op === 'claude.send').map((r) => (r.launch as { id: string }).id), ['s3'])
+  sent.length = 0
+  // Jobs, other sessions, Hamasa's runs, autopilot, delegation: all refused, saying why.
+  for (const o of [{ by: 'devdash' as const }, {}, { hamasa: true }]) {
+    await assert.rejects(claude.send(ann, 's2', 'go on', [], [], [], o), /"Build" was stopped by its owner; it won't take messages until they resume it\./)
+  }
+  // A teammate stopped s1: another teammate can't start it again, the one who stopped it can (and so can the owner).
+  await claude.interrupt(bob, 's1', { hold: true })
+  await assert.rejects(claude.send(cat, 's1', 'hello', [], [], [], { typed: true }), /stopped by Bob/)
+  await claude.send(bob, 's1', 'carry on', [], [], [], { typed: true })
+  assert.equal(claude.session(ann, 's1').stopped_by, null)
+  assert.equal(sent.filter((r) => r.op === 'claude.send').length, 1)
+  // The owner's own message starts it again; so does Resume.
+  await claude.send(ann, 's2', 'now the tests', [], [], [], { typed: true })
+  assert.equal(claude.session(ann, 's2').stopped_by, null)
+  await claude.send(ann, 's2', 'and a job may wake it again', [], [], [], { by: 'devdash' })
+  await claude.interrupt(ann, 's2', { hold: true })
+  await assert.rejects(claude.resume(bob, 's2'), /does not exist|Only the owner/)
+  assert.equal((await claude.resume(ann, 's2')).stoppedBy, null)
+  // Without hold (voice talking over an answer, delegation stopping a child): only the turn stops.
+  await claude.interrupt(ann, 's2')
+  assert.equal(claude.session(ann, 's2').stopped_by, null)
+})
+
+test("a send says whether it's queued behind a turn (and how many ahead) or starts one now, as the agent says", async () => {
+  let busy = false
+  const { claude, ann } = setup({ reply: (req) => (req.op === 'claude.send' ? { ok: true, duplicate: false, queued: busy, ahead: busy ? 2 : 0 } : { ok: true }) })
+  const out: { queued?: boolean; ahead?: number } = {}
+  await claude.send(ann, 's1', 'one', [], [], [], { out })
+  assert.deepEqual(out, { queued: false, ahead: 0 })
+  busy = true
+  await claude.send(ann, 's1', 'two', [], [], [], { out })
+  assert.deepEqual(out, { queued: true, ahead: 2 })
+})
+
+test('a queued message survives the agent restarting: shown as queued, sent again once, in order, as its sender; a stopped session holds it', async () => {
+  // Ann's agent: busy, so each message waits; `took`: what it says when sent again.
+  let queued = true
+  const { claude, db, sent, emit, ann, bob } = setup({
+    reply: (req) => req.op === 'claude.send' ? { ok: true, duplicate: false, queued, ahead: 0 } : req.op === 'claude.history' ? { messages: [] } : { ok: true },
+  })
+  claude.setSharing(ann, 's1', { audience: 'everyone', everyoneCanSend: true })
+  const a = await claude.send(ann, 's1', 'first', [], [], [], { typed: true })
+  const b = await claude.send(bob, 's1', 'second', [], [], [], { typed: true })
+  const kept = (await claude.history(ann, 's1')).messages as { uuid: string; devdash_queued?: boolean }[]
+  assert.deepEqual(kept.map((m) => [m.uuid, m.devdash_queued]), [[a, true], [b, true]], 'its agent forgot them (a restart): shown as queued all the same')
+  const asSent = sent.filter((r) => r.op === 'claude.send')
+  sent.length = 0
+  // The agent comes back without them: each goes in again under its own id, in order, Bob's still as a guest's.
+  queued = false
+  emit({ ev: 'snapshot', sessions: [] })
+  await new Promise((r) => setTimeout(r, 10))
+  const again = sent.filter((r) => r.op === 'claude.send')
+  assert.deepEqual(again.map((r) => [r.uuid, r.requeue, (r.guest as { name?: string } | null)?.name ?? null]), [[a, true, null], [b, true, 'Bob']])
+  assert.deepEqual(again.map((r) => r.content), asSent.map((r) => r.content), 'exactly as first sent')
+  assert.equal(claude.session(ann, 's1').queued, 0, 'taken: no longer kept')
+  sent.length = 0
+  emit({ ev: 'snapshot', sessions: [] })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(sent.filter((r) => r.op === 'claude.send').length, 0, 'delivered once')
+
+  // Its agent says when it takes one in.
+  queued = true
+  const c = await claude.send(ann, 's1', 'third', [], [], [], { typed: true })
+  assert.equal(claude.session(ann, 's1').queued, 1)
+  emit({ ev: 'claude.taken', id: 's1', uuids: [c] })
+  assert.equal(claude.session(ann, 's1').queued, 0)
+
+  // Stopped: what waits stays queued over a restart, until Ann writes in it (it goes first) or discards it.
+  const d = await claude.send(ann, 's1', 'fourth', [], [], [], { typed: true })
+  await claude.interrupt(ann, 's1', { hold: true })
+  sent.length = 0
+  emit({ ev: 'snapshot', sessions: [] })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(sent.filter((r) => r.op === 'claude.send').length, 0, 'held while stopped')
+  assert.equal(((await claude.history(ann, 's1')).messages as { uuid: string; devdash_queued?: boolean }[]).find((m) => m.uuid === d)?.devdash_queued, true)
+  queued = false
+  const e = await claude.send(ann, 's1', 'go on', [], [], [], { typed: true })
+  assert.deepEqual(sent.filter((r) => r.op === 'claude.send').map((r) => r.uuid), [d, e], 'what waited goes first')
+  const f = await claude.send(ann, 's1', 'later', [], [], [], { typed: true })
+  void f
+  queued = true
+  const g = await claude.send(ann, 's1', 'one more', [], [], [], { typed: true })
+  await claude.interrupt(ann, 's1', { hold: true })
+  await assert.rejects(claude.discardQueued(bob, 's1'), /Only the owner/)
+  assert.equal((await claude.discardQueued(ann, 's1')).queued, 0)
+  assert.deepEqual(sent.at(-1), { op: 'claude.discard', id: 's1', uuids: [g] })
+  void db
+})
+
+test("what waited goes in ahead of the owner's message on resume, and the turn isn't hers alone: a teammate's or a job's rode in", async () => {
+  let queued = true
+  const { claude, emit, ann, bob } = setup({ reply: (req) => (req.op === 'claude.send' ? { ok: true, duplicate: false, queued } : { ok: true }) })
+  claude.setSharing(ann, 's1', { audience: 'everyone', everyoneCanSend: true })
+  await claude.send(bob, 's1', 'please also fix the footer', [], [], [], { typed: true })
+  await claude.send(ann, 's1', '(DevDash) Job: render done', [], [], [], { by: 'devdash' })
+  await claude.interrupt(ann, 's1', { hold: true })
+  emit({ ev: 'claude.status', id: 's1', status: 'idle' }) // the stopped turn ended: a new stretch starts with the next message
+  queued = false
+  await claude.send(ann, 's1', 'ok, go on', [], [], [], { typed: true })
+  assert.equal(claude.typedByOwner('s1'), false)
+  assert.equal(claude.teammateTurn({ id: 's1', owner_id: 1 }), true)
+})

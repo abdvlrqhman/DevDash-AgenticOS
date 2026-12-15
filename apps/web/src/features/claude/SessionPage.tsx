@@ -274,6 +274,16 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
     }]))
   }
   const interrupt = useMutation({ mutationFn: () => unwrap(api.api.claude.sessions[':id'].interrupt.$post({ param: { id } })) })
+  const resume = useMutation({
+    mutationFn: () => unwrap(api.api.claude.sessions[':id'].resume.$post({ param: { id } })),
+    onSuccess: (r) => { setSession(r.session); void history.refetch() },
+    onError: (e) => toast.error(e.message),
+  })
+  const discardQueued = useMutation({
+    mutationFn: () => unwrap(api.api.claude.sessions[':id'].queued.discard.$post({ param: { id } })),
+    onSuccess: (r) => { setSession(r.session); void history.refetch() },
+    onError: (e) => toast.error(e.message),
+  })
   const switchMode = useMutation({
     mutationFn: (mode: 'chat' | 'cli') => unwrap(api.api.claude.sessions[':id'].mode.$post({ param: { id }, json: { mode, ...termSize() } })),
     onSuccess: (r) => setSession(r.session),
@@ -389,6 +399,17 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
               </SubagentCtx.Provider>
               <LiveText store={liveText} working={working} since={lastPromptAt} onGrow={toBottom} agent={embedded?.name ?? agentName(s.harness)} spoken={spokenTurn} />
               {s.status === 'error' && s.statusDetail && <ErrorAlert error={s.statusDetail} />}
+              {s.stoppedBy && !working && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+                  <span className="min-w-0 flex-1">
+                    <span className="font-medium">Stopped by {s.stoppedBy.id === me.id ? 'you' : s.stoppedBy.name}.</span>{' '}
+                    <span className="text-muted-foreground">Jobs, other sessions, Hamasa and autopilot can't wake it until {s.stoppedBy.id === me.id || isOwner ? 'you write in it or resume it' : 'it is resumed'}.
+                      {s.queued > 0 && ` ${s.queued === 1 ? 'One queued message waits' : `${s.queued} queued messages wait`}: ${s.queued === 1 ? 'it goes' : 'they go'} in first.`}</span>
+                  </span>
+                  {isOwner && s.queued > 0 && <Button size="sm" variant="ghost" disabled={discardQueued.isPending} onClick={() => discardQueued.mutate()}>Discard queued</Button>}
+                  {(isOwner || s.stoppedBy.id === me.id) && <Button size="sm" variant="outline" disabled={resume.isPending} onClick={() => resume.mutate()}>Resume</Button>}
+                </div>
+              )}
               <Requests sessionId={id} requests={pending} canAnswer={canSend} isOwner={isOwner} owner={s.owner.name} waitingOn={canSend ? undefined : s.owner.name} afterPlanApproved={afterPlanApproved} />
             </div>
           </div>

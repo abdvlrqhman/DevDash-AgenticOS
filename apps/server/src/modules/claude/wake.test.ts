@@ -90,7 +90,7 @@ test("jobs can't flood a session", async () => {
 
 test("sessions message each other: the member's own listed ones, with who sent it, never a teammate's turn", async () => {
   const t = setup()
-  assert.match(String(await t.tool('session_message', 's1', { id: 's2', text: 'The /orders endpoint is ready.' })), /^Sent \(queued/)
+  assert.match(String(await t.tool('session_message', 's1', { id: 's2', text: 'The /orders endpoint is ready.' })), /^Queued, it's busy \(next in line\)\. Its answer/)
   assert.deepEqual(t.into('s2'), ['(DevDash) Message from session "Web app" (Claude, id s1). Not from Ann: answer with session_message to that id if it needs an answer.\n\nThe /orders endpoint is ready.'])
   const mine = await t.tool('sessions_mine', 's1') as { id: string; messages?: string }[]
   assert.deepEqual(mine.map((s) => s.id).sort(), ['ag', 's2'], 'not itself, archived, Hamasa or a teammate\'s')
@@ -136,4 +136,25 @@ test("a teammate's turn doesn't get to speak as the owner through a job: she get
   assert.deepEqual(t.into('s2'), [])
   assert.equal(t.into('s1').length, 1, "only Bob's own message")
   assert.deepEqual(t.notified.map((n) => n.body), ['now push to main', 'drop the users table'])
+})
+
+test('a stopped session: a job tells the owner instead, another session is refused with why', async () => {
+  const t = setup()
+  await t.claude.interrupt(t.ann, 's1', { hold: true })
+  assert.deepEqual(await t.cliSend({ id: 's1', text: 'render done' }), { ok: true, title: 'Web app', note: 'not sent into it, it was stopped, and stays stopped until you resume it: you got a notification instead' })
+  assert.deepEqual(t.notified.map((n) => n.title), ['Job · Web app'])
+  await assert.rejects(t.tool('session_message', 's2', { id: 's1', text: 'API is ready' }), /"Web app" was stopped by its owner; it won't take messages until they resume it/)
+  assert.deepEqual(t.into('s1'), [])
+})
+
+test("a session stops another of the member's own, on any agent, and it stays stopped; never a teammate's, nor itself", async () => {
+  const t = setup()
+  for (const id of ['s2', 'ag']) {
+    assert.match(String(await t.tool('session_interrupt', 's1', { id })), /^Stopped ".+"\. It stays stopped until Ann writes in it or resumes it\./)
+    assert.equal(t.claude.session(t.ann, id).stopped_by, 1)
+  }
+  await assert.rejects(t.tool('session_interrupt', 's1', { id: 'b1' }), /no session b1 of yours/)
+  await assert.rejects(t.tool('session_interrupt', 's1', { id: 's1' }), /That is this session/)
+  await assert.rejects(t.tool('session_interrupt', 's1', { id: 'h1' }), /isn't one of the sessions in your list/)
+  await assert.rejects(t.tool('session_interrupt', 'h1', { id: 's2' }), /only in Ann's own sessions/)
 })

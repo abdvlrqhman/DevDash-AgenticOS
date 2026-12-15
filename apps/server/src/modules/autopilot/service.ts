@@ -305,7 +305,8 @@ export function autopilotService({ db, hub, claude, notify, team = () => undefin
       const goal = (q.goal.get(s.id, user.id) as { message_uuid: string } | undefined)?.message_uuid ?? null
       const c: Candidate = {
         status: s.status, mode: s.mode, started: !!s.started, archived: !!s.archived,
-        excluded: s.role || s.origin_kind === 'assistant' || s.origin_kind === 'proposal' || ownerOnly(s.harness, opened),
+        // Stopped by a person: it stays stopped until they resume it.
+        excluded: s.role || s.origin_kind === 'assistant' || s.origin_kind === 'proposal' || ownerOnly(s.harness, opened) || !!s.stopped_by,
         viewers: hub.viewers(`session:${s.id}`).length, lastActivity: s.last_activity_at,
         lastSender: last ? (last.user_id === user.id ? 'owner' : 'teammate') : null,
         goal, statusDetail: s.status_detail,

@@ -167,7 +167,7 @@ test("the agent's tools work only in the member's own agent, and act as them", a
 
   const listed = await rpc('ann', 'sessions_list', sessionId) as { id: string }[]
   assert.deepEqual(listed.map((s) => s.id), ['plain']) // not its own conversation
-  assert.equal(await rpc('ann', 'session_send', sessionId, { id: 'plain', text: 'run the tests' }), "Sent. Check on it with session_read; it's at /sessions/plain.")
+  assert.equal(await rpc('ann', 'session_send', sessionId, { id: 'plain', text: 'run the tests' }), "Sent: it starts on it now. Check on it with session_read; it's at /sessions/plain.")
   const msg = sent.findLast((r) => r.op === 'claude.send')!
   assert.deepEqual((msg.content as { text: string }[]).at(-1)!.text, "(From Hamasa, Ann's personal agent) run the tests")
   await assert.rejects(rpc('ann', 'session_send', sessionId, { id: sessionId, text: 'loop' }), /your own conversations/)
@@ -537,4 +537,52 @@ test("on Codex or Antigravity, Hamasa's schedules, hand-offs and follow-ups send
     // On its own, Hamasa starts sessions on it too.
     assert.equal(session((await rpc('ann', 'session_create', chat, { prompt: 'Look around.', agent: harness, folder: '~' }) as { id: string }).id).harness, harness)
   }
+})
+
+test("session_send says it's queued when the session is busy, and sent when it starts on it now", async () => {
+  const { assistant, rpc, db, ann } = setup()
+  const { sessionId } = await assistant.setup(ann, { harness: 'claude', profile: 'default' })
+  db.prepare("update claude_sessions set status = 'working' where id = 'plain'").run()
+  assert.equal(await rpc('ann', 'session_send', sessionId, { id: 'plain', text: 'also the docs' }), "Queued, it's busy (next in line). Check on it with session_read; it's at /sessions/plain.")
+})
+
+test("Hamasa stops Ann's own Codex and Antigravity sessions, and corrects them on her own word; teammates' stay out of reach", async () => {
+  const { assistant, claude, rpc, sent, db, emit, ann } = setup()
+  const { sessionId } = await assistant.setup(ann, { harness: 'claude', profile: 'default' })
+  const id = sessionId!
+  const ses = db.prepare("insert into claude_sessions (id, owner_id, harness, title, cwd, started, shared, shared_can_send) values (?, ?, ?, ?, '/home/x', 1, ?, ?)")
+  ses.run('cx', 1, 'codex', 'API', 0, 0)
+  ses.run('ag', 1, 'antigravity', 'Design', 0, 0)
+  ses.run('bcx', 2, 'codex', "Bob's API", 1, 1) // shared with everyone, may send: still Codex, so Ann only watches
+  ses.run('bag', 2, 'antigravity', "Bob's design", 1, 0)
+  const typed = (text: string) => claude.send(ann, id, text, [], [], [], { typed: true })
+  const quiet = () => emit({ ev: 'claude.status', id, status: 'idle' })
+  const into = (sid: string) => sent.filter((r) => r.op === 'claude.send' && (r.launch as { id: string }).id === sid)
+
+  // Stopping is the safe direction: her own sessions on any agent, from any turn; it holds like her Stop button.
+  for (const sid of ['cx', 'ag']) {
+    assert.match(await rpc('ann', 'session_stop', id, { id: sid }) as string, /^Stopped\. It stays stopped/)
+    assert.deepEqual(sent.at(-1), { op: 'claude.interrupt', id: sid, hold: true })
+    assert.equal(claude.session(ann, sid).stopped_by, 1)
+  }
+  for (const sid of ['bcx', 'bag']) await assert.rejects(rpc('ann', 'session_stop', id, { id: sid }), /Only the owner can send/, "a teammate's")
+
+  // A correction on her own word: her hand, so it reaches them, and starts again the one she stopped.
+  await typed('Tell the API session to use the v2 endpoint, and the design one to keep the old colours')
+  assert.match(await rpc('ann', 'session_send', id, { id: 'cx', text: 'Use the v2 endpoint.' }) as string, /^Sent/)
+  assert.match(await rpc('ann', 'session_send', id, { id: 'ag', text: 'Keep the old colours.' }) as string, /^Sent/)
+  assert.equal(into('cx').length, 1)
+  assert.equal(into('ag').length, 1)
+  assert.equal(claude.session(ann, 'ag').stopped_by, null, 'resumed by her word')
+  assert.equal(claude.typedByOwner('ag'), false, "it's still Hamasa writing there, not her typing")
+  // Even on her word, not into a teammate's.
+  await assert.rejects(rpc('ann', 'session_send', id, { id: 'bcx', text: 'Use v2.' }), /Only the owner can send/)
+  await assert.rejects(rpc('ann', 'session_send', id, { id: 'bag', text: 'Hi.' }), /Only the owner can send/)
+
+  // Hamasa's own turns (a schedule, a follow-up) follow up in her Codex sessions; her Antigravity ones keep the old gate.
+  quiet()
+  await claude.send(ann, id, '⏰ Scheduled: Morning\n\nCheck the API session.', [])
+  await rpc('ann', 'session_send', id, { id: 'cx', text: 'Carry on.' })
+  await assert.rejects(rpc('ann', 'session_send', id, { id: 'ag', text: 'Carry on.' }), /take your messages only when Ann asks for it in a message they write here/)
+  assert.equal(into('cx').length + into('ag').length, 3)
 })

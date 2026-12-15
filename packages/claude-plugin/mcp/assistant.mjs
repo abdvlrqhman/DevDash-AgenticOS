@@ -37,7 +37,7 @@ export const ASSISTANT_TOOLS = [
   },
   {
     name: 'session_send',
-    description: "Send a message to one of the person's sessions (or a shared one they can write in), as them: a follow-up, a correction, \"run the tests\". It's queued if the session is busy.",
+    description: "Send a message to one of the person's sessions (or a shared one they can write in), as them: a follow-up, a correction, \"run the tests\". It's queued if the session is busy. In their Codex and Antigravity sessions only when they ask you to in a message they write here.",
     inputSchema: obj({ id, text: { type: 'string' } }, ['id', 'text']),
   },
   {
@@ -85,7 +85,7 @@ export const ASSISTANT_TOOLS = [
   },
   {
     name: 'session_stop',
-    description: "Stop a session's current turn (like the Stop button). It keeps its conversation.",
+    description: "Stop a session's current turn (like the Stop button). It keeps its conversation, and stays stopped until the person writes in it or resumes it (or you do, when they ask you to).",
     inputSchema: obj({ id }, ['id']),
   },
   {

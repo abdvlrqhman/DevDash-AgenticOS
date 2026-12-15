@@ -37,6 +37,13 @@ export const soloAgent = (harness: string | null | undefined, opened: readonly s
 /** Antigravity has no CLI mode at all (no terminal app takes DevDash's rules), opened or not. */
 const chatOnly = (harness: string | null | undefined) => harness === 'antigravity'
 const SOLO_SHARING = (harness: string) => `Teammates can watch ${agentName(harness)} sessions, not send in them: it runs on your own plan, which Google's terms don't let you share.`
+/** What a job, another session or Hamasa is told about a session someone stopped (claude.send refuses them). */
+export const stoppedText = (s: Pick<SessionRow, 'title' | 'owner_id' | 'stopped_by' | 'stopped_by_name'>) =>
+  `"${s.title}" was stopped by ${s.stopped_by === s.owner_id ? 'its owner' : s.stopped_by_name ?? 'a teammate'}; it won't take messages until they resume it.`
+/** Where a message went, as its agent said (claude.send's `out`): waiting behind a turn, after `ahead` others; or starting one now. */
+export type SendOut = { queued?: boolean; ahead?: number }
+/** For a sender (Hamasa, a parent session): "Queued, it's busy (2 ahead)" or "Sent: it starts on it now". */
+export const sendNote = (o: SendOut) => (o.queued ? `Queued, it's busy (${o.ahead ? `${o.ahead} ahead` : 'next in line'})` : 'Sent: it starts on it now')
 export const harnessOf = (v: string | null | undefined): Harness => ((HARNESSES as readonly string[]).includes(v ?? '') ? (v as Harness) : 'claude')
 /** Another agent as the member's agent sees it: installed or not, and its profiles with the providers each connected. */
 /** `blocked`: what stops its sessions on this server, as it last reported (Antigravity: Google blocks the location). */
@@ -159,6 +166,10 @@ export function toDto(s: SessionRow) {
     origin: s.origin_kind ? { kind: s.origin_kind, role: s.origin_role } : null,
     // Its owner let teammates and automations use their sessions on this agent (claude/service.ts ownerOnly).
     openToOthers: !!s.owner_open,
+    // Someone pressed Stop: nothing automated wakes it until they (or the owner) write in it again, or Resume.
+    stoppedBy: s.stopped_by ? { id: s.stopped_by, name: s.stopped_by_name ?? '' } : null,
+    // Messages waiting in its queue (while stopped: until it's resumed, or they're discarded).
+    queued: s.queued ?? 0,
     tasks: live.get(s.id)?.tasks ?? [],
     efforts: live.get(s.id)?.efforts ?? null,
   }
@@ -645,6 +656,13 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
           publish(s.id)
         }
         return
+      case 'claude.taken': {
+        // Its agent took these in (or dropped them for good): no longer kept to send again.
+        const uuids = Array.isArray(ev.uuids) ? (ev.uuids as unknown[]).filter((u): u is string => typeof u === 'string') : []
+        repo.unqueue(s.id, uuids)
+        if (s.stopped_by) publish(s.id)
+        return
+      }
       case 'claude.crons':
         return setLive(s.id, { crons: Math.max(0, Number(ev.count) || 0) })
       case 'claude.tasks': {
@@ -805,11 +823,18 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const lost = { tasks: !l && !!was?.tasks?.length, crons: !l && !!was?.crons }
       setLive(s.id, { remoteUrl: l?.mode === 'chat' ? (l.remote ?? null) : null, tasks: l?.mode === 'chat' ? (l.tasks ?? []) : [], crons: l ? was?.crons : 0 })
       if (!l && s.remote_control && s.mode === 'chat' && s.started && s.status !== 'working') void restoreRemote(s)
-      if (!l && (s.status === 'working' || lost.tasks || lost.crons) && s.started && Date.now() - (resumed.get(s.id) ?? 0) > 30 * 60_000) {
-        void resumeInterrupted(s, s.status === 'working' ? RESUME_TEXT : resumeText(lost))
-        continue
-      }
+      // Stopped by a person: it stays stopped, whatever the restart cut short (they resume it themselves), and what waits
+      // in its queue waits on. Otherwise what waited goes in again, in order, after the nudge to carry on.
       const mode = l?.mode === 'cli' ? 'cli' : 'chat'
+      const wake = !l && (s.status === 'working' || lost.tasks || lost.crons) && s.started && !s.stopped_by && Date.now() - (resumed.get(s.id) ?? 0) > 30 * 60_000
+      const requeue = !s.stopped_by && mode === 'chat' && s.queued > 0
+      if (wake || requeue) {
+        void (async () => {
+          if (wake) await resumeInterrupted(s, s.status === 'working' ? RESUME_TEXT : resumeText(lost))
+          if (requeue) await redeliver(s).catch((err: Error) => console.error(`requeue ${s.id}:`, err.message))
+        })()
+        if (wake) continue
+      }
       const status = l?.status && STATUSES.has(l.status) ? l.status : s.status === 'working' || s.status === 'waiting' ? 'idle' : s.status
       if (!l || (status !== 'working' && status !== 'waiting')) { typedTurn.delete(s.id); othersTurn.delete(s.id) }
       if (mode !== s.mode || status !== s.status) {
@@ -872,11 +897,46 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     return { docs, note }
   }
 
+  /** A stopped session takes messages again: what waited in its queue goes in first, in order. */
+  async function resume(s: SessionRow) {
+    repo.patch(s.id, { stopped_by: null })
+    s.stopped_by = null
+    publish(s.id)
+    await redeliver(s)
+  }
+
+  /**
+   * Sends again, in order, what waits in the session's queue: after its agent restarted (its queue went with it), or when
+   * it's resumed. Under each message's own id: the agent takes each once, and what it already took isn't run again.
+   * Each as its sender's: a teammate's still runs behind the guest gate.
+   */
+  // shortcut: if the agent took a message while the server was away (its claude.taken never came) and then restarted
+  // too, an OpenCode/Codex/Antigravity message is run again (Claude Code's transcript is checked); rare, so not tracked.
+  async function redeliver(s: SessionRow) {
+    for (const q of repo.queued(s.id)) {
+      // Not the owner's typed word, as far as anyone knows now; a teammate's makes it a teammate's turn (see sendTo).
+      typedTurn.set(s.id, false)
+      othersTurn.set(s.id, (othersTurn.get(s.id) ?? false) || q.id !== s.owner_id)
+      const r = await agents.request<{ queued?: boolean }>(s.owner_username, {
+        op: 'claude.send', launch: launch(s), uuid: q.uuid, guest: guestOf(q, s), content: q.content, requeue: true,
+      })
+      if (r.queued !== true) repo.unqueue(s.id, [q.uuid])
+    }
+    publish(s.id)
+  }
+
   // shortcut: in memory and never trimmed (one short id per message typed); a server restart forgets it, and a send
   // retried across one repeats the broadcast below (pages dedupe it by id). Move to the senders table if that matters.
   const finished = new Set<string>()
   /** `id`: the sender's own id for the message; sent again with it (its answer was lost), the agent takes it once. */
-  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash', newConversation = false, id?: string) {
+  /** `hand`: the owner's own word through their agent (Hamasa on what they typed): it may start a stopped session. */
+  async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash', newConversation = false, id?: string, hand = false, out: SendOut = {}) {
+    if (s.stopped_by) {
+      // Only a person's own message starts it again: the owner's, or whoever stopped it. Jobs, other sessions, Hamasa's
+      // own runs, autopilot and delegation are refused (their callers tell the sender, or the owner).
+      if (!(typed || hand) || (user.id !== s.owner_id && user.id !== s.stopped_by)) throw new AppError(409, 'stopped', stoppedText(s))
+      await resume(s) // what waited goes first
+    }
     const inline = [...images, ...files].reduce((n, a) => n + (a.data.length * 3) / 4, 0)
     if (inline + uploads.reduce((n, u) => n + u.size, 0) > MAX_ATTACHMENTS_BYTES) {
       throw new AppError(400, 'too_big', 'Attachments can add up to 250 MB per message.')
@@ -898,11 +958,25 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         return []
       }
     }) : []
-    const sent = await agents.request<{ duplicate?: boolean }>(s.owner_username, {
-      // No native id: the agent starts a new conversation, and the claude.native it reports replaces the saved one.
-      op: 'claude.send', launch: newConversation ? { ...launch(s), nativeId: null } : launch(s), uuid, guest,
-      content: guest ? [guestNote(guest, s), ...message.content] : [...before, ...message.content],
-    })
+    const sending = guest ? [guestNote(guest, s), ...message.content] : [...before, ...message.content]
+    // Kept until its agent says it took it in: if the agent goes away first, the server sends it again (redeliver).
+    // shortcut: inline images and documents are kept here too while it waits (up to 250 MB); fine for a queue, move them
+    // to files if queues of big attachments become common.
+    repo.queue(s.id, uuid, sending)
+    let sent: { duplicate?: boolean; queued?: boolean; ahead?: number }
+    try {
+      sent = await agents.request(s.owner_username, {
+        // No native id: the agent starts a new conversation, and the claude.native it reports replaces the saved one.
+        op: 'claude.send', launch: newConversation ? { ...launch(s), nativeId: null } : launch(s), uuid, guest, content: sending,
+      })
+    } catch (err) {
+      repo.unqueue(s.id, [uuid])
+      throw err
+    }
+    // Started a turn now (or taken already): nothing to keep. An agent on older code doesn't say, nor tell when it takes one.
+    if (sent.queued !== true) repo.unqueue(s.id, [uuid])
+    out.queued = sent.queued ?? (s.status === 'working' || s.status === 'waiting')
+    out.ahead = sent.ahead ?? 0
     // Sent again under the page's id: what follows runs once, also when the first send's answer never came (a timeout).
     if (id) {
       if (sent.duplicate && finished.has(`${s.id}:${id}`)) return uuid
@@ -1123,7 +1197,12 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     /** `by`: DevDash sends it for the owner (a delegated task's report): features that watch the owner's word skip it. */
     /** `hamasa`: Hamasa's own schedules, hand-offs and follow-ups, into the member's own Hamasa conversation only. */
     /** `uuid`: the sender's own id for the message, so sending it again can't deliver it twice (sendTo). */
-    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by, hamasa, newConversation = false, uuid }: { typed?: boolean; by?: 'devdash'; hamasa?: boolean; newConversation?: boolean; uuid?: string } = {}) {
+    /** `out`: filled in with where it went: queued behind a turn (and how many ahead), or starting one now. */
+    /**
+     * `hand`: the owner's own word through their agent (Hamasa, in a turn answering only what they typed): it counts as
+     * theirs for an agent only they drive, and starts again a session they stopped. Never for anyone else's session.
+     */
+    async send(user: User, id: string, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], { typed = false, by, hamasa, newConversation = false, uuid, out, hand = false }: { typed?: boolean; by?: 'devdash'; hamasa?: boolean; newConversation?: boolean; uuid?: string; out?: SendOut; hand?: boolean } = {}) {
       const s = find(user, id)
       requireSend(user, s)
       if (newConversation) {
@@ -1135,8 +1214,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       // terms allow calling Antigravity as a subagent from another harness (antigravity.google/terms §6).
       // Picking a solo agent for Hamasa is the member's opt-in to its own unattended turns there, and only there.
       const ownHamasa = hamasa && s.origin_kind === 'assistant' && s.owner_id === user.id
-      if (soloAgent(s.harness, opened(s.owner_id)) && !typed && by !== 'devdash' && !ownHamasa) throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
-      return sendTo(user, s, text, images, files, uploads, typed, by, newConversation, uuid)
+      const byHand = hand && s.owner_id === user.id
+      if (soloAgent(s.harness, opened(s.owner_id)) && !typed && by !== 'devdash' && !ownHamasa && !byHand) throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what their owner types in them: no schedules, autopilot or agents.`)
+      return sendTo(user, s, text, images, files, uploads, typed, by, newConversation, uuid, byHand, out)
     },
 
     /**
@@ -1278,11 +1358,39 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       await agents.request(s.owner_username, { op: 'claude.answer', id, requestId, result, by: { owner: user.id === s.owner_id } })
     },
 
-    async interrupt(user: User, id: string) {
+    /**
+     * `hold`: a person (or their agent for them) stopped it: it stays stopped until they write in it again or Resume
+     * (see sendTo). Without it (voice talking over an answer, delegation stopping a child) only the turn stops.
+     */
+    async interrupt(user: User, id: string, { hold = false } = {}) {
       const s = find(user, id)
       requireSend(user, s)
-      await agents.request(s.owner_username, { op: 'claude.interrupt', id })
+      if (hold) {
+        repo.patch(id, { stopped_by: user.id })
+        publish(id)
+      }
+      await agents.request(s.owner_username, { op: 'claude.interrupt', id, ...(hold ? { hold: true } : {}) })
       stopped(s)
+    },
+
+    /** Resume without a message: the owner, or whoever stopped it. What waited in its queue goes in, in order. */
+    async resume(user: User, id: string) {
+      const s = find(user, id)
+      if (user.id !== s.owner_id && user.id !== s.stopped_by) throw new AppError(403, 'forbidden', 'Only the owner, or whoever stopped it, can resume it.')
+      if (s.stopped_by) await resume(s)
+      return toDto(repo.byId(id)!)
+    },
+
+    /** The owner drops what waits in a stopped session's queue, so resuming it doesn't send it. */
+    async discardQueued(user: User, id: string) {
+      const s = find(user, id)
+      requireOwner(user, s)
+      if (!s.stopped_by) throw new AppError(409, 'not_stopped', 'Only while it is stopped: stop it first.')
+      const uuids = repo.queued(id).map((q) => q.uuid)
+      repo.unqueue(id, uuids)
+      await agents.request(s.owner_username, { op: 'claude.discard', id, uuids }).catch(() => {})
+      publish(id)
+      return toDto(repo.byId(id)!)
     },
 
     async update(user: User, id: string, p: {
@@ -1486,6 +1594,20 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         op: 'claude.history', launch: launch(s), before, turns: HISTORY_TURNS,
       }, 120_000)
       const turns = new Map(repo.turns(id).map((t) => [t.after_uuid, t]))
+      // What waits in its queue shows as queued, also once its agent forgot it (a restart) or showed it as sent.
+      const waits = new Map(repo.queued(id).map((q) => [q.uuid, q]))
+      for (const m of page.messages as { uuid?: string; devdash_queued?: boolean; devdash_lost?: boolean }[]) {
+        if (!m.uuid || !waits.has(m.uuid)) continue
+        waits.delete(m.uuid)
+        // In Claude Code's own transcript: it took it, and its news never came (the server was away).
+        if (s.harness === 'claude' && !m.devdash_queued && !m.devdash_lost) repo.unqueue(id, [m.uuid])
+        else Object.assign(m, { devdash_queued: true, devdash_lost: undefined })
+      }
+      if (!before) {
+        for (const q of waits.values()) {
+          page.messages.push({ type: 'user', uuid: q.uuid, parent_tool_use_id: null, message: { role: 'user', content: q.content }, timestamp: new Date(q.at * 1000).toISOString(), devdash_queued: true } as { uuid: string })
+        }
+      }
       const messages: unknown[] = []
       for (const m of page.messages) {
         messages.push(lighter(m))

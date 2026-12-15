@@ -9,7 +9,7 @@ import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import { AGENT_NAME } from '../assistant/prompt.ts'
 import type { SessionRow } from '../claude/repo.ts'
-import { agentName, HARNESSES, ownerOnly, type AgentInfo, type ClaudeService, type Harness } from '../claude/service.ts'
+import { agentName, HARNESSES, ownerOnly, sendNote, type AgentInfo, type ClaudeService, type Harness, type SendOut } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 
 /**
@@ -269,7 +269,8 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
     const user = userOf(d.owner_id)
     const parent = user && sessionOf(user, d.parent_id)
     if (!user || !parent || parent.archived) return
-    if (parent.mode === 'cli') {
+    // Open in its terminal, or stopped by a person (it takes no message from DevDash until they resume it).
+    if (parent.mode === 'cli' || parent.stopped_by) {
       return void notify(user.id, 'finished', { ...alert, url: `/sessions/${parent.id}`, tag: `delegation:${d.id}` }).catch(() => {})
     }
     const asides = q.asides.all(parent.id) as DelegationRow[]
@@ -505,9 +506,10 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
       }
       q.messaged.run(d.id)
       // The parent's agent wrote it, not the member: autopilot doesn't take it for their word (see claude.send `by`).
-      await claude.send(user, c.id, `(DevDash) From your parent session "${s.title}": ${text}`, [], [], [], { by: 'devdash' })
+      const out: SendOut = {}
+      await claude.send(user, c.id, `(DevDash) From your parent session "${s.title}": ${text}`, [], [], [], { by: 'devdash', out })
       publish(s.id)
-      return `Sent${c.status === 'working' ? ' (queued: it is working)' : ''}. Its reply comes here when it's done.`
+      return `${sendNote(out)}. Its reply comes here when it's done.`
     },
 
     async stop(username: string, sessionId: string | null, a: Record<string, unknown>) {

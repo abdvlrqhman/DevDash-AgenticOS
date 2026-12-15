@@ -20,7 +20,8 @@ export type PermissionResult =
   | { behavior: 'allow'; updatedInput?: Record<string, unknown>; updatedPermissions?: unknown[] }
   | { behavior: 'deny'; message: string; interrupt?: boolean }
 export type Query = AsyncGenerator<SDKMessage, void> & {
-  interrupt(): Promise<unknown>
+  /** `still_queued`: the messages it will still run (newer Claude Code says; older answers nothing). */
+  interrupt(): Promise<{ still_queued?: string[] } | undefined | void>
   setPermissionMode(mode: PermissionMode): Promise<void>
   setModel(model?: string): Promise<void>
   /** Session-scoped settings, applied live (e.g. { effortLevel: 'xhigh' }; null resets to the model default). */

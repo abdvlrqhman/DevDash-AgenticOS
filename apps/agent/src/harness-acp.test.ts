@@ -498,9 +498,9 @@ test('a message sent again with the same id (its answer was lost on the way back
   rmSync(logFile, { force: true })
   try {
     const done = new Promise<void>((r) => { ended = r })
-    assert.equal(await H.send(l, [{ type: 'text', text: 'What is 2+2?' }], uuid), true)
+    assert.equal((await H.send(l, [{ type: 'text', text: 'What is 2+2?' }], uuid)).duplicate, false)
     await done
-    assert.equal(await H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'What is 2+2?' }], uuid), false)
+    assert.equal((await H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'What is 2+2?' }], uuid)).duplicate, true)
     assert.equal(received().filter((m) => m.method === 'session/prompt').length, 1)
     assert.equal((H.history(l, {}).messages as { type: string }[]).filter((m) => m.type === 'user').length, 1)
   } finally {
@@ -616,4 +616,73 @@ test("Codex's sign-ins: a code or a browser for ChatGPT, and an API key that is 
   assert.deepEqual([key[0], key[1], ...key.slice(3)], ['bash', '-c', bin, 'cli', 'login', '--with-api-key'])
   assert.match(key[2]!, /read -rsp/, 'asked for without showing it')
   assert.throws(() => H.loginCommand('codex', 'default', 'acct'), /unknown sign-in/)
+})
+
+test('a send says where it went: the first starts a turn, the next ones queue behind it, each after those sent before', async () => {
+  let ends = 0
+  let all: (() => void) | undefined
+  let asked: ((requestId: string) => void) | undefined
+  H.setEmitter((e) => {
+    if (e.ev === 'claude.permission') asked?.(e.requestId as string)
+    if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result' && ++ends === 3) all?.()
+  })
+  const l = { id: randomUUID(), harness: 'opencode', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+  const done = new Promise<void>((r) => { all = r })
+  const waiting = new Promise<string>((r) => { asked = r })
+  const ids = [randomUUID(), randomUUID(), randomUUID()]
+  try {
+  // The first turn waits for a permission, so the next two find it busy.
+  assert.deepEqual(await H.send(l, [{ type: 'text', text: 'Please run `git status --short`.' }], ids[0]!), { duplicate: false, queued: false, ahead: 0 })
+  const requestId = await waiting
+  assert.deepEqual(await H.send(l, [{ type: 'text', text: 'second' }], ids[1]!), { duplicate: false, queued: true, ahead: 0 })
+  assert.deepEqual(await H.send(l, [{ type: 'text', text: 'third' }], ids[2]!), { duplicate: false, queued: true, ahead: 1 })
+  assert.deepEqual(await H.send(l, [{ type: 'text', text: 'third' }], ids[2]!), { duplicate: true, queued: true }, 'sent again while it waits: still waiting')
+  H.answer(l.id, requestId, { behavior: 'allow', updatedInput: {} })
+  await done
+  assert.deepEqual(await H.send(l, [{ type: 'text', text: 'third' }], ids[2]!), { duplicate: true, queued: false }, 'sent again once taken: not waiting')
+  } finally {
+    await H.stop(l.id)
+  }
+})
+
+test('a Stop that holds keeps what was queued, to be sent again once (and kept once); a plain stop drops it and says so', async () => {
+  const events: Record<string, unknown>[] = []
+  let asked: ((requestId: string) => void) | undefined
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => {
+    events.push(e)
+    if (e.ev === 'claude.permission') asked?.(e.requestId as string)
+    if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.()
+  })
+  const l = { id: randomUUID(), harness: 'opencode', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+  const taken = () => events.filter((e) => e.ev === 'claude.taken').flatMap((e) => e.uuids as string[])
+  const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()]
+  try {
+  const waiting = new Promise<string>((r) => { asked = r })
+  await H.send(l, [{ type: 'text', text: 'Please run `git status --short`.' }], a)
+  await waiting
+  assert.equal((await H.send(l, [{ type: 'text', text: 'second' }], b)).queued, true)
+  assert.deepEqual(taken(), [a], 'the first was taken; the second waits')
+  let done = new Promise<void>((r) => { ended = r })
+  await H.interrupt(l.id, true)
+  await done
+  assert.deepEqual(taken(), [a], 'held: the server keeps it')
+  // Resumed: the server sends it again under its id; it runs, and DevDash's transcript has it once.
+  done = new Promise<void>((r) => { ended = r })
+  assert.deepEqual(await H.send({ ...l, nativeId: 'ses_fake', started: true }, [{ type: 'text', text: 'second' }], b, null, true), { duplicate: false, queued: false, ahead: 0 })
+  await done
+  assert.deepEqual(taken(), [a, b])
+  assert.equal((H.history(l, {}).messages as { uuid?: string }[]).filter((m) => m.uuid === b).length, 1)
+  // A plain stop (voice talking over it, a delegation stopping a child) drops what waits, and the server forgets it.
+  const again = new Promise<string>((r) => { asked = r })
+  await H.send(l, [{ type: 'text', text: 'Please run `git log`.' }], randomUUID())
+  await again
+  await H.send(l, [{ type: 'text', text: 'third' }], c)
+  done = new Promise<void>((r) => { ended = r })
+  await H.interrupt(l.id)
+  await done
+  assert.ok(taken().includes(c))
+  } finally {
+    await H.stop(l.id)
+  }
 })

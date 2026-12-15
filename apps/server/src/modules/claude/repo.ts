@@ -52,6 +52,11 @@ export type SessionRow = {
   people: number
   /** 1: its owner let teammates and automations use their sessions on its agent (agent_open). */
   owner_open: number
+  /** Who pressed Stop: until they or the owner write in it again (or Resume), nothing automated wakes it. */
+  stopped_by: number | null
+  stopped_by_name: string | null
+  /** Messages waiting in its queue, kept to send again if its agent goes away (claude_message_senders.queued). */
+  queued: number
   project_slug: string | null
   project_name: string | null
 }
@@ -65,7 +70,9 @@ export type Defaults = { harness: string; profile: string; model: string | null;
 
 const SELECT = `select s.*, u.username as owner_username, u.name as owner_name, p.slug as project_slug, p.name as project_name,
   (select count(*) from claude_session_viewers v where v.session_id = s.id) as people, pg.caps as project_guest_caps,
-  exists (select 1 from agent_open o where o.user_id = s.owner_id and o.harness = s.harness) as owner_open
+  exists (select 1 from agent_open o where o.user_id = s.owner_id and o.harness = s.harness) as owner_open,
+  (select name from users sb where sb.id = s.stopped_by) as stopped_by_name,
+  (select count(*) from claude_message_senders q where q.session_id = s.id and q.queued is not null) as queued
   from claude_sessions s join users u on u.id = s.owner_id left join projects p on p.id = s.project_id
   left join project_guest_caps pg on pg.user_id = s.owner_id and pg.project_id = s.project_id`
 /**
@@ -77,7 +84,7 @@ export const canSeeSql = (who: string) =>
     and (s.project_id is null or exists (select 1 from projects pp where pp.id = s.project_id and ${seesSql('pp', who)}))))`
 
 // Columns a PATCH may touch; anything else is ignored.
-const PATCHABLE = ['title', 'title_custom', 'shared', 'shared_can_send', 'archived', 'model', 'effort', 'permission_mode', 'mode', 'started', 'fast_mode', 'remote_control', 'context_json', 'instructions', 'tool_policy', 'listed', 'reach_tailnet', 'tailnet_mcp', 'tailnet_mcps', 'guest_caps', 'guest_caps_custom', 'origin_kind', 'origin_role', 'native_id', 'drive', 'advisor_model', 'full_context'] as const
+const PATCHABLE = ['title', 'title_custom', 'shared', 'shared_can_send', 'archived', 'model', 'effort', 'permission_mode', 'mode', 'started', 'fast_mode', 'remote_control', 'context_json', 'instructions', 'tool_policy', 'listed', 'reach_tailnet', 'tailnet_mcp', 'tailnet_mcps', 'guest_caps', 'guest_caps_custom', 'origin_kind', 'origin_role', 'native_id', 'drive', 'advisor_model', 'full_context', 'stopped_by'] as const
 export type Patch = Partial<Pick<SessionRow, (typeof PATCHABLE)[number]>>
 
 const toComment = (r: { id: number; body: string; created_at: number; user_id: number; name: string }): Comment => ({ id: r.id, body: r.body, createdAt: r.created_at, user: { id: r.user_id, name: r.name } })
@@ -103,6 +110,10 @@ export function claudeRepo(db: Db) {
     addSender: db.prepare(`insert or ignore into claude_message_senders (session_id, message_uuid, user_id) values (?, ?, ?)`),
     senders: db.prepare(`select m.message_uuid, u.id, u.name from claude_message_senders m join users u on u.id = m.user_id where m.session_id = ?`),
     lastSender: db.prepare(`select u.id, u.name from claude_message_senders m join users u on u.id = m.user_id where m.session_id = ? order by m.rowid desc limit 1`),
+    queue: db.prepare(`update claude_message_senders set queued = ?, queued_at = unixepoch() where session_id = ? and message_uuid = ?`),
+    unqueue: db.prepare(`update claude_message_senders set queued = null, queued_at = null where session_id = ? and message_uuid = ?`),
+    queued: db.prepare(`select m.message_uuid as uuid, m.queued as content, m.queued_at as at, u.id, u.name from claude_message_senders m
+      join users u on u.id = m.user_id where m.session_id = ? and m.queued is not null order by m.rowid`),
     insertTurn: db.prepare(`insert or ignore into claude_turns (session_id, result_uuid, after_uuid, prompt_uuid, ok, duration_ms, cost_usd, turn_cost_usd,
       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, model) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     lastTotal: db.prepare(`select cost_usd from claude_turns where session_id = ? order by id desc limit 1`),
@@ -158,6 +169,12 @@ export function claudeRepo(db: Db) {
         .run(...keys.map((k) => p[k] as string | number | null), id)
     },
     addSender: (sessionId: string, uuid: string, userId: number) => void s.addSender.run(sessionId, uuid, userId),
+    /** A message waits in the session's queue: its content as sent, until its agent says it took it (unqueue). */
+    queue: (sessionId: string, uuid: string, content: unknown[]) => void s.queue.run(JSON.stringify(content), sessionId, uuid),
+    unqueue: (sessionId: string, uuids: string[]) => { for (const u of uuids) s.unqueue.run(sessionId, u) },
+    /** What waits, oldest first, with who sent each. */
+    queued: (sessionId: string) => (s.queued.all(sessionId) as { uuid: string; content: string; at: number; id: number; name: string }[])
+      .map((r) => ({ ...r, content: JSON.parse(r.content) as unknown[] })),
     senders: (sessionId: string) =>
       Object.fromEntries((s.senders.all(sessionId) as { message_uuid: string; id: number; name: string }[]).map((r) => [r.message_uuid, { id: r.id, name: r.name }])),
     insertTurn: (t: Omit<TurnRow, 'created_at'>) => void s.insertTurn.run(

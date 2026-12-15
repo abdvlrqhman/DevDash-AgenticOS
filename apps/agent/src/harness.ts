@@ -10,8 +10,8 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { notFound, PROTOCOL_VERSION, Rpc, Transcriber, type ToolCall, type Usage } from './acp.ts'
 import {
-  cliSession, ensureStorage, IDLE_CLOSE_MS, pageOf, PLUGIN_DIR, PROFILE_RE, setupTailnet, systemAppend, teardownTailnet, took, tookAlready, validate,
-  type Guest, type HistoryMessage, type Launch, type Pending, type Status,
+  cliSession, ensureStorage, IDLE_CLOSE_MS, pageOf, PLUGIN_DIR, PROFILE_RE, forget, setupTailnet, systemAppend, teardownTailnet, took, tookAlready, validate,
+  type Guest, type HistoryMessage, type Launch, type Pending, type Status, type Took,
 } from './claude.ts'
 import { guestMay } from './guest.ts'
 import type { PermissionResult } from './sdk.ts'
@@ -806,6 +806,7 @@ async function runTurns(c: Chat) {
     while (c.queue.length && !c.rpc.closed) {
       const next = c.queue.shift()!
       c.lastTaken = Date.now()
+      emit({ ev: 'claude.taken', id: c.launch.id, uuids: [next.uuid] }) // the server stops keeping it to send again
       setStatus(c, c.launch.id, 'working')
       const started = Date.now()
       try {
@@ -846,6 +847,7 @@ function closed(c: Chat) {
   }
   c.pending.clear()
   const crashed = c.status === 'working' && !c.stopping
+  drop(c, false) // what it hadn't taken goes with it, as before
   if (c.followUp) c.followUp.cancelled ||= c.stopping
   endFollowUp(c)
   if (c.status !== 'idle' || crashed) setStatus(c, id, crashed ? 'error' : 'idle', crashed ? `${c.agent.name} stopped unexpectedly.` : undefined)
@@ -870,9 +872,12 @@ const signedIn = new Map<string, number>()
 const retire = (c: Chat) => (c.authFailed || (signedIn.get(`${c.launch.harness}:${c.launch.profile}`) ?? 0) > c.startedAt)
   && !c.turn && !c.followUp && !c.pending.size && !c.queue.length
 
-/** False: this message was already taken (claude.ts tookAlready), nothing was sent. */
-export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null) => serial(l.id, async () => {
-  if (tookAlready(l.id, uuid)) return false
+/**
+ * What became of it: queued behind a turn, or starting one now (claude.ts Took). `requeue`: the server sends again what
+ * was queued when this agent went away, or when it was stopped; DevDash's transcript already shows it then.
+ */
+export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null, requeue = false) => serial(l.id, async (): Promise<Took> => {
+  if (tookAlready(l.id, uuid)) return { duplicate: true, queued: !!chats.get(l.id)?.queue.some((q) => q.uuid === uuid) }
   if (await hasSession(cliSession(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
   // Its gate never sees every call, so a teammate's message can't run as the owner (the server doesn't send one either),
   // unless the owner opened this agent to teammates, knowing that (the server's ownerOnly).
@@ -890,13 +895,15 @@ export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest |
   else if (!c.turn) endGuest(c)
   // A command is kept as Claude Code keeps one, so the conversation shows it as a command, not as words to the model.
   const command = guest ? null : commandText(content, c.commands)
-  keep(l.id, [{ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content: command ?? content } }])
+  if (!requeue || !readTranscript(l.id).some((m) => m.uuid === uuid)) keep(l.id, [{ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content: command ?? content } }])
+  const ahead = c.queue.length
+  const queued = c.turn || ahead > 0
   c.queue.push({ content, uuid, guest: !!guest })
   took(l.id, uuid)
   c.lastActive = Date.now()
   setStatus(c, l.id, 'working')
   void runTurns(c)
-  return true
+  return { duplicate: false, queued, ahead }
 })
 
 export function answer(id: string, requestId: string, result: PermissionResult, by?: { owner?: boolean }) {
@@ -910,10 +917,20 @@ export function answer(id: string, requestId: string, result: PermissionResult, 
   setStatus(c, id, 'working')
 }
 
-export async function interrupt(id: string) {
+/**
+ * What it hadn't taken is dropped. `hold` (a person's Stop): the server keeps them, to send again once the session is
+ * resumed; otherwise they're gone, and the server forgets them too.
+ */
+function drop(c: Chat, hold: boolean) {
+  const uuids = c.queue.splice(0).map((q) => q.uuid)
+  for (const u of uuids) forget(c.launch.id, u)
+  if (uuids.length && !hold) emit({ ev: 'claude.taken', id: c.launch.id, uuids })
+}
+
+export async function interrupt(id: string, hold = false) {
   const c = chats.get(id)
   if (!c) return
-  c.queue.length = 0
+  drop(c, hold)
   if (c.followUp) c.followUp.cancelled = true // it ends when its thread says it stopped
   c.rpc.notify('session/cancel', { sessionId: c.sessionId })
   for (const p of c.pending.values()) {
@@ -1067,6 +1084,12 @@ export const snapshot = () => [...chats.values()].map((c) => ({
   id: c.launch.id, mode: 'chat', status: c.status, remote: null, tasks: [],
   pending: [...c.pending.values()].map(({ resolve: _, ...p }) => p),
 }))
+/** Drops queued messages the person discarded (a stopped session's). */
+export function discard(id: string, uuids: string[]) {
+  const c = chats.get(id)
+  if (c) c.queue = c.queue.filter((q) => !uuids.includes(q.uuid))
+  for (const u of uuids) forget(id, u)
+}
 export const pendingFor = (id: string) => [...(chats.get(id)?.pending.values() ?? [])].map(({ resolve: _, ...p }) => p)
 /** Sessions a restart onto new code waits for (main.ts): answering, or waiting for an answer. */
 export const busy = () => ({

@@ -1,7 +1,7 @@
 import { AppError } from '../../core/http.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
-import { ADVISORS, HARNESSES, PERMISSION_MODES, type ClaudeService, type Harness } from '../claude/service.ts'
+import { ADVISORS, agentName, HARNESSES, ownerOnly, PERMISSION_MODES, soloAgent, sendNote, type ClaudeService, type Harness, type SendOut } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { Create as ProjectCreate } from '../projects/routes.ts'
 import type { ProjectsService } from '../projects/service.ts'
@@ -132,17 +132,28 @@ export function registerAssistantMcp({ agents, claude, assistant, projects, noti
     const first = c.user.name.split(' ')[0]
     if (follow?.wakeTurnFor(c.user, c.sessionId, id)) throw new AppError(400, 'use_follow_reply', `${first} didn't write this turn: continue a followed session with follow_reply (tier and why), or tell them.`)
     const text = need(c.args.text, 'the message').trim()
+    // Their own words to you in this turn are their hand (as for session_create): a correction reaches their Antigravity
+    // sessions (only their hand drives those) and a session they stopped. Your own runs (schedules, follow-ups) write into
+    // their Codex sessions as into any of theirs (Codex's own-hand rule is about teammates), not into Antigravity ones
+    // unless they opened it to automations. Teammates' sessions keep their own gates (claude.send).
+    const t = claude.session(c.user, id)
+    const hand = t.owner_id === c.user.id && claude.typedByOwner(c.sessionId)
+    if (t.owner_id === c.user.id && !hand && soloAgent(t.harness, claude.opened(c.user.id))) {
+      throw new AppError(403, 'not_asked', `${agentName(t.harness)} sessions take your messages only when ${first} asks for it in a message they write here, or once they let automations use ${agentName(t.harness)} (Agent setup). Tell them instead.`)
+    }
     // A slash command goes as it is: Claude Code only runs it when it starts the message, and DevDash runs /model and
     // /effort itself (claude.command).
     if (text.startsWith('/')) {
       const done = await claude.command(c.user, id, text)
       if (done) return done
-      await claude.send(c.user, id, text, [])
-      return `Sent the command ${text.split(/\s/)[0]}. Check on it with session_read; it's at /sessions/${id}.`
+      const out: SendOut = {}
+      await claude.send(c.user, id, text, [], [], [], { out, hand })
+      return `${sendNote(out)}: the command ${text.split(/\s/)[0]}. Check on it with session_read; it's at /sessions/${id}.`
     }
-    const uuid = await claude.send(c.user, id, `(From ${AGENT_NAME}, ${first}'s personal agent) ${text}`, [])
+    const out: SendOut = {}
+    const uuid = await claude.send(c.user, id, `(From ${AGENT_NAME}, ${first}'s personal agent) ${text}`, [], [], [], { out, hand })
     follow?.sent(c.user, id, uuid)
-    return `Sent. Check on it with session_read; it's at /sessions/${id}.`
+    return `${sendNote(out)}. Check on it with session_read; it's at /sessions/${id}.`
   })
   // A session's model, effort, permission level and advisor, as its menus set them (claude.update: who may, applied live).
   on('session_settings', async (c) => {
@@ -171,8 +182,9 @@ export function registerAssistantMcp({ agents, claude, assistant, projects, noti
     }
   })
   on('session_stop', async (c) => {
-    await claude.interrupt(c.user, need(c.args.id, 'the session id'))
-    return 'Stopped its current turn.'
+    // Like their Stop button: it stays stopped until they write in it again (or you do, on their word).
+    await claude.interrupt(c.user, need(c.args.id, 'the session id'), { hold: true })
+    return "Stopped. It stays stopped: jobs, other sessions and your own runs can't wake it until they write in it or resume it."
   })
 
   // A new project, made exactly like the Projects page makes one (projects.create: the git repo in /srv/devdash/projects,
