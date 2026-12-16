@@ -24,6 +24,8 @@ export type BuiltInSkill = {
   /** A plugin's: its id, where DevDash uses it, and the one folder Claude Code itself keeps it to (installed --scope local). */
   plugin?: string; folders?: string[] | null; onlyIn?: string | null
 }
+/** A skill an agent reported it has of its own (Codex: built in, its plugins', the member's in its folders): read-only. */
+export type AgentSkill = { agent: string; profile: string; name: string; description: string }
 export type SkillDetail = {
   name: string; title: string | null; description: string | null; markdown: string; files: SkillFile[]; source: SkillSource | null; path: string; linked: boolean; enabled: boolean
   folders?: string[] | null
@@ -72,12 +74,12 @@ export function skillsRoutes(agents: AgentsService, projects: ProjectsService, m
   return new Hono<AuthEnv>()
     .use(mw.requireUser)
     // My skills
-    .get('/', async (c) => c.json(await ask<{ skills: SkillSummary[]; builtIn: BuiltInSkill[]; profiles: string[]; shadowed: { profile: string; name: string }[] }>(as(c), { op: 'skills.list' })))
+    .get('/', async (c) => c.json(await ask<{ skills: SkillSummary[]; builtIn: BuiltInSkill[]; profiles: string[]; shadowed: { profile: string; name: string }[]; agents: string[]; fromAgents: AgentSkill[] }>(as(c), { op: 'skills.list' })))
     .get('/mine/:name', async (c) => c.json(await ask<{ skill: SkillDetail }>(as(c), { op: 'skills.get', name: param(Folder, c.req.param('name'), 'skill name') })))
     .post('/mine', json(Write), async (c) => c.json(await ask<Changed>(as(c), { op: 'skills.write', ...c.req.valid('json') })))
     .put('/mine/:name/enabled', json(z.object({ enabled: z.boolean() })), async (c) =>
       c.json(await ask<Changed>(as(c), { op: 'skills.enable', name: param(Folder, c.req.param('name'), 'skill name'), enabled: c.req.valid('json').enabled })))
-    // Where it's used: only in these folders (projects, ~/projects/x), or everywhere (null). Claude Code and OpenCode alike.
+    // Where it's used: only in these folders (projects, ~/projects/x), or everywhere (null). Every agent alike.
     .put('/mine/:name/folders', json(Folders), async (c) =>
       c.json(await ask(as(c), { op: 'skills.scope', name: param(Folder, c.req.param('name'), 'skill name'), folders: c.req.valid('json').folders })))
     .put('/plugins/:id/folders', json(Folders), async (c) =>
@@ -87,7 +89,7 @@ export function skillsRoutes(agents: AgentsService, projects: ProjectsService, m
     // A project's skills (.claude/skills in its checkout), each change its own commit.
     .get('/projects/:slug', async (c) => {
       const project = checkout(param(Slug, c.req.param('slug'), 'project'), c.get('user').id)
-      return c.json(await ask<{ skills: SkillSummary[]; push: PushState }>(as(c), { op: 'skills.list', project }))
+      return c.json(await ask<{ skills: SkillSummary[]; push: PushState; agents: string[] }>(as(c), { op: 'skills.list', project }))
     })
     .get('/projects/:slug/skill/:name', async (c) => {
       const project = checkout(param(Slug, c.req.param('slug'), 'project'), c.get('user').id)

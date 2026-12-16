@@ -134,20 +134,22 @@ async function ready(t = setup()) {
 }
 const reminders = (t: Awaited<ReturnType<typeof ready>>) => t.sends().filter((s) => s.to === t.chat && s.text.startsWith('<system-reminder>Sessions you follow'))
 
-test('Hamasa never replies into a Codex or Antigravity session it follows: it reports, the owner decides', async () => {
+test("Hamasa follows up in Ann's own Codex sessions, never in an Antigravity one she didn't open: it reports, she decides", async () => {
   const t = await ready()
   t.autopilot.setEnabled(t.ann, true)
   t.set('work', 'idle', 5)
   assert.equal(await t.follow.deliver(1), true)
-  for (const h of ['codex', 'antigravity']) {
-    t.db.prepare('update claude_sessions set harness = ? where id = ?').run(h, 'work')
-    await assert.rejects(t.rpc('follow_reply', t.chat, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' }), /only its owner drives it/)
-  }
+  t.db.prepare('update claude_sessions set harness = ? where id = ?').run('antigravity', 'work')
+  await assert.rejects(t.rpc('follow_reply', t.chat, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' }), /only its owner drives it/)
   assert.equal(t.sends().filter((x) => x.to === 'work').length, 0)
   // Ann let teammates and automations use her Antigravity sessions: Hamasa replies there like anywhere.
   t.claude.setOpen(t.ann, 'antigravity', true)
   await t.rpc('follow_reply', t.chat, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' })
   assert.equal(t.sends().filter((x) => x.to === 'work').length, 1)
+  // Codex's own-hand rule is about teammates: her own Codex session takes the follow-up (as session_send does).
+  t.db.prepare('update claude_sessions set harness = ? where id = ?').run('codex', 'work')
+  await t.rpc('follow_reply', t.chat, { id: 'work', text: 'And the tests', tier: 'green', why: 'the plan' })
+  assert.equal(t.sends().filter((x) => x.to === 'work').length, 2)
 })
 
 test("on Codex or Antigravity, follow-ups wake Hamasa's own chat; an agent it can't reach is said, not swapped", async () => {
@@ -167,10 +169,12 @@ test("on Codex or Antigravity, follow-ups wake Hamasa's own chat; an agent it ca
     t.set(chat!, 'idle', 120)
     assert.equal(await t.follow.deliver(1), true, harness)
     assert.equal(t.sends().at(-1)!.to, chat)
-    // Her other sessions on that agent stay closed to Hamasa: it reports, she decides.
+    // Her other Antigravity sessions stay closed to Hamasa: it reports, she decides. Her Codex ones take its follow-ups.
     t.db.prepare('update claude_sessions set harness = ? where id = ?').run(harness, 'work')
-    await assert.rejects(t.rpc('follow_reply', chat!, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' }), /only its owner drives it/)
-    assert.equal(t.sends().filter((x) => x.to === 'work').length, 0)
+    if (harness === 'antigravity') {
+      await assert.rejects(t.rpc('follow_reply', chat!, { id: 'work', text: 'Next step', tier: 'green', why: 'the plan' }), /only its owner drives it/)
+      assert.equal(t.sends().filter((x) => x.to === 'work').length, 0)
+    }
   }
 })
 

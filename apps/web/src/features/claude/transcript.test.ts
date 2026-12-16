@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildTranscript, mergePage, mergeRaw, subagents, touchedFiles, type Raw } from './transcript.ts'
+import { buildTranscript, mergePage, mergeRaw, subagents, touchedFiles, type Raw, type ToolBlock } from './transcript.ts'
 
 const msgs: Raw[] = [
   { type: 'user', uuid: 'u1', message: { role: 'user', content: 'Fix the login crash' } },
@@ -89,6 +89,14 @@ test('side panel facts: latest to-dos and changed files with line counts, includ
   const f = sessionFacts(b)
   assert.equal(f.todos[0]!.content, 'new')
   assert.deepEqual(f.files.map((x) => [x.path, x.added, x.removed]), [['/p/a.ts', 2, 1], ['/p/b.ts', 3, 0]])
+})
+
+test("side panel facts: another agent's patch counts against each file it names", async () => {
+  const { sessionFacts } = await import('./transcript.ts')
+  const f = sessionFacts(buildTranscript([{ type: 'assistant', uuid: 'a', message: { content: [{ type: 'tool_use', id: 't', name: 'MultiEdit', input: { file_path: '/p/a.py', edits: [
+    { file_path: '/p/a.py', old_string: 'x', new_string: 'y' }, { file_path: '/p/a.py', old_string: 'p', new_string: 'q\nr' }, { file_path: '/p/keep.md', old_string: '', new_string: '# Kept' },
+  ] } }] } }]))
+  assert.deepEqual(f.files.map((x) => [x.path, x.added, x.removed, x.writes]), [['/p/a.py', 3, 2, 1], ['/p/keep.md', 1, 0, 1]])
 })
 
 test('system reminders are not shown as the person\'s words', () => {
@@ -206,4 +214,24 @@ test("a subagent's time: from its call to its answer; a background one's while i
   const [bg, fg] = subagents(blocks, [{ id: 't2', type: 'local_agent', description: 'Review it', toolUseId: 'k2', startedAt: at('2026-12-15T10:00:05Z') }], false)
   assert.deepEqual([fg!.description, fg!.startedAt, fg!.endedAt], ['Find it', at('2026-12-15T10:00:00Z'), at('2026-12-15T10:02:30Z')])
   assert.deepEqual([bg!.description, bg!.running, bg!.startedAt, bg!.endedAt], ['Review it', true, at('2026-12-15T10:00:05Z'), undefined], "its 'launched' answer isn't its end")
+})
+
+test("other agents' steps saved under their own names read as Claude Code's tools", () => {
+  const use = (name: string, input: Record<string, unknown>) => ({ type: 'tool_use', id: name, name, input })
+  const b = buildTranscript([{ type: 'assistant', uuid: 'a', message: { content: [
+    use('update_steps', { steps: [{ status: 'done', title: 'Read the brief' }, { status: 'in_progress', title: 'Fix it' }] }),
+    use('view_image', { path: '/w/check.jpg' }),
+    use('invoke_subagent', { Prompt: 'List skills.', Role: 'Skill Verifier', TypeName: 'research' }),
+    use('schedule', { DurationSeconds: 30, Prompt: 'Check the render.' }),
+    use('skill', { id: 'opencode' }),
+    use('Web search: site:sec.gov nvda', { query: 'site:sec.gov nvda ...', action: { type: 'search' } }),
+    use('Open page: https://nvidianews.nvidia.com/bios', { query: 'https://nvidianews.nvidia.com/bios' }),
+    use('Web search', { type: 'webSearch', id: 'exec-60eb', query: '', action: null }),
+    use('Image generation', { id: 'exec-326c' }),
+    use('Bash', { command: 'ls' }),
+  ] } }] as Raw[]) as ToolBlock[]
+  assert.deepEqual(b.map((t) => t.name), ['TodoWrite', 'Read', 'Task', 'ScheduleWakeup', 'Skill', 'WebSearch', 'WebFetch', 'WebSearch', 'generate_image', 'Bash'])
+  assert.deepEqual([b[7]!.input, b[8]!.input], [{ query: '' }, {}])
+  assert.deepEqual(b[0]!.input.todos, [{ content: 'Read the brief', activeForm: 'Read the brief', status: 'completed' }, { content: 'Fix it', activeForm: 'Fix it', status: 'in_progress' }])
+  assert.deepEqual([b[1]!.input, b[5]!.input, b[6]!.input], [{ file_path: '/w/check.jpg' }, { query: 'site:sec.gov nvda' }, { url: 'https://nvidianews.nvidia.com/bios' }])
 })

@@ -1,19 +1,24 @@
 // Skills (a folder with a SKILL.md) for the member's agents, managed from DevDash's Skills page, all as the member.
 // - My skills live in ~/.claude/skills, which Claude Code's default profile and OpenCode both read. Extra Claude profiles
-//   run with CLAUDE_CONFIG_DIR and read only <profile>/skills, so each of My skills is linked into every profile there.
-//   Turning one off moves it out of every folder an agent scans.
+//   run with CLAUDE_CONFIG_DIR and read only <profile>/skills, and Codex reads each profile's $CODEX_HOME/skills, so each
+//   of My skills is linked into every one of those. Turning one off moves it out of every folder an agent scans.
 // - A project's skills are its .claude/skills, committed on their own (only that path) so the team gets them.
+// - Codex and Antigravity read no .claude/skills, and Antigravity can't be told per session to leave one out: each of
+//   their sessions gets a folder of its own (sessionSkills), added to its workspace over ACP.
 // - Uploads and GitHub links are unpacked into a new empty review folder first. Nothing from a skill runs, ever: no
 //   interpreter, no build step, no git hooks; links and oversized archives are refused. It installs only once the member
 //   has looked at it and confirmed.
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { chmod, cp, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { PLUGIN_DIR, profileDir, profileNames } from './claude.ts'
+import * as codex from './codex.ts'
+import * as opencode from './opencode.ts'
+import * as antigravity from './antigravity.ts'
 import { cleanFolders, readScopes, setScope } from './skill-scope.ts'
 
 const run = promisify(execFile)
@@ -403,24 +408,33 @@ async function moveTree(from: string, to: string) {
   }
 }
 
+/** The skills folders, besides ~/.claude/skills, that agents read My skills from: extra Claude profiles, Codex profiles. */
+function profileSkillDirs() {
+  const out: { label: string; home: string }[] = []
+  for (const p of profileNames()) if (p !== 'default') out.push({ label: `Claude profile ${p}`, home: profileDir(p) })
+  for (const p of codex.profileNames()) out.push({ label: p === 'default' ? 'Codex' : `Codex profile ${p}`, home: codex.homeOf(p) })
+  return out
+}
+
 /**
- * Links each of My skills into every extra Claude profile (they read only <profile>/skills), and removes links to skills
- * that are gone or off. A profile's own skill folders are never touched. Returns names a profile already has of its own.
+ * Links each of My skills into every extra Claude profile and every Codex profile that exists (they read only their own
+ * skills folder), and removes links to skills that are gone or off. Their own skill folders are never touched. Returns
+ * names one of them already has of its own.
  */
 export async function syncProfiles() {
-  const mine = await skillFolders(mySkillsDir())
+  const mine = await skillFolders(mySkillsDir(), ['synced'])
   const root = mySkillsDir()
   const shadowed: { profile: string; name: string }[] = []
-  for (const p of profileNames().filter((n) => n !== 'default')) {
-    const dir = join(profileDir(p), 'skills')
-    if (!existsSync(profileDir(p))) continue
+  for (const { label, home: at } of profileSkillDirs()) {
+    const dir = join(at, 'skills')
+    if (!existsSync(at)) continue
     await mkdir(dir, { recursive: true })
     for (const s of mine) {
       const link = join(dir, s.name)
       const l = await lstat(link).catch(() => null)
       if (!l) { await symlink(join(root, s.name), link); continue }
       if (l.isSymbolicLink() && (await readlink(link)) === join(root, s.name)) continue
-      if (!l.isSymbolicLink()) shadowed.push({ profile: p, name: s.name })
+      if (!l.isSymbolicLink()) shadowed.push({ profile: label, name: s.name })
     }
     for (const name of await readdir(dir).catch(() => [] as string[])) {
       const link = join(dir, name)
@@ -431,6 +445,78 @@ export async function syncProfiles() {
     }
   }
   return shadowed
+}
+
+/** The .claude/skills folders a session in `cwd` has, from its repository's root down to `cwd` (nearer ones win). */
+function projectSkillDirs(cwd: string) {
+  const top = codex.projectRoot(cwd)
+  const out: string[] = []
+  for (let d = cwd; ; d = dirname(d)) {
+    if (join(d, '.claude', 'skills') !== mySkillsDir()) out.unshift(join(d, '.claude', 'skills'))
+    if (d === top || dirname(d) === d) return out
+  }
+}
+
+/**
+ * What a Codex or Antigravity session gets that it doesn't read itself, in `dir`/.agents/skills, which the session adds
+ * to its workspace (ACP additionalDirectories): DevDash's own skills, the project's .claude/skills and, with `mine`, My
+ * skills that are on and meant for this folder (Antigravity; Codex reads those from its own folder, syncProfiles).
+ * Copies, rebuilt at every start: Antigravity loads no workspace skill that links out of it, and Codex's adapter lists
+ * none either (both checked against agy 1.5.31 and codex-acp 2.16). Returns `dir`.
+ */
+export async function sessionSkills(dir: string, cwd: string, mine: boolean, hide: string[]) {
+  // Codex reads My skills from its profile's folder: linked now too, in case its home is newer than the last sync.
+  if (!mine) await syncProfiles().catch(() => {})
+  const root = join(dir, '.agents', 'skills')
+  await rm(dir, { recursive: true, force: true })
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const picked = new Map<string, string>()
+  for (const f of await skillFolders(join(PLUGIN_DIR, 'skills'))) picked.set(f.name, f.dir)
+  for (const d of projectSkillDirs(cwd)) for (const f of await skillFolders(d)) picked.set(f.name, f.dir)
+  // My skill wins over a project's of the same name, as in Claude Code; a hidden one takes the project's with it.
+  for (const f of await skillFolders(mySkillsDir(), ['synced'])) {
+    if (mine && !hide.includes(f.name)) picked.set(f.name, f.dir)
+    else picked.delete(f.name)
+  }
+  for (const [name, from] of picked) {
+    // shortcut: copies the whole folder every start, fine for skills (kilobytes); hard links if big ones show up.
+    await cp(await realpath(from), join(root, name), { recursive: true, filter: (src) => basename(src) !== '.git' && !lstatSync(src).isSymbolicLink() })
+      .catch((err: Error) => console.error(`skills: ${name}: ${err.message}`))
+  }
+  return dir
+}
+
+/** Which agents load My skills and a project's (all that are installed; Claude Code always is). */
+export const agentsReached = () => ['Claude Code', ...([[opencode, 'OpenCode'], [codex, 'Codex'], [antigravity, 'Antigravity']] as const).filter(([a]) => a.installed()).map(([, n]) => n)]
+
+/**
+ * The skills Codex itself reported for each profile (its `$name` commands: built in, its plugins', the member's own in
+ * Codex's folders and a project's .agents/skills), from its last session, so the Skills page can show them read-only.
+ * Those DevDash gave the session (its folder, sessionSkills) are left out. Antigravity reports its own mixed with its
+ * commands, so it isn't asked.
+ */
+const reportedFile = () => join(home(), '.local', 'share', 'devdash', 'agent-skills.json')
+export async function rememberReported(key: string, reported: { name: string; description: string }[], sessionId?: string) {
+  const given = sessionId ? await readdir(join(home(), '.cache', 'devdash', 'sessions', sessionId, 'skills', '.agents', 'skills')).catch(() => [] as string[]) : []
+  const skills = reported.filter((x) => !given.includes(x.name.slice(1)))
+  const all = await readJson(reportedFile())
+  if (JSON.stringify(all[key]) === JSON.stringify(skills)) return
+  all[key] = skills
+  await mkdir(dirname(reportedFile()), { recursive: true, mode: 0o700 })
+  await writeFile(reportedFile(), JSON.stringify(all), { mode: 0o600 })
+}
+/** Reported skills that aren't DevDash's (those are listed as My skills or built in): agent, profile, name, description. */
+async function fromAgents(ours: Set<string>) {
+  const out: { agent: string; profile: string; name: string; description: string }[] = []
+  for (const [key, list] of Object.entries(await readJson(reportedFile()))) {
+    const [harness, profile = 'default'] = key.split(':')
+    if (harness !== 'codex' || !Array.isArray(list)) continue
+    for (const s of list as { name?: unknown; description?: unknown }[]) {
+      const name = typeof s?.name === 'string' ? s.name.replace(/^\$/, '') : ''
+      if (name && !ours.has(name)) out.push({ agent: 'Codex', profile, name, description: typeof s.description === 'string' ? s.description : '' })
+    }
+  }
+  return out
 }
 
 // ---------- Built in: DevDash's own and installed plugins' skills ----------
@@ -454,7 +540,7 @@ async function builtIn() {
   const out: BuiltIn[] = []
   const scopes = await readScopes()
   for (const f of await skillFolders(join(PLUGIN_DIR, 'skills'))) {
-    out.push({ name: `devdash:${f.name}`, description: parseSkillMd((await readMd(f.dir)) ?? '').description, from: 'DevDash, in every session', kind: 'devdash', enabled: true, profiles: [] })
+    out.push({ name: `devdash:${f.name}`, description: parseSkillMd((await readMd(f.dir)) ?? '').description, from: 'DevDash, in every session of every agent', kind: 'devdash', enabled: true, profiles: [] })
   }
   const seen = new Map<string, (typeof out)[number]>()
   for (const p of profileNames()) {
@@ -478,7 +564,7 @@ async function builtIn() {
         const hit = seen.get(key)
         if (hit) { hit.profiles.push(p); hit.enabled ||= on; continue }
         const row: BuiltIn = {
-          name: key, description: parseSkillMd((await readMd(f.dir)) ?? '').description, from: `Plugin ${plugin}${market ? ` from ${market}` : ''}${v?.version ? `, ${v.version.slice(0, 12)}` : ''}`,
+          name: key, description: parseSkillMd((await readMd(f.dir)) ?? '').description, from: `Plugin ${plugin}${market ? ` from ${market}` : ''}${v?.version ? `, ${v.version.slice(0, 12)}` : ''}, Claude Code only`,
           kind: 'plugin', enabled: on, profiles: [p], plugin: id, folders: scopes.plugins[id] ?? null, onlyIn: forOne,
         }
         seen.set(key, row)
@@ -492,7 +578,7 @@ async function builtIn() {
         const key = `account:${f.name}`
         const hit = seen.get(key)
         if (hit) { hit.profiles.push(p); continue }
-        const row: BuiltIn = { name: f.name, description: parseSkillMd((await readMd(f.dir)) ?? '').description, from: 'Your Claude account, kept in sync by Claude Code', kind: 'account' as const, enabled: true, profiles: [p] }
+        const row: BuiltIn = { name: f.name, description: parseSkillMd((await readMd(f.dir)) ?? '').description, from: 'Your Claude account, in Claude Code only', kind: 'account' as const, enabled: true, profiles: [p] }
         seen.set(key, row)
         out.push(row)
       }
@@ -868,13 +954,16 @@ export const ops = {
   async list(r: Req) {
     if (r.project) {
       const project = checkedProject(r.project)
-      return { skills: await Promise.all((await skillFolders(projectSkillsDir(project))).map(async (f) => ({ ...(await summary(f)), enabled: true }))), push: await pushState(project) }
+      return { skills: await Promise.all((await skillFolders(projectSkillsDir(project))).map(async (f) => ({ ...(await summary(f)), enabled: true }))), push: await pushState(project), agents: agentsReached() }
     }
     const shadowed = await syncProfiles().catch(() => [])
     const { skills: where } = await readScopes()
     const on = await Promise.all((await skillFolders(mySkillsDir(), ['synced'])).map(async (f) => ({ ...(await summary(f)), enabled: true, folders: where[f.name] ?? null })))
     const off = await Promise.all((await skillFolders(offDir())).map(async (f) => ({ ...(await summary(f)), enabled: false, folders: where[f.name] ?? null })))
-    return { skills: [...on, ...off].sort((a, b) => a.name.localeCompare(b.name)), builtIn: await builtIn(), profiles: profileNames(), shadowed }
+    const skills = [...on, ...off].sort((a, b) => a.name.localeCompare(b.name))
+    const builtIns = await builtIn()
+    const ours = new Set([...skills.flatMap((x) => [x.name, x.title ?? '']), ...builtIns.filter((b) => b.kind === 'devdash').map((b) => b.name.slice('devdash:'.length))])
+    return { skills, builtIn: builtIns, profiles: profileNames(), shadowed, agents: agentsReached(), fromAgents: await fromAgents(ours) }
   },
 
   async get(r: Req) {

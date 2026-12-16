@@ -992,11 +992,13 @@ test('a member session starts a role shift by name, without editing its schedule
   assert.ok(team.role(cto.id).role.shift, 'the role is now on a shift')
 })
 
-test("a role's model is checked for its agent: a Claude family, or OpenCode's provider/model", async () => {
+test("a role's model is checked for its agent: a Claude family, OpenCode's provider/model, or a Codex model id", async () => {
   const { roleModel } = await import('./service.ts')
   assert.equal(roleModel('claude', 'opus'), 'opus')
   assert.equal(roleModel('claude', 'anthropic/claude-opus'), null)
   assert.equal(roleModel('opencode', 'anthropic/claude-sonnet-4-5'), 'anthropic/claude-sonnet-4-5')
   assert.equal(roleModel('opencode', 'opus'), null)
   assert.equal(roleModel('opencode', null), null)
+  assert.equal(roleModel('codex', 'gpt-5.5'), 'gpt-5.5') // it used to be dropped: the role ran on Codex's default
+  assert.equal(roleModel('codex', 'gpt 5; rm -rf'), null)
 })

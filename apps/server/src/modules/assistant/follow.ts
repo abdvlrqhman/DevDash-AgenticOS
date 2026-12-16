@@ -11,7 +11,7 @@ import type { AgentsService } from '../agents/service.ts'
 import type { User } from '../auth/repo.ts'
 import type { AutopilotService } from '../autopilot/service.ts'
 import { redQuestion } from '../autopilot/sweep.ts'
-import { agentName, ownerOnly, type ClaudeService } from '../claude/service.ts'
+import { agentName, ownerOnly, soloAgent, type ClaudeService } from '../claude/service.ts'
 import type { NotificationKind } from '../notifications/service.ts'
 import { condense } from './mcp.ts'
 import { AGENT_NAME } from './prompt.ts'
@@ -355,8 +355,9 @@ export function followService({ db, hub, agents, claude, assistant, autopilot, n
     if (!f || !on(user.id)) throw new AppError(400, 'bad_args', "You don't follow that session: tell them instead.")
     const s = sessionOf(sessionId)
     if (!s || s.archived) throw new AppError(404, 'not_found', 'The session is gone.')
-    // Codex and Antigravity run only by their owner's hand unless they opened it (claude/service.ts ownerOnly): Hamasa reports, never replies.
-    if (ownerOnly(s.harness, claude.opened(s.owner_id))) throw new AppError(403, 'not_now', `It's a ${agentName(s.harness)} session: only its owner drives it. Report; they decide.`)
+    // As session_send (mcp.ts): the member's own Codex sessions take Hamasa's follow-ups (Codex's own-hand rule is about
+    // teammates), their Antigravity ones only once they opened it to automations; a teammate's Codex one never.
+    if ((s.owner_id === user.id ? soloAgent : ownerOnly)(s.harness, claude.opened(s.owner_id))) throw new AppError(403, 'not_now', `It's a ${agentName(s.harness)} session: only its owner drives it. Report; they decide.`)
     const w = waking.get(chatId)
     const last = lastMsg(sessionId)
     const no = mayReply({

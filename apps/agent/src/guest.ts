@@ -138,7 +138,9 @@ export function guestMay(tool: string, input: Record<string, unknown>, o: GuestC
   if (!keys) return false // anything unknown
   // Scratch files in /tmp are nobody's private things, except Claude Code's own per-user folder there (transcripts).
   const roots = [...(o.roots ?? SHARED_ROOTS), ...(o.scratch ?? ['/tmp'])]
-  const paths = keys.map((k) => input[k]).filter((v): v is string => typeof v === 'string' && v.length > 0)
+  // Another agent's patch, as MultiEdit, can change several files: each edit names its own, and each counts.
+  const edits = Array.isArray(input.edits) ? (input.edits as { file_path?: unknown }[]).map((e) => e?.file_path) : []
+  const paths = [...keys.map((k) => input[k]), ...edits].filter((v): v is string => typeof v === 'string' && v.length > 0)
   if (!paths.length) paths.push(o.cwd)
   // A Glob pattern can climb out of its folder (`../../home/x/**`): where its fixed part lands counts too.
   if (tool === 'Glob' && typeof input.pattern === 'string') {

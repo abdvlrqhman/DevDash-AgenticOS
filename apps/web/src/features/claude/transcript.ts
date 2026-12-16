@@ -170,8 +170,9 @@ export function buildTranscript(raws: Raw[]): Block[] {
         if (b.type === 'text' && plainReply(said).trim()) list.push({ kind: 'text', key: k, text: said, ...(r.cwd ? { cwd: r.cwd } : {}) })
         else if (b.type === 'thinking' && String(b.thinking ?? '').trim()) list.push({ kind: 'thinking', key: k, text: String(b.thinking) })
         else if (b.type === 'tool_use' || b.type === 'server_tool_use' || b.type === 'mcp_tool_use') {
-          const name = b.type === 'mcp_tool_use' ? `mcp__${String(b.server_name ?? 'mcp')}__${String(b.name)}` : String(b.name)
-          const t: ToolBlock = { kind: 'tool', key: k, id: String(b.id), name, input: (b.input as Record<string, unknown>) ?? {}, children: [], at: when(r) }
+          const own = b.type === 'mcp_tool_use' ? `mcp__${String(b.server_name ?? 'mcp')}__${String(b.name)}` : String(b.name)
+          const { name, input } = earlier(own, (b.input as Record<string, unknown>) ?? {})
+          const t: ToolBlock = { kind: 'tool', key: k, id: String(b.id), name, input, children: [], at: when(r) }
           tools.set(t.id, t)
           list.push(t)
         } else if (b.type.endsWith('_tool_result') && b.tool_use_id) {
@@ -236,6 +237,33 @@ export function buildTranscript(raws: Raw[]): Block[] {
     if (r.type === 'system' && r.subtype === 'compact_boundary') top.push({ kind: 'note', key, text: 'Conversation compacted to free up context' })
   })
   return top
+}
+
+/**
+ * Steps other agents' sessions saved before the agent named them as Claude Code's tools (apps/agent acp.ts claudeTool):
+ * Antigravity's plan, subagents and check-backs, Codex's image views and web searches (named by their title), OpenCode's
+ * skills. Claude Code has no tools by these names.
+ */
+function earlier(name: string, i: Record<string, unknown>): { name: string; input: Record<string, unknown> } {
+  const s = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  if (name === 'update_steps' && Array.isArray(i.steps)) {
+    const todos = (i.steps as { title?: unknown; status?: unknown }[]).flatMap((x) => {
+      const content = s(x?.title)
+      return content ? [{ content, activeForm: content, status: x.status === 'done' || x.status === 'completed' ? 'completed' : x.status === 'in_progress' ? 'in_progress' : 'pending' }] : []
+    })
+    return { name: 'TodoWrite', input: { todos } }
+  }
+  if (name === 'view_image' && s(i.path)) return { name: 'Read', input: { file_path: i.path } }
+  if (name === 'invoke_subagent') return { name: 'Task', input: { description: s(i.Role) ?? '', prompt: s(i.Prompt), subagent_type: s(i.TypeName) } }
+  if (name === 'schedule' && i.DurationSeconds !== undefined) return { name: 'ScheduleWakeup', input: { delaySeconds: i.DurationSeconds, reason: s(i.Prompt) } }
+  if (name === 'skill' && (s(i.id) || s(i.name))) return { name: 'Skill', input: { skill: s(i.id) ?? s(i.name) } }
+  // Codex steps named by their title, saved with its search's id or the title again as their input.
+  if (name === 'Web search') return { name: 'WebSearch', input: { query: s(i.query) ?? '' } }
+  if (name === 'Image generation') return { name: 'generate_image', input: {} }
+  if (name === 'Compact conversation') return { name, input: {} }
+  const web = /^(Web search|Open page): (.+)$/s.exec(name)
+  if (web) return web[1] === 'Open page' ? { name: 'WebFetch', input: { url: web[2] } } : { name: 'WebSearch', input: { query: web[2] } }
+  return { name, input: i }
 }
 
 /** Server-run tool results (web search and the like) as text: titles and links where there are some. */
@@ -311,14 +339,18 @@ export function sessionFacts(blocks: Block[]) {
       const i = b.input
       if (b.name === 'TodoWrite' && Array.isArray(i.todos)) todos = i.todos as Todo[]
       if ((b.name === 'Edit' || b.name === 'MultiEdit' || b.name === 'Write') && typeof i.file_path === 'string' && !b.result?.isError) {
-        const f = files.get(i.file_path) ?? { path: i.file_path, added: 0, removed: 0, writes: 0 }
         const edits = b.name === 'MultiEdit' && Array.isArray(i.edits) ? (i.edits as Record<string, unknown>[]) : [i]
+        // A patch's edits can each name their own file (other agents' multi-file patches).
+        const written = new Set<FileChange>()
         for (const e of edits) {
+          const path = typeof e.file_path === 'string' ? e.file_path : i.file_path
+          const f = files.get(path) ?? { path, added: 0, removed: 0, writes: 0 }
           f.added += lines(b.name === 'Write' ? e.content : e.new_string)
           f.removed += lines(e.old_string)
+          files.set(path, f)
+          written.add(f)
         }
-        f.writes++
-        files.set(f.path, f)
+        for (const f of written) f.writes++
       }
       walk(b.children)
     }

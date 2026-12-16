@@ -60,7 +60,7 @@ function FromGithub({ project, onDone }: { project?: string; onDone: () => void 
           value={url} onChange={(e) => setUrl(e.target.value)} />
         <FieldDescription>
           A repository or a folder in it, <code className="font-mono">npx skills add owner/repo --skill name</code>, or <code className="font-mono">/plugin install name@marketplace</code>.
-          Nothing you paste is run: DevDash downloads it with your GitHub access into an empty folder and shows you every file first. A plugin gives just its skills, so they work in OpenCode too.
+          Nothing you paste is run: DevDash downloads it with your GitHub access into an empty folder and shows you every file first. A plugin gives just its skills, so they work in every agent.
         </FieldDescription>
       </Field>
       <ErrorAlert error={fetchIt.error} />

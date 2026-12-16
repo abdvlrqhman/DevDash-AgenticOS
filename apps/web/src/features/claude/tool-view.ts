@@ -145,10 +145,16 @@ function view(t: ToolBlock): ToolView {
     case 'Edit':
     case 'MultiEdit': {
       const edits = t.name === 'MultiEdit' && Array.isArray(i.edits) ? (i.edits as Record<string, unknown>[]) : [i]
-      const lines = edits.flatMap((e, n) => [...(n ? [{ sign: ' ' as const, text: '⋯' }] : []), ...diff(str(e.old_string), str(e.new_string))])
+      // One patch can change several files (Codex's, OpenCode's apply_patch): each edit then names its own, shown above it.
+      const fileOf = (e: Record<string, unknown>) => str(e.file_path) || path
+      const files = [...new Set(edits.map(fileOf))]
+      const lines = edits.flatMap((e, n) => [
+        ...(files.length > 1 && (!n || fileOf(e) !== fileOf(edits[n - 1]!)) ? [{ sign: ' ' as const, text: `⋯ ${fileOf(e)}` }] : n ? [{ sign: ' ' as const, text: '⋯' }] : []),
+        ...diff(str(e.old_string), str(e.new_string)),
+      ])
       const add = lines.filter((l) => l.sign === '+').length, del = lines.filter((l) => l.sign === '-').length
       return {
-        icon: 'edit', verb: 'Edited', doing: 'Editing', target: base(path), where: dir(path),
+        icon: 'edit', verb: 'Edited', doing: 'Editing', target: files.length > 1 ? `${files.length} files` : base(path), where: files.length > 1 ? files.map(base).join(', ') : dir(path),
         meta: err ? 'failed' : `+${add} −${del}`,
         inline: errInline ?? { kind: 'diff', lines: lines.slice(0, 10) },
         details: lines.length > 10 ? [{ kind: 'diff', lines }] : [],

@@ -56,6 +56,21 @@ test('/model and /effort typed in Chat are run by DevDash, like its model menu; 
   await assert.rejects(() => claude.command(bob, 's1', '/model haiku'), /Only the owner can send/, 'watching only')
 })
 
+test("other agents: /model takes OpenCode's provider/model ids and says what each takes; Auto is Claude Code's own mode", async () => {
+  const { claude, db, ann } = setup()
+  db.prepare("update claude_sessions set harness = 'opencode' where id = 's1'").run()
+  assert.match((await claude.command(ann, 's1', '/model'))!, /Type \/model with a provider\/model id, or \/model default/)
+  assert.equal(await claude.command(ann, 's1', '/model anthropic/claude-sonnet-4-5'), 'Model switched to anthropic/claude-sonnet-4-5.')
+  db.prepare("update claude_sessions set harness = 'codex' where id = 's1'").run()
+  assert.match((await claude.command(ann, 's1', '/model'))!, /a model id Codex offers/)
+  // Auto would ask about everything there, under a label that says otherwise: refused, and kept as it was.
+  await assert.rejects(claude.update(ann, 's1', { permissionMode: 'auto' }), /Auto is Claude Code's own mode: Codex has Ask/)
+  await claude.update(ann, 's1', { permissionMode: 'dontAsk' }) // a team role's shift runs in it on any agent
+  db.prepare("update claude_sessions set harness = 'claude' where id = 's1'").run()
+  await claude.update(ann, 's1', { permissionMode: 'auto' })
+  assert.equal((db.prepare("select permission_mode from claude_sessions where id = 's1'").get() as { permission_mode: string }).permission_mode, 'auto')
+})
+
 test("a message sent again under the page's own id is delivered once, and nobody can send under someone else's", async () => {
   // Ann's agent took the first send, but its answer never reached her page, so the page sends it again.
   const taken = new Set<string>()
@@ -436,6 +451,14 @@ test('a project\'s sessions: yours, teammates\' shared ones and the roles\' unli
   assert.deepEqual(bobs.sessions.map((s) => s.id).sort(), ['b1', 'b2', 'b3', 'r1', 'r2'])
   assert.deepEqual(bobs.hidden, { count: 2, people: ['Ann Lee', 'Cat Moe'] })
   assert.deepEqual(claude.inProject(ann, 'app', true).sessions.map((s) => s.id), ['x1'])
+})
+
+test("a new session on another agent with Claude Code's Auto mode (a default, Hamasa's pick) starts as Ask", async () => {
+  const { db, claude, ann } = inProject()
+  const base = { prompt: '', images: [], cwd: '', profile: 'default', model: null, effort: null, permissionMode: 'auto', mode: 'chat' as const, project: 'app' }
+  const mode = (id: string) => (db.prepare('select permission_mode from claude_sessions where id = ?').get(id) as { permission_mode: string }).permission_mode
+  assert.equal(mode((await claude.create(ann, { ...base, harness: 'opencode' })).id), 'default')
+  assert.equal(mode((await claude.create(ann, base)).id), 'auto')
 })
 
 test('new sessions in a project start out as the project says, unless the person or the feature chose', async () => {
@@ -926,4 +949,11 @@ test("what waited goes in ahead of the owner's message on resume, and the turn i
   await claude.send(ann, 's1', 'ok, go on', [], [], [], { typed: true })
   assert.equal(claude.typedByOwner('s1'), false)
   assert.equal(claude.teammateTurn({ id: 's1', owner_id: 1 }), true)
+})
+
+test('sharing notifications name the agent the session runs on', () => {
+  const { claude, db, notified, ann } = setup()
+  db.prepare("update claude_sessions set shared = 0, harness = 'opencode' where id = 's1'").run()
+  claude.setSharing(ann, 's1', { audience: 'people', people: [{ id: 3, canSend: false }] })
+  assert.deepEqual(notified.map((n) => n.title), ['Ann shared an OpenCode session with you'])
 })

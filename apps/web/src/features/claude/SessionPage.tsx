@@ -40,7 +40,7 @@ import { useArchiveSession } from './ArchiveSession'
 import { ShareDialog, sharingLabel } from './ShareDialog'
 import { Requests, requestSummary } from './Requests'
 import { PlanUsage } from './Usage'
-import { agentName, HARNESS, harnessOf, offeredHarnesses, type Harness } from './harness'
+import { agentName, claudeOnlyNote, HARNESS, harnessOf, modeHint, offeredHarnesses, type Harness } from './harness'
 import { AgentsChip, DelegationTray, delegationsQuery } from './Delegations'
 import { servicesQuery, stateOf } from '../services/data'
 import { tailnetStatusQuery } from '../network/NetworkPage'
@@ -367,15 +367,15 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
           <div className="hidden xl:flex"><Watchers viewers={viewers} me={me.id} /></div>
           {showComments && <CommentsButton count={commentCount} onClick={() => setCommentsOpen(true)} />}
           <ModelMenu s={s} disabled={!canSend} isOwner={isOwner} onUpdate={(v) => update.mutate(v)} />
-          {/* Chat only for an agent without a CLI mode (Antigravity). */}
-          {HARNESS[harnessOf(s)].cli && (
-            <Tabs value={s.mode} onValueChange={(v) => v !== s.mode && switchMode.mutate(v as 'chat' | 'cli')}>
-              <TabsList className="pointer-coarse:h-10!">
-                <TabsTrigger value="chat" disabled={!canSend || switchMode.isPending}><MessageSquare /><span className="hidden xl:inline">Chat</span></TabsTrigger>
-                <TabsTrigger value="cli" disabled={!fullAccess || switchMode.isPending}><SquareTerminal /><span className="hidden xl:inline">CLI</span></TabsTrigger>
-              </TabsList>
-            </Tabs>
-          )}
+          {/* An agent without a CLI mode (Antigravity): its CLI tab stays, switched off, and says why. */}
+          <Tabs value={s.mode} onValueChange={(v) => v !== s.mode && switchMode.mutate(v as 'chat' | 'cli')}>
+            <TabsList className="pointer-coarse:h-10!">
+              <TabsTrigger value="chat" disabled={!canSend || switchMode.isPending}><MessageSquare /><span className="hidden xl:inline">Chat</span></TabsTrigger>
+              {HARNESS[harnessOf(s)].cli
+                ? <TabsTrigger value="cli" disabled={!fullAccess || switchMode.isPending}><SquareTerminal /><span className="hidden xl:inline">CLI</span></TabsTrigger>
+                : <span title={HARNESS[harnessOf(s)].noCli} aria-label={HARNESS[harnessOf(s)].noCli}><TabsTrigger value="cli" disabled><SquareTerminal /><span className="hidden xl:inline">CLI</span></TabsTrigger></span>}
+            </TabsList>
+          </Tabs>
           <SessionMenu s={s} isOwner={isOwner} canSend={canSend} access={info.data!.access} onUpdate={(v) => update.mutate(v)} onShare={() => setShare(true)} onRename={() => setSettings(true)} onUsage={() => setUsage(true)} onTailnet={() => setTailnet(true)} />
         </>} />}
 
@@ -434,7 +434,7 @@ export function SessionView({ id, embedded }: { id: string; embedded?: Embedded 
       )}
       <Comments id={id} open={commentsOpen} onOpenChange={setCommentsOpen} me={me.id} />
       {!embedded && <DelegationSheet id={child} onClose={() => setChild(null)} />}
-      <SubagentSheet sessionId={id} agent={sub} running={!!sub && subs.some((a) => a.toolUseId === sub.toolUseId && a.running)} canSend={canSend} onClose={() => setSub(null)} />
+      <SubagentSheet sessionId={id} agent={sub} running={!!sub && subs.some((a) => a.toolUseId === sub.toolUseId && a.running)} canSend={canSend} blocks={blocks} onClose={() => setSub(null)} />
       {isOwner && <RenameDialog open={settings} onOpenChange={setSettings} s={s} onSave={(title) => update.mutate({ title })} />}
       {isOwner && <TailnetDialog open={tailnet} onOpenChange={setTailnet} s={s} onUpdate={(v) => update.mutateAsync(v)} />}
       {isOwner && <ShareDialog open={share} onOpenChange={setShare} s={s} me={me.id} people={info.data!.people} writers={info.data!.writers} onSaved={() => void info.refetch()} />}
@@ -684,7 +684,7 @@ export function ModelMenu({ s, disabled, isOwner, onUpdate, compact }: { s: Sess
           <DropdownMenuRadioGroup value={s.permissionMode} onValueChange={(v) => onUpdate({ permissionMode: v as PermissionMode })}>
             {PERMISSION_MODES.filter((p) => agent.modes.includes(p.value)).map((p) => (
               <DropdownMenuRadioItem key={p.value} value={p.value} className="items-start">
-                <span className="flex flex-col"><span>{p.label}</span><span className="text-xs text-muted-foreground">{p.hint}</span></span>
+                <span className="flex flex-col"><span>{p.label}</span><span className="text-xs text-muted-foreground">{modeHint(harness, p)}</span></span>
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
@@ -721,6 +721,7 @@ export function ModelMenu({ s, disabled, isOwner, onUpdate, compact }: { s: Sess
           <SwitchRow label="Remote Control" checked={s.remoteControl} onChange={(v) => onUpdate({ remoteControl: v })}
             hint={`${REMOTE_HINT}${s.mode === 'cli' ? ' In the CLI it applies when the CLI next opens; /remote-control switches it now.' : ''}`} />
         )}
+        {(claudeOnlyNote(harness, !!fast) || agent.noCli) && <><DropdownMenuSeparator /><p className="px-2 py-1.5 text-xs text-muted-foreground">{[claudeOnlyNote(harness, !!fast), agent.noCli].filter(Boolean).join(' ')}</p></>}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -838,7 +839,7 @@ function TailnetDialog({ open, onOpenChange, s, onUpdate }: {
   }
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange} title="Reach my tailnet"
-      description="Let this session reach your private Tailscale devices by their 100.x addresses. Your own Claude/Anthropic traffic is never routed through it.">
+      description={`Let this session reach your private Tailscale devices by their 100.x addresses. ${harnessOf(s) === 'claude' ? 'Your own Claude/Anthropic traffic is never routed through it.' : `${HARNESS[harnessOf(s)].label}'s own calls to its model may go through it too.`}`}>
       <form onSubmit={save}>
         <FieldGroup>
           {!connected && (
@@ -868,7 +869,7 @@ function TailnetDialog({ open, onOpenChange, s, onUpdate }: {
             </Field>
           )}
           <ErrorAlert error={error} />
-          <p className="text-xs text-muted-foreground">Takes effect when Claude next starts this session.</p>
+          <p className="text-xs text-muted-foreground">Takes effect when {agentName(s.harness)} next starts this session.</p>
           <Button type="submit" className="h-10" disabled={saving || (reach && !connected)}>{saving ? 'Saving…' : 'Save'}</Button>
         </FieldGroup>
       </form>

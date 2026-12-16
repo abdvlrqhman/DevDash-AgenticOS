@@ -20,6 +20,7 @@ import * as opencode from './opencode.ts'
 import * as codex from './codex.ts'
 import * as antigravity from './antigravity.ts'
 import { sessionSkills } from './skill-scope.ts'
+import * as skills from './skills.ts'
 
 /** What DevDash needs to know about one ACP agent. */
 type Agent = {
@@ -43,6 +44,11 @@ type Agent = {
    * it (Codex): one that starts in the CLI is given a title first, which is something, and no prompt.
    */
   cliSavesOnTitle?: boolean
+  /**
+   * It reads no .claude/skills (Codex, Antigravity): the session's own skills folder goes into its workspace over ACP
+   * (skills.ts sessionSkills); `mine`, My skills too (Antigravity; Codex reads them from its own folder).
+   */
+  skillsFolder?: { mine: boolean }
   /** What session/new and session/load also carry, for an agent that takes DevDash's rules and MCP servers over ACP. */
   sessionParams?: (o: { rules: string; mcp: SessionOptions['mcp'] }) => Record<string, unknown>
   /**
@@ -102,20 +108,24 @@ export const AGENTS: Record<string, Agent> = {
     name: 'Codex', bin: codex.CODEX_BIN, installed: codex.installed, version: codex.version,
     profileNames: codex.profileNames, createProfile: codex.createProfile, profileEnv: codex.profileEnv, providers: codex.providers,
     // Its terminal app (cliMode) takes them as flags only: the adapter's env too would double a command line tmux can't take.
-    sessionEnv: ({ rulesFile, mcp, permissionMode, cwd, cliMode, profile, fullContext }): Record<string, string> => (cliMode ? {} : { CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd, profile, fullContext })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
-    cliSavesOnTitle: true, strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp', sandbox: codex.sandboxWorks,
+    sessionEnv: ({ rulesFile, mcp, permissionMode, cwd, cliMode, profile, fullContext, hideSkills }): Record<string, string> => (cliMode ? {} : { CODEX_CONFIG: JSON.stringify(codex.config({ rulesFile, mcp, cwd, profile, fullContext, hideSkills })), INITIAL_AGENT_MODE: codex.modeFor(permissionMode ?? 'default') }),
+    skillsFolder: { mine: false }, cliSavesOnTitle: true, strictMode: true, asksBeyondMode: true, oneOffs: false, limits: 'acp', sandbox: codex.sandboxWorks,
     acpArgs: codex.acpArgs, cliArgs: codex.cliArgs, loginArgs: codex.loginArgs, signIns: codex.SIGN_INS, modeFor: codex.modeFor, commands: codex.COMMANDS,
   },
   // No CLI mode: its terminal app takes neither DevDash's rules and tools nor a mode that asks (`--mode default` isn't one).
   antigravity: {
     name: 'Antigravity', bin: antigravity.AGY_BIN, installed: antigravity.installed, version: antigravity.version,
     profileNames: antigravity.profileNames, createProfile: antigravity.createProfile, profileEnv: antigravity.profileEnv,
-    providers: antigravity.providers, sessionEnv: () => ({}), sessionParams: antigravity.sessionParams, strictMode: true, oneOffs: false,
+    providers: antigravity.providers, sessionEnv: () => ({}), sessionParams: antigravity.sessionParams, skillsFolder: { mine: true }, strictMode: true, oneOffs: false,
     limits: antigravity.limits, explain: antigravity.explain, blocked: antigravity.blocked,
     acpArgs: antigravity.acpArgs, loginArgs: antigravity.loginArgs, signIns: antigravity.SIGN_INS, modeFor: antigravity.modeFor, commands: antigravity.COMMANDS,
   },
 }
 export const isAcp = (harness: unknown): harness is string => typeof harness === 'string' && Object.hasOwn(AGENTS, harness)
+/** The session's own skills folder (skills.ts sessionSkills), for an agent that takes one; null if none or it failed. */
+const skillsFolder = (agent: Agent, dir: string, cwd: string, hide: string[] | undefined) => (agent.skillsFolder
+  ? skills.sessionSkills(join(dir, 'skills'), cwd, agent.skillsFolder.mine, hide ?? []).catch((err: Error) => { console.error('skills:', err.message); return null })
+  : Promise.resolve(null))
 const agentOf = (harness: string) => {
   const a = AGENTS[harness]
   if (!a) throw new Error(`Unknown agent: ${harness}`)
@@ -272,7 +282,9 @@ export function formQuestions(schema: Form, message?: string) {
 export function formAnswer(qs: ReturnType<typeof formQuestions>, answers: Record<string, string>, schema: Form) {
   const content: Record<string, unknown> = {}
   for (const q of qs) {
-    const said = (answers[q.question] ?? '').trim()
+    // Without the note autopilot or Hamasa add to an answer ("Bun (answered by Autopilot for Ann, by their rules: …)"):
+    // the form takes only its own labels. The reason can hold ")" and ", ", so the note runs to the end.
+    const said = (answers[q.question] ?? '').replace(/ \(answered by [\s\S]*$/, '').trim()
     const byLabel = new Map(q.options.map((o) => [o.label, o.value]))
     const parts = q.multiSelect ? said.split(', ') : [said]
     const picked = parts.map((p) => byLabel.get(p)).filter((v): v is string => !!v)
@@ -301,7 +313,8 @@ async function startChat(l: Launch): Promise<Chat> {
   }
   for (const [name, s] of Object.entries(tn?.mcpServers ?? {})) mcp[name] = { type: 'remote', url: (s as { url: string }).url }
   const hideSkills = (await sessionSkills(l.cwd).catch(() => null))?.hide
-  const params = agent.sessionParams?.({ rules, mcp }) ?? { mcpServers: [] }
+  const skillsDir = await skillsFolder(agent, dir, l.cwd, hideSkills)
+  const params = { ...(agent.sessionParams?.({ rules, mcp }) ?? { mcpServers: [] }), ...(skillsDir ? { additionalDirectories: [skillsDir] } : {}) }
   const child = spawn(agent.bin, agent.acpArgs, {
     cwd: l.cwd,
     env: { ...process.env, ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, hideSkills, permissionMode: l.permissionMode, cwd: l.cwd, profile: l.profile, fullContext: l.fullContext }) },
@@ -645,6 +658,8 @@ function update(c: Chat, p: Record<string, unknown>) {
           name: x.name, description: x.description ?? '', ...(x.input?.hint ? { argumentHint: x.input.hint } : {}),
         }))
         commandCache.set(`${c.launch.harness}:${c.launch.profile}`, c.commands)
+        // Codex names its skills $name: kept for the Skills page, which shows its own read-only.
+        if (c.launch.harness === 'codex') void skills.rememberReported(`codex:${c.launch.profile}`, c.commands.filter((x) => x.name.startsWith('$')), c.launch.id).catch(() => {})
       }
       return
     default:
@@ -986,6 +1001,8 @@ async function stopChat(c: Chat) {
   const gone = await Promise.race([c.done.then(() => true), new Promise((r) => setTimeout(r, 5000, false))])
   if (!gone) c.child.kill('SIGTERM')
   await c.done
+  // Its skills folder is copies, rebuilt at the next start: not kept on disk in between.
+  rmSync(join(homedir(), '.cache', 'devdash', 'sessions', c.launch.id, 'skills'), { recursive: true, force: true })
 }
 
 export const stop = (id: string) => serial(id, async () => {
@@ -1024,6 +1041,7 @@ export const openCli = (l: Launch, cols: number, rows: number) => serial(l.id, a
   }
   for (const [name, s] of Object.entries(tn?.mcpServers ?? {})) mcp[name] = { type: 'remote', url: (s as { url: string }).url }
   const hideSkills = (await sessionSkills(l.cwd).catch(() => null))?.hide
+  await skillsFolder(agent, dir, l.cwd, hideSkills) // the same folder its conversation was started with, up to date
   const env = { ...agent.profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}), ...agent.sessionEnv({ rulesFile, mcp, cliMode: l.permissionMode, nativeId, hideSkills }) }
   try {
     await tmux('new-session', '-d', '-s', cliSession(l.id), '-c', l.cwd, '-x', String(cols), '-y', String(rows),

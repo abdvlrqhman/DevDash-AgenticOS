@@ -82,7 +82,7 @@ function SkillView({ name, project }: { name: string; project?: string }) {
               <label className="flex items-center gap-3 rounded-2xl bg-surface px-4 py-3">
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-medium">On</span>
-                  <span className="block text-xs text-pretty text-muted-foreground">Off moves it out of the folders Claude Code and OpenCode read, so no session sees it.</span>
+                  <span className="block text-xs text-pretty text-muted-foreground">Off moves it out of every folder your agents read, so no session of any agent sees it.</span>
                 </span>
                 <Switch checked={s.enabled} disabled={toggle.isPending} onCheckedChange={(v) => toggle.mutate(v)} />
               </label>

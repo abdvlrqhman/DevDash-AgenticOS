@@ -119,3 +119,21 @@ test("full context: the largest window in Codex's own model list, which Codex lo
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('My skills meant for other folders are turned off in Codex by the path of their link in the profile, in Chat and the CLI', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dd-codex-skills-'))
+  const was = process.env.HOME
+  try {
+    process.env.HOME = home
+    const rulesFile = join(home, 'rules.md')
+    writeFileSync(rulesFile, 'rules')
+    assert.equal('skills' in config({ rulesFile, mcp: {} }), false, 'nothing hidden: no rules of ours')
+    assert.deepEqual(config({ rulesFile, mcp: {}, hideSkills: ['pdf'] }).skills, { config: [{ path: join(home, '.codex', 'skills', 'pdf', 'SKILL.md'), enabled: false }] })
+    assert.deepEqual(config({ rulesFile, mcp: {}, profile: 'work', hideSkills: ['pdf'] }).skills?.config[0]?.path, join(home, '.codex-profiles', 'work', 'skills', 'pdf', 'SKILL.md'))
+    const args = cliArgs('t', { rulesFile, mcp: {}, cliMode: 'default', hideSkills: ['pdf'] })
+    assert.ok(args.includes(`skills={ "config" = [{ "path" = ${JSON.stringify(join(home, '.codex', 'skills', 'pdf', 'SKILL.md'))}, "enabled" = false }] }`), args.join(' '))
+  } finally {
+    process.env.HOME = was
+    rmSync(home, { recursive: true, force: true })
+  }
+})

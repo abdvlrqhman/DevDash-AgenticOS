@@ -8,19 +8,26 @@ import { api, unwrap } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { Blocks } from './Blocks'
 import { subagentQuery } from './data'
-import { buildTranscript, type Raw } from './transcript'
+import { subagentSteps } from './subagent-steps'
+import { buildTranscript, type Block, type Raw } from './transcript'
+
+const NONE: Block[] = []
 
 /** A background task's subagent by its id, or one of the session's Task/Agent steps by its tool_use id (its id may be unknown). */
 export type OpenAgent = { id: string; type: string; description: string; toolUseId?: string }
 
-/** A subagent's own conversation, side by side with the session: live while it runs, kept open once it finishes. */
-export function SubagentSheet({ sessionId, agent, running, canSend, onClose }: { sessionId: string; agent: OpenAgent | null; running: boolean; canSend: boolean; onClose: () => void }) {
+/**
+ * A subagent's own conversation, side by side with the session: live while it runs, kept open once it finishes.
+ * `blocks`: the session's, whose Task step holds another agent's subagent steps (subagentSteps).
+ */
+export function SubagentSheet({ sessionId, agent, running, canSend, blocks: session = NONE, onClose }: { sessionId: string; agent: OpenAgent | null; running: boolean; canSend: boolean; blocks?: Block[]; onClose: () => void }) {
   const q = useQuery({ ...subagentQuery(sessionId, agent?.toolUseId ? { toolUseId: agent.toolUseId } : { agentId: agent?.id ?? '' }, running), enabled: !!agent })
   const agentId = agent?.id || q.data?.agentId
   // One more read as it finishes, so its last steps land after polling stops.
   const { refetch } = q
   useEffect(() => { if (agent && !running) void refetch() }, [agent, running, refetch])
-  const blocks = useMemo(() => (q.data?.messages?.length ? buildTranscript(q.data.messages as Raw[]) : []), [q.data])
+  const own = useMemo(() => (q.data?.messages?.length ? buildTranscript(q.data.messages as Raw[]) : []), [q.data])
+  const blocks = useMemo(() => subagentSteps(own, session, agent?.toolUseId), [own, session, agent?.toolUseId])
   const kind = (agent?.type ?? 'Subagent').replace(/[-_]/g, ' ')
   const [text, setText] = useState('')
   const send = useMutation({

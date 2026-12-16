@@ -61,6 +61,9 @@ test("OpenCode's question form becomes a question card, and the card's answer fi
   assert.deepEqual(formAnswer(qs, { 'Which one?': 'Bun', 'Where?': 'Web, iOS' }, schema), { q0: 'bun', q1: ['web', 'ios'] })
   // A typed answer goes in the form's own free-text field.
   assert.deepEqual(formAnswer(qs, { 'Which one?': 'pnpm', 'Where?': 'iOS' }, schema), { q0_custom: 'pnpm', q1: ['ios'] })
+  // Answered by autopilot or Hamasa: their note on the answer doesn't stop the labels from matching.
+  const note = ' (answered by Autopilot for Ann, by their rules: low risk (tests only), web, then iOS)'
+  assert.deepEqual(formAnswer(qs, { 'Which one?': `Bun${note}`, 'Where?': `Web, iOS${note}` }, schema), { q0: 'bun', q1: ['web', 'ios'] })
 })
 
 test("OpenCode's terminal app asks as the session's permission mode would; Chat leaves every decision to DevDash", async () => {
@@ -73,6 +76,7 @@ test("OpenCode's terminal app asks as the session's permission mode would; Chat 
   const chat = config({ rulesFile: '/r.md', mcp: { devdash: { type: 'local', command: ['node', 'x.mjs'], environment: {} } } })
   assert.deepEqual(chat.permissions, [{ action: '*', resource: '*', effect: 'ask' }])
   assert.deepEqual(chat.mcp.servers.devdash, { type: 'local', command: ['node', 'x.mjs'], environment: {}, codemode: false })
+  assert.ok(chat.skills.paths[0]!.endsWith('/packages/claude-plugin/skills'), "DevDash's own skills, as Claude Code gets them")
   // Skills meant for other folders: denied last, so they win over any earlier allow (OpenCode takes the last match).
   const hidden = config({ rulesFile: '/r.md', mcp: {}, cliMode: 'bypassPermissions', hideSkills: ['pdf'] })
   assert.deepEqual(hidden.permissions, [{ action: '*', resource: '*', effect: 'allow' }, { action: 'skill', resource: 'pdf', effect: 'deny' }])

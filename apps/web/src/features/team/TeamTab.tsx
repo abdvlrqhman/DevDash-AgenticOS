@@ -15,6 +15,7 @@ import { api, unwrap } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ErrorAlert } from '../auth/LoginPage'
 import { relativeTime } from '../claude/data'
+import { HARNESS, harnessOf } from '../claude/harness'
 import { CLOSED_AS, firstLine, nextLabel, roleMark, roleTone, teamQuery, useLiveTeam, type CloseAs, type Role, type Team } from './data'
 import { RoleDialog } from './RoleDialog'
 import { Sources } from './Sources'
@@ -48,7 +49,7 @@ function TurnOn({ slug, name }: { slug: string; name: string }) {
         <EmptyTitle className="text-base font-semibold">An AI team for {name}</EmptyTitle>
         <EmptyDescription>
           Roles like a CEO, CTO or Marketing that know this project, work on their own, keep notes and tell you what to do next.
-          They run as you, on your Claude plan. They can read and suggest; they can't change code, publish or spend.
+          They run as you, on your own agents' plans. They can read and suggest; they can't change code, publish or spend.
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent><Button disabled={on.isPending} onClick={() => on.mutate()}>Turn on Team</Button></EmptyContent>
@@ -116,7 +117,7 @@ function TeamView({ t }: { t: Team }) {
             )}
           </Block>
           {t.roles.length > 0 && <Threads slug={slug} threads={t.threads} roles={t.roles} />}
-          <Block title="Journal" description="What happened in the project. Claude sessions get a short summary after each stretch of work.">
+          <Block title="Journal" description="What happened in the project. Sessions get a short summary after each stretch of work.">
             {t.journal.length ? (
               <ol className="flex flex-col">
                 {t.journal.map((j) => (
@@ -124,13 +125,13 @@ function TeamView({ t }: { t: Team }) {
                     <span className="w-[4.5rem] shrink-0 pt-px text-xs whitespace-nowrap text-muted-foreground tabular-nums">{relativeTime(j.at)}</span>
                     <span className="mt-[7px] size-1.5 shrink-0 rounded-full bg-muted-foreground/35" />
                     <span className="min-w-0 flex-1 text-pretty">
-                      {j.who && <span className="text-muted-foreground">{j.who}{j.kind === 'session' ? "'s Claude" : ''}: </span>}
+                      {j.who && <span className="text-muted-foreground">{j.who}{j.kind === 'session' ? "'s session" : ''}: </span>}
                       {j.url ? <a href={j.url} className="underline-offset-4 hover:underline">{j.text}</a> : j.text}
                     </span>
                   </li>
                 ))}
               </ol>
-            ) : <p className="text-sm text-muted-foreground">Nothing yet. Work in this project's Claude sessions shows up here.</p>}
+            ) : <p className="text-sm text-muted-foreground">Nothing yet. Work in this project's sessions shows up here.</p>}
           </Block>
         </div>
         <div className="flex min-w-0 flex-col gap-10">
@@ -143,7 +144,7 @@ function TeamView({ t }: { t: Team }) {
         </div>
       </div>
       <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span>Roles run as {t.runsAs?.name}, on their Claude plan. Schedules use {t.tz.replace('_', ' ')} time.</span>
+        <span>Roles run as {t.runsAs?.name}, on their own agents' plans. Schedules use {t.tz.replace('_', ' ')} time.</span>
         {!t.paused && <button className="underline-offset-2 hover:underline" disabled={pause.isPending} onClick={() => pause.mutate(true)}>Pause team</button>}
         <button className="underline-offset-2 hover:underline" disabled={off.isPending}
           onClick={() => void confirmAction({ title: 'Turn off Team for this project?', description: 'Roles stop working; their notes and history stay.', action: 'Turn off', destructive: true }).then((ok) => { if (ok) off.mutate() })}>
@@ -206,7 +207,7 @@ function RoleCard({ slug, r }: { slug: string; r: Role }) {
       </p>
       <p className="mt-auto flex justify-between gap-2 text-xs text-muted-foreground">
         <span>{r.nextShiftAt ? `Next: ${nextLabel(r.nextShiftAt)}` : r.paused ? 'Paused' : r.schedule.length ? 'Team paused' : 'No schedule'}</span>
-        {r.harness === 'opencode' ? <span>OpenCode{r.model ? `, ${r.model}` : ''}</span> : r.model && <span className="capitalize">{r.model}</span>}
+        {harnessOf(r) !== 'claude' ? <span>{HARNESS[harnessOf(r)].label}{r.model ? `, ${r.model}` : ''}</span> : r.model && <span className="capitalize">{r.model}</span>}
       </p>
     </Link>
   )
@@ -249,7 +250,7 @@ function Threads({ slug, threads, roles }: { slug: string; threads: Team['thread
             </li>
           ))}
         </ul>
-      ) : <p className="text-sm text-muted-foreground">None yet. A role, a Claude session or you can raise one, e.g. "views but no likes on the last videos".</p>}
+      ) : <p className="text-sm text-muted-foreground">None yet. A role, a session or you can raise one, e.g. "views but no likes on the last videos".</p>}
       <ResponsiveDialog open={open} onOpenChange={setOpen} title="New thread" description="Raise something for a role to look into. It starts on it right away.">
         <form className="pb-2" onSubmit={(e) => { e.preventDefault(); if (f.title.trim() && f.body.trim()) start.mutate() }}>
           <FieldGroup>

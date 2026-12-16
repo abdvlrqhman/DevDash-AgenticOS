@@ -23,6 +23,8 @@ export function SkillsPage() {
   const mine = list.data?.skills ?? []
   const builtIn = list.data?.builtIn ?? []
   const profiles = list.data?.profiles ?? []
+  const fromAgents = list.data?.fromAgents ?? []
+  const multiCodex = new Set(fromAgents.map((a) => a.profile)).size > 1
   return (
     <>
       <PageHeader title="Skills" description="What your agents know how to do" back="/more" backOnSmall
@@ -33,7 +35,7 @@ export function SkillsPage() {
           <div>
             <h2 className="text-base font-semibold tracking-[-0.01em]">My skills{mine.length ? <span className="ml-2 font-normal text-muted-foreground tabular-nums">{mine.length}</span> : null}</h2>
             <p className="mt-0.5 text-sm text-pretty text-muted-foreground">
-              Used in all your Claude Code and OpenCode sessions{profiles.length > 1 ? `, on all ${profiles.length} of your Claude profiles,` : ''} and by your personal agent. Codex and Antigravity read their own skill folders instead.
+              Used in all your {agentList(list.data?.agents)} sessions, on every profile, and by your personal agent.
             </p>
           </div>
           {list.isPending && <div className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">{[0, 1].map((i) => <Skeleton key={i} className="h-13 rounded-xl bg-surface-2" />)}</div>}
@@ -55,7 +57,7 @@ export function SkillsPage() {
           )}
           {list.data?.shadowed?.length ? (
             <p className="text-sm text-muted-foreground">
-              {list.data.shadowed.map((x) => `${x.name} (profile ${x.profile})`).join(', ')}: that profile has its own skill with this name, which it uses instead.
+              {list.data.shadowed.map((x) => `${x.name} (${x.profile})`).join(', ')}: it has its own skill with this name, which it uses instead.
             </p>
           ) : null}
         </section>
@@ -64,7 +66,7 @@ export function SkillsPage() {
           <section className="flex flex-col gap-3">
             <div>
               <h2 className="text-base font-semibold tracking-[-0.01em]">Built in</h2>
-              <p className="mt-0.5 text-sm text-pretty text-muted-foreground">From DevDash and the Claude Code plugins installed in your profiles. Plugins load in Claude Code only; to use one's skills in OpenCode too, add it with its <code className="font-mono text-foreground">/plugin install</code> command.</p>
+              <p className="mt-0.5 text-sm text-pretty text-muted-foreground">From DevDash, in every agent, and the Claude Code plugins installed in your profiles. Plugins load in Claude Code only; to use one's skills in every agent, add it here with its <code className="font-mono text-foreground">/plugin install</code> command.</p>
             </div>
             <ul className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">
               {builtIn.filter((b) => !b.plugin).map((b) => <BuiltInRow key={`${b.kind}:${b.name}`} b={b} multi={profiles.length > 1} />)}
@@ -72,10 +74,39 @@ export function SkillsPage() {
             </ul>
           </section>
         )}
+
+        {fromAgents.length > 0 && (
+          <section className="flex flex-col gap-3">
+            <div>
+              <h2 className="text-base font-semibold tracking-[-0.01em]">Codex's own</h2>
+              <p className="mt-0.5 text-sm text-pretty text-muted-foreground">
+                What Codex loads besides what DevDash gives it: its built-in skills, its plugins', any you added to Codex directly and a project's own .agents/skills, as its last session reported them. Managed in Codex, so shown here only. Antigravity lists its own skills mixed with its commands, so they aren't shown.
+              </p>
+            </div>
+            <ul className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">
+              {fromAgents.map((a) => (
+                <li key={`${a.profile}:${a.name}`} className="flex items-start gap-3 rounded-xl px-3 py-2.5 text-sm">
+                  <span className="flex size-5 shrink-0 items-center justify-center pt-0.5 text-muted-foreground"><BookOpenCheck className="size-4" /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-mono text-[13px] font-medium">{a.name}</span>
+                    <span className="line-clamp-2 text-xs text-muted-foreground">{a.description || 'No description'}</span>
+                    {multiCodex && <span className="line-clamp-1 text-xs text-muted-foreground/80">Profile {a.profile}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </PageBody>
       <AddSkill open={adding} onOpenChange={setAdding} />
     </>
   )
+}
+
+/** "Claude Code, OpenCode and Codex": the agents that load My skills and a project's (those installed). */
+export const agentList = (agents: string[] | undefined) => {
+  const a = agents?.length ? agents : ['Claude Code']
+  return a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a.at(-1)}` : a[0]!
 }
 
 export function SkillRow({ s, to, params }: { s: SkillSummary; to: string; params: Record<string, string> }) {
@@ -176,7 +207,7 @@ function PluginGroup({ id, rows, multi }: { id: string; rows: BuiltInSkill[]; mu
           {where}
         </div>
       )}
-      <ResponsiveDialog open={editing} onOpenChange={setEditing} title={`Where ${name} is used`} description="The whole plugin, in Claude Code sessions. Plugins don't load in OpenCode.">
+      <ResponsiveDialog open={editing} onOpenChange={setEditing} title={`Where ${name} is used`} description="The whole plugin, in Claude Code sessions. Plugins don't load in the other agents.">
         <Where folders={folders} pending={save.isPending} onSave={(f) => save.mutate(f)} all="Wherever Claude Code has it on" note={first.onlyIn ? `Claude Code itself keeps it to ${first.onlyIn}. Picking folders here turns it on in those instead.` : 'A project includes its worktrees. New sessions follow it; running ones keep what they started with.'} />
       </ResponsiveDialog>
     </li>

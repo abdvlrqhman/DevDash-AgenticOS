@@ -108,6 +108,20 @@ test('a spoken turn: an acknowledgement at once, then only the <voice> parts of 
   assert.deepEqual(t.ended, ['stopped'])
 })
 
+test("another agent's answer (OpenCode, Codex, Antigravity over ACP): no message_start, each message whole after its deltas, said once", async () => {
+  const t = setup()
+  t.say('what is failing'); t.endpoint(); await flush()
+  // The order acp.ts sends: text deltas, then the whole message; a tool step as a message of its own.
+  t.delta('<voice>Checking the deploy.</voice>')
+  t.reply({ type: 'assistant', message: { content: [{ type: 'text', text: '<voice>Checking the deploy.</voice>' }] } })
+  t.reply({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: {} }] } })
+  t.delta('<voice>The token expired.</voice> Details below.')
+  t.reply({ type: 'assistant', message: { content: [{ type: 'text', text: '<voice>The token expired.</voice> Details below.' }] } })
+  t.result({ result: 'The token expired.' })
+  await flush()
+  assert.deepEqual(t.answers(), ['Checking the deploy.', 'The token expired.'])
+})
+
 test('barge-in stops the audio, not the work; every reply after it is spoken again', async () => {
   const t = setup({ chunks: () => [new Uint8Array(100), new Uint8Array(100), new Uint8Array(100)] })
   t.say('what is failing'); t.endpoint(); await flush()

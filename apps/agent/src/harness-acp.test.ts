@@ -3,8 +3,8 @@ import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -153,6 +153,10 @@ test("Antigravity: DevDash's rules and MCP servers over ACP, its default mode (n
   assert.match(opened.mcpServers[0]!.args[0]!, /mcp\/devdash\.mjs$/)
   assert.deepEqual(opened._meta.antigravity.eagerMcpServers, ['devdash'], 'its tools up front, not behind call_mcp_tool')
   assert.ok(opened._meta.antigravity.systemPrompt.append.length > 100, "DevDash's rules")
+  // Skills it reads none of itself: the session's own folder, in its workspace (skills.ts sessionSkills).
+  const extra = (opened as unknown as { additionalDirectories: string[] }).additionalDirectories
+  assert.deepEqual(extra, [join(homedir(), '.cache', 'devdash', 'sessions', l.id, 'skills')])
+  assert.ok(readdirSync(join(extra[0]!, '.agents', 'skills')).includes('devdash'), "DevDash's own skill, as a folder")
   assert.deepEqual(got.filter((m) => m.method === 'session/set_mode').map((m) => m.params!.modeId), ['default'], 'Accept edits runs in its default mode, which asks')
   // Its shell call, named only by kind, is asked as Bash with its command line.
   const asked = events.filter((e) => e.ev === 'claude.permission')

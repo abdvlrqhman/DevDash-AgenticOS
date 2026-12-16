@@ -19,6 +19,8 @@ export const ADVISORS = ['sonnet', 'opus', 'fable'] as const
 export type Harness = (typeof HARNESSES)[number]
 /** How notifications and messages name the agent of a session. */
 export const agentName = (harness: string) => ({ opencode: 'OpenCode', codex: 'Codex', antigravity: 'Antigravity' } as Record<string, string>)[harness] ?? 'Claude'
+/** "a Claude session", "an OpenCode session": for notifications. */
+const aSession = (harness: string) => `${/^[AEIOU]/.test(agentName(harness)) ? 'an' : 'a'} ${agentName(harness)} session`
 /**
  * Agents only their owner drives (the same in the member's agent, apps/agent/src/harness.ts). Teammates who'd send as
  * guests only watch their sessions, and team roles, Hamasa and DevDash's one-off jobs (which fall back to Claude Code)
@@ -34,6 +36,11 @@ export const agentName = (harness: string) => ({ opencode: 'OpenCode', codex: 'C
 const OWNER_DRIVEN: Record<string, { solo: boolean }> = { codex: { solo: false }, antigravity: { solo: true } }
 export const ownerOnly = (harness: string | null | undefined, opened: readonly string[]) => Object.hasOwn(OWNER_DRIVEN, harness ?? '') && !opened.includes(harness!)
 export const soloAgent = (harness: string | null | undefined, opened: readonly string[]) => !!OWNER_DRIVEN[harness ?? '']?.solo && !opened.includes(harness!)
+/**
+ * The mode a session runs in on its agent: Auto (a classifier decides) is Claude Code's own; elsewhere it would ask about
+ * everything under a label that says otherwise, so it starts as Ask. ("Don't ask" stays: team roles' shifts use it on any agent.)
+ */
+export const modeFor = (harness: string, mode: string) => (mode === 'auto' && harness !== 'claude' ? 'default' : mode)
 /** Antigravity has no CLI mode at all (no terminal app takes DevDash's rules), opened or not. */
 const chatOnly = (harness: string | null | undefined) => harness === 'antigravity'
 const SOLO_SHARING = (harness: string) => `Teammates can watch ${agentName(harness)} sessions, not send in them: it runs on your own plan, which Google's terms don't let you share.`
@@ -1128,7 +1135,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const id = randomUUID()
       repo.insert({
         id, owner_id: user.id, harness: input.harness ?? 'claude', profile: input.profile, title: firstLine || 'New session', cwd, mode: input.mode,
-        model: input.model, effort: input.effort, permission_mode: input.permissionMode,
+        model: input.model, effort: input.effort, permission_mode: modeFor(input.harness ?? 'claude', input.permissionMode),
       })
       if (project) repo.setProject(id, project.id, wt?.path ?? null)
       // Sharing: what the feature or the person chose, else how the project's new sessions start out.
@@ -1171,8 +1178,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       const [, name, arg] = m as unknown as [string, string, string | undefined]
       if (name.toLowerCase() === 'model') {
-        if (!arg) return `The model is ${s.model ?? 'the default'}. Type /model with a name (opus, sonnet, haiku or a model id), or /model default.`
-        if (!/^[\w.:[\]-]{1,120}$/.test(arg)) throw new AppError(400, 'bad_model', "That isn't a model name.")
+        if (!arg) return `The model is ${s.model ?? 'the default'}. Type /model with ${s.harness === 'claude' ? 'a name (opus, sonnet, haiku or a model id)' : s.harness === 'opencode' ? 'a provider/model id' : `a model id ${agentName(s.harness)} offers`}, or /model default.`
+        // OpenCode's are provider/model ("anthropic/claude-sonnet-4-5").
+        if (!/^[\w.:[\]/@-]{1,120}$/.test(arg)) throw new AppError(400, 'bad_model', "That isn't a model name.")
         const model = arg.toLowerCase() === 'default' ? null : arg
         await this.update(user, id, { model })
         return model ? `Model switched to ${model}.` : 'Model switched to the default.'
@@ -1327,7 +1335,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         void agents.request(s.owner_username, { op: 'claude.set', id, key: 'guestCaps', value: capsOf(after) }).catch(() => {})
       }
       const now = new Set(others.filter((u) => canView(u, after)).map((u) => u.id))
-      const title = input.audience === 'everyone' ? `${user.name} shared a Claude session` : `${user.name} shared a Claude session with you`
+      const title = `${user.name} shared ${aSession(s.harness)}${input.audience === 'everyone' ? '' : ' with you'}`
       for (const uid of now) {
         if (!before.has(uid)) void notify(uid, 'shared', { title, body: s.title, url: `/sessions/${id}` }).catch(() => {})
       }
@@ -1403,6 +1411,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const s = find(user, id)
       if (p.effort && s.harness === 'claude' && !(EFFORTS as readonly string[]).includes(p.effort)) throw new AppError(400, 'bad_effort', 'Unknown effort level.')
       if (p.advisorModel && s.harness !== 'claude') throw new AppError(400, 'no_advisor', 'Only Claude Code sessions have an advisor.')
+      if (p.permissionMode && modeFor(s.harness, p.permissionMode) !== p.permissionMode) throw new AppError(400, 'bad_mode', `Auto is Claude Code's own mode: ${agentName(s.harness)} has Ask, Accept edits, Plan and Bypass.`)
       if (p.sharedCanSend && soloAgent(s.harness, opened(s.owner_id))) throw new AppError(400, 'solo', SOLO_SHARING(s.harness))
       const ownerOnly = p.title !== undefined || p.shared !== undefined || p.sharedCanSend !== undefined || p.archived !== undefined
         || p.remoteControl !== undefined || p.reachTailnet !== undefined || p.tailnetMcp !== undefined || p.tailnetMcps !== undefined
@@ -1472,7 +1481,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       if (p.shared && !s.shared) {
         for (const { id: uid } of db.prepare('select id from users where disabled_at is null and id != ?').all(s.owner_id) as { id: number }[]) {
           if (!seesProject(uid, s.project_id)) continue // a private project's sessions are news only for its people
-          void notify(uid, 'shared', { title: `${user.name} shared a Claude session`, body: s.title, url: `/sessions/${id}` }).catch(() => {})
+          void notify(uid, 'shared', { title: `${user.name} shared ${aSession(s.harness)}`, body: s.title, url: `/sessions/${id}` }).catch(() => {})
         }
       }
       publish(id)

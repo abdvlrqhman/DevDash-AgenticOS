@@ -17,11 +17,15 @@ import { dueSlots, localParts, nextRun, slotKey, TRIGGERS, validSlots, validTz, 
 import { fetchHttp, fetchPage, queryPostgres, readOnlySql, rowsText, type SourceConfig, type SourceKind } from './sources.ts'
 
 export const MODELS = ['opus', 'sonnet', 'haiku'] as const
-/** A role's model for its agent: a Claude family for Claude Code, a provider/model id for OpenCode; null is the agent's default. */
+/**
+ * A role's model for its agent: a Claude family for Claude Code, a provider/model id for OpenCode, a model id for Codex
+ * (opened to teammates and automations: "gpt-5.5"); null is the agent's default.
+ */
 export function roleModel(harness: string, model: string | null | undefined): string | null {
   if (!model) return null
   if (harness === 'claude') return (MODELS as readonly string[]).includes(model) ? model : null
-  return /^[\w.-]+\/[\w./:@-]{1,150}$/.test(model) ? model : null
+  if (harness === 'opencode') return /^[\w.-]+\/[\w./:@-]{1,150}$/.test(model) ? model : null
+  return /^[\w.:-]{1,120}$/.test(model) ? model : null
 }
 export const KINDS = ['task', 'code', 'goal', 'other'] as const
 /** Why a role can't run on Antigravity (claude/service.ts soloAgent). */

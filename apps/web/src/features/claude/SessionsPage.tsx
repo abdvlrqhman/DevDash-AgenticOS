@@ -28,7 +28,7 @@ import { AgentUpdateNotice } from './AgentUpdate'
 import { ModelField } from './ModelChoices'
 import { effortNote, levelsFor, type ModelInfo } from './models'
 import { byFolder, commandsQuery, EFFORTS, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, relativeTime, sessionPlace, sessionsQuery, type PermissionMode, type Session } from './data'
-import { HARNESS, harnessOf, offeredHarnesses, type Harness } from './harness'
+import { HARNESS, harnessOf, modeHint, offeredHarnesses, type Harness } from './harness'
 
 export function SessionsPage() {
   const me = useQuery(meQuery).data!
@@ -304,15 +304,15 @@ export function NewSession({ open, onClose, initialPrompt = '', initialCwd, init
             description={effortNote(levels, agent.label) ?? 'Set before the first message, which it answers at this level. Change it any time in the session.'} />
           <Choice id="ns-perm" label="Permissions" value={perm} onChange={(v) => setPerm(v as PermissionMode)}
             options={modes.map((p) => ({ value: p.value, label: p.label }))}
-            description={PERMISSION_MODES.find((p) => p.value === perm)?.hint} />
+            description={modeHint(harness, PERMISSION_MODES.find((p) => p.value === perm))} />
           <Choice id="ns-sharing" label="Sharing" value={sharing} onChange={(v) => setSharing(v as SessionSharing)}
             options={[{ value: 'private', label: 'Private' }, { value: 'shared', label: 'Shared' }, ...(solo ? [] : [{ value: 'shared_can_send', label: 'Anyone can send' }])]}
             description={`${sharing === 'private' ? 'Only you see it.' : solo ? 'Everyone can watch; only you send: it runs on your own account.' : sharing === 'shared' ? 'Everyone can watch; you choose who else can send.' : 'Everyone can watch and send messages.'}${project && !sharingPick ? ' The project\'s default.' : ''} Change it any time in the session.`} />
-          {agent.cli && (
+          {agent.cli ? (
             <Choice id="ns-open" label="Open in" value={openIn} onChange={(v) => setOpenIn(v as 'chat' | 'cli')}
               options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]}
               description={openIn === 'cli' ? `${agent.cli}. You can switch to Chat any time.` : `A chat view of ${agent.label}. You can switch to the CLI any time.`} />
-          )}
+          ) : agent.noCli && <p className="text-sm text-muted-foreground">{agent.noCli}</p>}
           <ErrorAlert error={create.error} />
           <Button type="submit" size="lg" className="h-10" disabled={create.isPending || !!missing || (customModel && !model.trim())}>
             {create.isPending && <Spinner />}Start session

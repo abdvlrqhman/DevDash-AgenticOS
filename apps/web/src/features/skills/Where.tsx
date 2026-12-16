@@ -13,7 +13,7 @@ export const onlyIn = (folders: string[]) => `Only in ${folders.length === 1 ? p
 
 /**
  * Where a skill (or a plugin) is used: every session, or only sessions in some projects or folders (a project includes
- * its worktrees). Applied when a session starts, in Claude Code and OpenCode alike.
+ * its worktrees). Applied when a session starts, in every agent alike.
  */
 export function Where({ folders, onSave, pending, all = 'Every session', note }: {
   folders: string[] | null; onSave: (folders: string[] | null) => void; pending: boolean; all?: string; note?: string
@@ -33,7 +33,7 @@ export function Where({ folders, onSave, pending, all = 'Every session', note }:
     <section className="flex flex-col gap-3 rounded-2xl bg-surface px-4 py-3">
       <div>
         <span className="block text-sm font-medium">Where</span>
-        <span className="block text-xs text-pretty text-muted-foreground">{note ?? 'Claude Code and OpenCode sessions alike. New sessions follow it; running ones keep what they started with.'}</span>
+        <span className="block text-xs text-pretty text-muted-foreground">{note ?? 'Every agent alike. New sessions follow it; running ones keep what they started with.'}</span>
       </div>
       <RadioGroup value={only ? 'only' : 'all'} onValueChange={(v) => setOnly(v === 'only')} className="gap-2">
         <label className="flex items-center gap-2.5 text-sm"><RadioGroupItem value="all" />{all}</label>

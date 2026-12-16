@@ -100,3 +100,17 @@ test('tool results keep their images; loaded tools keep their names', () => {
   assert.deepEqual(read!.result?.images, ['data:image/png;base64,QQ'])
   assert.equal(toolView(search!).target, 'tasks_list')
 })
+
+test("another agent's patch across files: each file named over its own lines, the step says how many", () => {
+  const v = toolView(tool('MultiEdit', { file_path: '/w/a.py', edits: [
+    { file_path: '/w/a.py', old_string: 'x', new_string: 'y' },
+    { file_path: '/w/a.py', old_string: 'p', new_string: 'q' },
+    { file_path: '/w/keep.md', old_string: '', new_string: '# Kept' },
+  ] }, 'Edited /w/a.py'))
+  assert.deepEqual([v.target, v.where, v.meta], ['2 files', 'a.py, keep.md', '+3 −2'])
+  assert.deepEqual(v.inline?.kind === 'diff' && v.inline.lines.map((l) => l.sign + l.text), [' ⋯ /w/a.py', '-x', '+y', ' ⋯', '-p', '+q', ' ⋯ /w/keep.md', '+# Kept'])
+  // Claude Code's own MultiEdit (one file, edits without their own path) reads as before.
+  const own = toolView(tool('MultiEdit', { file_path: '/w/a.py', edits: [{ old_string: 'x', new_string: 'y' }, { old_string: 'p', new_string: 'q' }] }, 'ok'))
+  assert.deepEqual([own.target, own.where], ['a.py', 'w'])
+  assert.deepEqual(own.inline?.kind === 'diff' && own.inline.lines.map((l) => l.sign + l.text), ['-x', '+y', ' ⋯', '-p', '+q'])
+})

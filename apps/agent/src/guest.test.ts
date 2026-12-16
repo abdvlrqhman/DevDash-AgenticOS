@@ -22,6 +22,10 @@ test('guest turns: the shared project is fine, the owner\'s access waits for the
     assert.equal(guestMay('Read', { file_path: 'app.ts' }, o), true, 'relative to the session folder')
     assert.equal(guestMay('Write', { file_path: join(project, 'new', 'file.ts') }, o), true, 'a new file in a new folder')
     assert.equal(guestMay('Edit', { file_path: join(project, 'app.ts') }, o), true)
+    // A patch across files (another agent's MultiEdit): every file it changes counts, not only the first.
+    const patch = (second: string) => ({ file_path: join(project, 'app.ts'), edits: [{ file_path: join(project, 'app.ts'), old_string: 'x', new_string: 'y' }, { file_path: second, old_string: '', new_string: 'k' }] })
+    assert.equal(guestMay('MultiEdit', patch(join(project, 'b.ts')), o), true)
+    assert.equal(guestMay('MultiEdit', patch(join(home, '.ssh', 'authorized_keys')), o), false)
     assert.equal(guestMay('Grep', { pattern: 'TODO' }, o), true, 'no path: the session folder')
     assert.equal(guestMay('Glob', { pattern: '**/*.ts' }, o), true)
 

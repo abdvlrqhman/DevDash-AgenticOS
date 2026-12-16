@@ -15,6 +15,8 @@ export const OPENCODE_BIN = join(OPENCODE_HOME, 'bin', 'opencode')
 const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
 /** DevDash's plugin for OpenCode's terminal app: it reports the CLI's status, as Claude Code's hooks do. */
 export const PLUGIN_DIR = fileURLToPath(new URL('../../../packages/opencode-plugin', import.meta.url))
+/** DevDash's own skills (Claude Code gets them through its plugin); OpenCode reads My skills and the project's itself. */
+const DEVDASH_SKILLS = fileURLToPath(new URL('../../../packages/claude-plugin/skills', import.meta.url))
 
 /**
  * A profile is its own OpenCode database: its provider logins and its sessions. Settings, agents and skills
@@ -135,6 +137,7 @@ export function config(o: { rulesFile: string; mcp: Record<string, { type: 'loca
       ...(o.hideSkills ?? []).map((name): Rule => ({ action: 'skill', resource: name, effect: 'deny' })),
     ],
     instructions: [o.rulesFile],
+    skills: { paths: [DEVDASH_SKILLS] },
     update: 'disable', // the install is root's: deploy/opencode-update.sh updates it for everyone
     experimental: { todo: true }, // a to-do list, shown beside the conversation
     mcp: { servers: Object.fromEntries(Object.entries(o.mcp).map(([name, s]) => [name, { ...s, codemode: false }])) },

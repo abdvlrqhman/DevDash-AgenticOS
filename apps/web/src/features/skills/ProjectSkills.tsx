@@ -8,7 +8,7 @@ import { toast } from '@/lib/toast'
 import { ErrorAlert } from '../auth/LoginPage'
 import { AddSkill } from './AddSkill'
 import { projectSkillsQuery, pushProject } from './data'
-import { SkillRow } from './SkillsPage'
+import { agentList, SkillRow } from './SkillsPage'
 
 /** Project → Skills: its .claude/skills, for every session in it. Each change is a commit of its own in the checkout. */
 export function ProjectSkills({ slug }: { slug: string }) {
@@ -26,7 +26,7 @@ export function ProjectSkills({ slug }: { slug: string }) {
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-base font-semibold tracking-[-0.01em]">Skills{skills.length ? <span className="ml-2 font-normal text-muted-foreground tabular-nums">{skills.length}</span> : null}</h2>
-          <p className="mt-0.5 text-sm text-pretty text-muted-foreground">In <code className="font-mono text-foreground">.claude/skills</code>: every Claude Code and OpenCode session in this project gets them, for the whole team.</p>
+          <p className="mt-0.5 text-sm text-pretty text-muted-foreground">In <code className="font-mono text-foreground">.claude/skills</code>: every {agentList(q.data?.agents)} session in this project gets them, for the whole team.</p>
         </div>
         <Button size="sm" variant="ghost" onClick={() => setAdding(true)}><Plus />Add</Button>
       </div>

@@ -17,6 +17,8 @@ const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
 
 /** A profile is its own CODEX_HOME: its sign-in, settings and sessions. The default is Codex's own ~/.codex. */
 export const profileDir = (p: string) => join(homedir(), '.codex-profiles', p)
+/** A profile's CODEX_HOME: the default is Codex's own ~/.codex. */
+export const homeOf = (p: string) => (p === 'default' ? join(homedir(), '.codex') : profileDir(p))
 export const profileEnv = (p: string): Record<string, string> => (p === 'default' ? {} : { CODEX_HOME: profileDir(p) })
 
 export function profileNames() {
@@ -114,7 +116,7 @@ type Mcp = Record<string, { type: 'local'; command: string[]; environment: Recor
  */
 export function maxContextWindow(profile = 'default'): number | null {
   try {
-    const list = JSON.parse(readFileSync(join(profile === 'default' ? join(homedir(), '.codex') : profileDir(profile), 'models_cache.json'), 'utf8')) as { models?: { max_context_window?: unknown }[] }
+    const list = JSON.parse(readFileSync(join(homeOf(profile), 'models_cache.json'), 'utf8')) as { models?: { max_context_window?: unknown }[] }
     const max = Math.max(...(list.models ?? []).map((m) => (typeof m.max_context_window === 'number' ? m.max_context_window : 0)))
     return max > 0 ? max : null
   } catch {
@@ -122,12 +124,18 @@ export function maxContextWindow(profile = 'default'): number | null {
   }
 }
 
-/** `fullContext`: the largest context its models allow (DevDash's default), instead of Codex's smaller one (272k on most). */
-export function config(o: { rulesFile: string; mcp: Mcp; cwd?: string; profile?: string; fullContext?: boolean }) {
+/**
+ * `fullContext`: the largest context its models allow (DevDash's default), instead of Codex's smaller one (272k on most).
+ * `hideSkills`: My skills meant for other folders (skill-scope.ts), turned off by the path of their link in the profile's
+ * skills folder (skills.ts syncProfiles). A nested table: the adapter adds its own rules to `skills.config`, and Codex
+ * keeps the member's own rules from config.toml next to these (checked against Codex 0.177).
+ */
+export function config(o: { rulesFile: string; mcp: Mcp; cwd?: string; profile?: string; fullContext?: boolean; hideSkills?: string[] }) {
   const window = o.fullContext ? maxContextWindow(o.profile) : null
   return {
     developer_instructions: readFileSync(o.rulesFile, 'utf8'),
     ...(window ? { model_context_window: window } : {}),
+    ...(o.hideSkills?.length ? { skills: { config: o.hideSkills.map((n) => ({ path: join(homeOf(o.profile ?? 'default'), 'skills', n, 'SKILL.md'), enabled: false })) } } : {}),
     ...(o.cwd ? { projects: { [projectRoot(o.cwd)]: { trust_level: 'trusted' } } } : {}),
     ...Object.fromEntries(Object.entries(o.mcp).map(([name, s]) => [`mcp_servers.${name}`, s.type === 'local'
       ? { command: s.command[0], args: s.command.slice(1), env: s.environment }
@@ -158,7 +166,7 @@ export const acpArgs: string[] = []
  * Its terminal app on the same session (the adapter's session id is Codex's thread id), in the session's mode, with
  * DevDash's rules and MCP servers. Without its background daemon, so these settings are the ones that apply.
  */
-export const cliArgs = (nativeId: string, o?: { rulesFile: string; mcp: Mcp; cliMode?: string; cwd?: string; profile?: string; fullContext?: boolean }) => [
+export const cliArgs = (nativeId: string, o?: { rulesFile: string; mcp: Mcp; cliMode?: string; cwd?: string; profile?: string; fullContext?: boolean; hideSkills?: string[] }) => [
   'cli', 'resume', nativeId, '--no-daemon', ...cliFlags(o?.cliMode ?? 'default'),
   ...(o ? Object.entries(config(o)).flatMap(([k, v]) => ['-c', `${k}=${toml(v)}`]) : []),
 ]

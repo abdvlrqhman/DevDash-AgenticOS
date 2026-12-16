@@ -60,7 +60,7 @@ export function Comments({ id, open, onOpenChange, me }: { id: string; open: boo
   const list = q.data?.comments ?? []
   useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [list.length, open])
   return (
-    <ResponsiveDialog open={open} onOpenChange={onOpenChange} title="Comments" description="For the team. Claude doesn't see these.">
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange} title="Comments" description="For the team. The agent doesn't see these.">
       <div className="flex flex-col gap-3 pb-2">
         <div className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto">
           {q.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}

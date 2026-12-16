@@ -29,18 +29,6 @@ const MAX_COUNT = 6
 /** How long Stop waits after it appears (a message just sent, Claude just started) before a click on it counts. */
 const STOP_GUARD_MS = 800
 
-// Commands Claude Code always has, shown before the session reports its own list.
-const BUILTIN = [
-  { name: 'compact', description: 'Summarize the conversation to free up context' },
-  { name: 'context', description: 'Show how much context is used' },
-  { name: 'cost', description: 'Tokens and cost of this session' },
-  { name: 'clear', description: 'Start a fresh conversation' },
-  { name: 'model', description: 'Change the model' },
-  { name: 'init', description: 'Write a CLAUDE.md for this project' },
-  { name: 'memory', description: 'Edit memory files' },
-  { name: 'review', description: 'Review a pull request' },
-]
-
 const base64 = (file: File) => new Promise<string>((resolve, reject) => {
   const r = new FileReader()
   r.onload = () => resolve(String(r.result).split(',')[1] ?? '')
@@ -139,7 +127,8 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
     const slash = /^\/([\w:-]*)$/.exec(text)
     if (slash) {
       const reported = (cmds.data?.commands as { name: string; description: string }[] | undefined) ?? []
-      const all = [...reported, ...BUILTIN.filter((b) => !reported.some((r) => r.name === b.name))]
+      // The agent's own (or Claude Code's built-ins) before the session reports its list; /model and /effort for all.
+      const all = [...reported, ...HARNESS[harness].commands.filter((b) => !reported.some((r) => r.name === b.name))]
       return all.filter((c) => c.name.toLowerCase().includes(slash[1]!.toLowerCase())).slice(0, 8).map((c) => ({
         key: c.name, label: `/${c.name}`, hint: c.description,
         apply: () => insert(`/${c.name} `, 0, text.length),
@@ -161,7 +150,7 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
         apply: () => insert(`@${/\s/.test(p) ? `"${p}"` : p}${dir ? '' : ' '}`, mention.start, caret),
       }
     })]
-  }, [text, caret, cmds.data, found.data, mention, mentionKey, dismissed, query, agents])
+  }, [text, caret, cmds.data, found.data, mention, mentionKey, dismissed, query, agents, harness])
 
   useEffect(() => setSel(0), [items.length, mentionKey])
 
@@ -348,7 +337,7 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
           ))}
         </div>
       )}
-      <Textarea ref={area} dir={textDir(text)} value={text} rows={1} onKeyDown={onKey} onPaste={onPaste} aria-label="Message Claude"
+      <Textarea ref={area} dir={textDir(text)} value={text} rows={1} onKeyDown={onKey} onPaste={onPaste} aria-label={`Message ${name ?? HARNESS[harness].name}`}
         onChange={(e) => { write(e.target.value); setCaret(e.target.selectionStart) }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
         placeholder={working ? `Add a message for ${name ?? HARNESS[harness].name}` : `Message ${name ?? HARNESS[harness].name}, @ to mention a file${agents?.length ? ' or hand off to an agent' : ''}`}
@@ -362,12 +351,12 @@ export function Composer({ sessionId, profile, harness = 'claude', name, agents,
             different on purpose (outlined, not ink), since Stop appears exactly where Send was. */}
         {working && (
           <Button size="icon" variant="ghost" className="size-9 shrink-0 rounded-full bg-background text-foreground ring-1 ring-border hover:bg-surface-2"
-            aria-label="Stop Claude" title="Stop (Esc)" onClick={stop}>
+            aria-label={`Stop ${name ?? HARNESS[harness].name}`} title="Stop (Esc)" onClick={stop}>
             <Square className="size-3.5 fill-current" />
           </Button>
         )}
         {(!working || !empty) && (
-          <Button size="icon" className="size-9 shrink-0 rounded-full" aria-label={working ? 'Send after Claude finishes' : 'Send'} disabled={sending || empty || uploading} title={uploading ? 'Waiting for uploads to finish' : undefined} onClick={() => submit()}><ArrowUp /></Button>
+          <Button size="icon" className="size-9 shrink-0 rounded-full" aria-label={working ? `Send after ${name ?? HARNESS[harness].name} finishes` : 'Send'} disabled={sending || empty || uploading} title={uploading ? 'Waiting for uploads to finish' : undefined} onClick={() => submit()}><ArrowUp /></Button>
         )}
       </div>
       </div>

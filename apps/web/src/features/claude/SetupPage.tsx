@@ -20,7 +20,7 @@ import { api, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
 import { commandsQuery, EFFORTS, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, type PermissionMode } from './data'
 import { describeMemory, memoryQuery } from './memory'
-import { HARNESS, harnessOf, offeredHarnesses } from './harness'
+import { HARNESS, harnessOf, modeHint, offeredHarnesses } from './harness'
 import { AGENT_NAME } from '../assistant/store'
 import { ModelField } from './ModelChoices'
 import { AgentUpdateNotice } from './AgentUpdate'
@@ -569,8 +569,9 @@ function DefaultsCard({ profiles: claudeProfiles, agents, initial }: { profiles:
             options={[{ value: '', label: 'Auto' }, ...[...(levels ?? []), ...(d.effort && !levels?.includes(d.effort) ? [d.effort] : [])].map((e) => ({ value: e, label: e.charAt(0).toUpperCase() + e.slice(1) }))]}
             description={effortNote(levels, HARNESS[harness].label) ?? 'New sessions on this model start at this level, from their first message.'} />
           <Row id="d-perm" label="Permissions" value={d.permission_mode} onPick={(v) => set({ permission_mode: v })}
-            options={PERMISSION_MODES.filter((p) => HARNESS[harness].modes.includes(p.value)).map((p) => ({ value: p.value, label: p.label }))} description={PERMISSION_MODES.find((p) => p.value === d.permission_mode)?.hint} />
-          {HARNESS[harness].cli && <Row id="d-open" label="Open sessions in" value={d.open_in} onPick={(v) => set({ open_in: v as 'chat' | 'cli' })} options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]} />}
+            options={PERMISSION_MODES.filter((p) => HARNESS[harness].modes.includes(p.value)).map((p) => ({ value: p.value, label: p.label }))} description={modeHint(harness, PERMISSION_MODES.find((p) => p.value === d.permission_mode))} />
+          {HARNESS[harness].cli ? <Row id="d-open" label="Open sessions in" value={d.open_in} onPick={(v) => set({ open_in: v as 'chat' | 'cli' })} options={[{ value: 'chat', label: 'Chat' }, { value: 'cli', label: 'CLI' }]} />
+            : <p className="text-sm text-muted-foreground">{HARNESS[harness].noCli}</p>}
           <ErrorAlert error={save.error} />
         </FieldGroup>
       </div>

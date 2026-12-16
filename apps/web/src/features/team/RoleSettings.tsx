@@ -11,6 +11,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { api, unwrap } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { DAY_NAMES, nextLabel, TRIGGER_LABELS, type RoleDetail, type Slot } from './data'
+import { HARNESS, harnessOf } from '../claude/harness'
 
 /** A job's starting permission level, as a session's mode menu names them. */
 const JOB_MODES = [['default', 'Ask first'], ['acceptEdits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto'], ['dontAsk', "Don't ask"], ['bypassPermissions', 'Bypass']] as const
@@ -139,6 +140,7 @@ export function RoleSettings({ r, project }: { r: RoleDetail['role']; project: R
         </div>
         <p className="text-xs text-muted-foreground">
           This month: ${r.usage.costMonth.toFixed(2)} in API value, today {r.usage.autoShiftsToday} of {r.dailyLimit} shifts. On a Claude plan this counts against your plan's limits, not money.
+          {(harnessOf(r) === 'codex' || harnessOf(r) === 'antigravity') && ` ${HARNESS[harnessOf(r)].label} reports no cost, so this limit never stops its shifts: the shifts a day do.`}
         </p>
       </section>
 

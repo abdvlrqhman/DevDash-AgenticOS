@@ -58,7 +58,7 @@ export function ReviewPage() {
             </dl>
             {!!r.extras?.length && (
               <p className="-mt-4 text-sm text-pretty text-muted-foreground">
-                This is a Claude Code plugin. DevDash installs only its skills, so they work in Claude Code and OpenCode; its {r.extras.join(', ')} {r.extras.length === 1 ? 'is' : 'are'} left out.
+                This is a Claude Code plugin. DevDash installs only its skills, so they work in every agent; its {r.extras.join(', ')} {r.extras.length === 1 ? 'is' : 'are'} left out.
               </p>
             )}
             {many && <p className="-mt-4 text-sm text-pretty text-muted-foreground">Open each one you want, read it, and install it on its own.</p>}

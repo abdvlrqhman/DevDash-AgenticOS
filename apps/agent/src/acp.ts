@@ -94,7 +94,7 @@ export type ToolCall = {
   status?: 'pending' | 'in_progress' | 'completed' | 'failed'
   rawInput?: Record<string, unknown>
   rawOutput?: unknown
-  content?: { type: string; content?: { type: string; text?: string }; path?: string; oldText?: string | null; newText?: string }[]
+  content?: { type: string; content?: { type: string; text?: string; data?: string; mimeType?: string }; path?: string; oldText?: string | null; newText?: string }[]
   locations?: { path: string; line?: number }[]
   _meta?: Record<string, unknown>
   /** A command's output as it streamed (Codex sends it in `_meta.terminal_output_delta`, not as content). */
@@ -109,6 +109,70 @@ const pick = (o: Record<string, unknown>, ...keys: string[]) => {
 const defined = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
 
 /**
+ * A diff cut to what changed, with a few unchanged lines around it: Antigravity sends the whole file before and after,
+ * which would keep two copies of a big file in the transcript for a one-line edit.
+ */
+export function trimDiff(before: string, after: string, context = 3) {
+  const a = before.split('\n'), b = after.split('\n')
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let end = 0
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++
+  const from = Math.max(0, start - context), cut = Math.max(0, end - context)
+  return { old_string: a.slice(from, a.length - cut).join('\n'), new_string: b.slice(from, b.length - cut).join('\n') }
+}
+
+/**
+ * The edits of an apply_patch text (Codex's patch format, which OpenCode's apply_patch takes too): per file, the lines
+ * it takes out and puts in, with the unchanged lines between them. A file it adds is all new lines.
+ */
+export function patchEdits(patch: string): { file_path: string; old_string: string; new_string: string }[] {
+  const out: { file_path: string; old_string: string; new_string: string }[] = []
+  let cur: { file_path: string; old: string[]; new: string[] } | null = null
+  const close = () => { if (cur) out.push({ file_path: cur.file_path, old_string: cur.old.join('\n'), new_string: cur.new.join('\n') }); cur = null }
+  for (const line of patch.split('\n')) {
+    const file = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/.exec(line)
+    if (file) { close(); cur = { file_path: file[1]!.trim(), old: [], new: [] }; continue }
+    // A move writes a second file: it is one of the files the patch changes (and the guest gate must see it).
+    const move = /^\*\*\* Move to: (.+)$/.exec(line)
+    if (move) { out.push({ file_path: move[1]!.trim(), old_string: '', new_string: '' }); continue }
+    if (!cur || line.startsWith('***')) continue
+    if (line.startsWith('@@')) { if (cur.old.length || cur.new.length) { const f = cur.file_path; close(); cur = { file_path: f, old: [], new: [] } } continue }
+    if (line.startsWith('-')) cur.old.push(line.slice(1))
+    else if (line.startsWith('+')) cur.new.push(line.slice(1))
+    else { cur.old.push(line.slice(1)); cur.new.push(line.slice(1)) }
+  }
+  close()
+  return out
+}
+
+/**
+ * A file change as Edit, Write or MultiEdit: from the agent's own old and new text, else from the diffs it sent (one
+ * per hunk with Codex, maybe across files: each edit then names its file), else from its replacement chunks or patch.
+ */
+function fileEdit(t: ToolCall, i: Record<string, unknown>, path: string | undefined): { name: string; input: Record<string, unknown> } {
+  const old = str(pick(i, 'oldString', 'old_string', 'old', 'TargetContent')), now = str(pick(i, 'newString', 'new_string', 'new', 'ReplacementContent'))
+  // A diff without text (a rename, a file too big to diff) still names a file the call changes.
+  const diffs = (t.content ?? []).filter((c) => c.type === 'diff' && c.path)
+  const chunks = Array.isArray(i.ReplacementChunks) ? (i.ReplacementChunks as Record<string, unknown>[]) : []
+  const patch = str(pick(i, 'patchText', 'patch'))
+  const edits = old !== undefined || now !== undefined ? []
+    : diffs.length ? [
+      ...diffs.map((d) => ({ file_path: d.path!, ...(d.oldText == null ? { old_string: '', new_string: d.newText ?? '' } : trimDiff(d.oldText, d.newText ?? '')) })),
+      // Files it names (its locations) that came without a diff at all.
+      ...(t.locations ?? []).filter((l) => !diffs.some((d) => d.path === l.path)).map((l) => ({ file_path: l.path, old_string: '', new_string: '' })),
+    ]
+    : chunks.length ? chunks.map((c) => ({ file_path: path ?? '', old_string: str(c.TargetContent) ?? '', new_string: str(c.ReplacementContent) ?? '' }))
+    : patch ? patchEdits(patch) : []
+  if (diffs.length === 1 && diffs[0]!.oldText == null) return { name: 'Write', input: { file_path: diffs[0]!.path!, content: diffs[0]!.newText ?? '' } }
+  if (edits.length === 1) return { name: 'Edit', input: edits[0]! }
+  if (edits.length > 1) return { name: 'MultiEdit', input: { file_path: edits[0]!.file_path, edits } }
+  return { name: 'Edit', input: defined({ file_path: path ?? '', old_string: old ?? '', new_string: now ?? '', replace_all: pick(i, 'replaceAll', 'replace_all') }) }
+}
+
+const BASH = ['bash', 'shell', 'run_shell_command', 'run_command', 'execute', 'exec', 'command', 'exec_command']
+
+/**
  * A tool call as the Claude Code tool the web knows how to show (and the guest gate how to judge): Bash, Read, Edit,
  * Write, Grep, Glob, LS, WebFetch, WebSearch, TodoWrite, Task, MCP tools as mcp__<server>__<tool>. Agents name their
  * tools their own way (OpenCode: bash, read, edit; Gemini: run_shell_command, read_file; Antigravity: run_command with a
@@ -117,11 +181,15 @@ const defined = (o: Record<string, unknown>) => Object.fromEntries(Object.entrie
  * whose tools agents name "<server>_<tool>" (or "mcp_<server>_<tool>", "<server>/<tool>").
  */
 export function claudeTool(t: ToolCall, mcpServers: string[] = []): { name: string; input: Record<string, unknown> } {
-  const i = (t.rawInput ?? {}) as Record<string, unknown>
-  const raw = (t.name ?? '').trim()
+  // Antigravity adds its own summary of each call (toolSummary): a shell command's description, noise anywhere else.
+  const { toolSummary, ...i } = (t.rawInput ?? {}) as Record<string, unknown>
+  // A call with no name of its own may carry it as its title (Antigravity's update_steps); a command's title is the command.
+  const titled = !t.name && (!t.kind || t.kind === 'other' || t.kind === 'think') && /^[a-z][a-z0-9_]*$/.test(t.title ?? '')
+  const raw = (t.name || (titled ? t.title! : '')).trim()
   const n = raw.toLowerCase()
   const diff = t.content?.find((c) => c.type === 'diff')
   const path = str(pick(i, 'filePath', 'file_path', 'absolute_path', 'path', 'file', 'TargetFile', 'AbsolutePath')) ?? diff?.path ?? t.locations?.[0]?.path
+  const out = (t.rawOutput ?? {}) as Record<string, unknown>
   // Codex says which server and tool in its input ({server, tool, arguments}), under a title like "devdash: notify".
   if (t._meta?.is_mcp_tool_call === true && typeof i.server === 'string' && typeof i.tool === 'string') {
     const prefix = i.server === 'devdash' ? 'mcp__plugin_devdash_devdash__' : `mcp__${i.server}__`
@@ -134,23 +202,34 @@ export function claudeTool(t: ToolCall, mcpServers: string[] = []): { name: stri
     const prefix = server === 'devdash' ? 'mcp__plugin_devdash_devdash__' : `mcp__${server}__`
     return { name: `${prefix}${raw.slice(raw.length - bare.length + server.length + 1)}`, input: i }
   }
-  if (['bash', 'shell', 'run_shell_command', 'run_command', 'execute', 'exec', 'command', 'exec_command'].includes(n) || (!n && t.kind === 'execute')) {
-    return { name: 'Bash', input: defined({ command: str(pick(i, 'command', 'cmd', 'CommandLine')) ?? t.title ?? '', description: str(pick(i, 'description')) }) }
+  const command = str(pick(i, 'command', 'cmd', 'CommandLine'))
+  // Codex runs a read, a search or a listing as a command, but says only which (its kind and title), not the command.
+  if (n === 'exec_command' && command === undefined && (t.kind === 'read' || t.kind === 'search')) {
+    const title = t.title ?? ''
+    const quoted = /'(.*)'/.exec(title)?.[1]
+    const search = /^Search(?: for '(.*)')?(?: in '?(.*?)'?)?$/.exec(title)
+    if (t.kind === 'search') return { name: 'Grep', input: defined({ pattern: search?.[1] ?? title, path: search?.[2] || undefined }) }
+    if (title.startsWith('List files')) return { name: 'LS', input: { path: quoted ?? '' } }
+    return { name: 'Read', input: { file_path: path ?? quoted ?? title } }
   }
-  if (['read', 'read_file', 'view', 'view_file', 'cat'].includes(n) || (!n && t.kind === 'read')) {
+  // OpenCode's code mode ("execute" with JavaScript in `code`) is not a shell command.
+  if ((BASH.includes(n) && !(n === 'execute' && command === undefined && typeof i.code === 'string')) || (!n && t.kind === 'execute')) {
+    return { name: 'Bash', input: defined({ command: command ?? t.title ?? '', description: str(pick(i, 'description')) ?? str(toolSummary) }) }
+  }
+  if (['read', 'read_file', 'view', 'view_file', 'cat', 'view_image'].includes(n) || (!n && t.kind === 'read')) {
     return { name: 'Read', input: defined({ file_path: path ?? t.title ?? '', offset: pick(i, 'offset', 'line'), limit: pick(i, 'limit') }) }
   }
   if (['write', 'write_file', 'write_to_file', 'create'].includes(n)) {
     return { name: 'Write', input: { file_path: path ?? '', content: str(pick(i, 'content', 'CodeContent')) ?? diff?.newText ?? '' } }
   }
-  if (['edit', 'replace', 'str_replace', 'edit_file', 'replace_file_content', 'multi_replace_file_content'].includes(n) || (!n && t.kind === 'edit' && diff)) {
-    return {
-      name: 'Edit',
-      input: defined({
-        file_path: path ?? '', old_string: str(pick(i, 'oldString', 'old_string', 'old', 'TargetContent')) ?? diff?.oldText ?? '',
-        new_string: str(pick(i, 'newString', 'new_string', 'new', 'ReplacementContent')) ?? diff?.newText ?? '', replace_all: pick(i, 'replaceAll', 'replace_all'),
-      }),
-    }
+  if (['edit', 'replace', 'str_replace', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'apply_patch', 'patch'].includes(n) || (!n && t.kind === 'edit' && diff)) {
+    return fileEdit(t, i, path)
+  }
+  // Codex's web searches: nameless, of kind search, with the action it took (searched, opened a page, looked in one).
+  if (!n && t.kind === 'search' && ('action' in i || i.type === 'webSearch')) {
+    const a = (i.action ?? {}) as { type?: string; query?: string | null; queries?: string[] | null; url?: string | null; pattern?: string | null }
+    if (a.type === 'openPage' || a.type === 'findInPage') return { name: 'WebFetch', input: defined({ url: a.url ?? '', prompt: a.pattern ? `Find "${a.pattern}"` : undefined }) }
+    return { name: 'WebSearch', input: { query: a.query || a.queries?.filter(Boolean).join(', ') || str(i.query) || '' } }
   }
   if (['grep', 'search_file_content', 'search', 'rg', 'grep_search'].includes(n) || (!n && t.kind === 'search' && pick(i, 'pattern'))) {
     return { name: 'Grep', input: defined({ pattern: str(pick(i, 'pattern', 'query', 'Query')) ?? t.title ?? '', path: str(pick(i, 'path', 'dir_path')), glob: str(pick(i, 'include', 'glob')) }) }
@@ -160,18 +239,28 @@ export function claudeTool(t: ToolCall, mcpServers: string[] = []): { name: stri
   if (['webfetch', 'web_fetch', 'fetch', 'read_url_content'].includes(n) || (!n && t.kind === 'fetch')) return { name: 'WebFetch', input: defined({ url: str(pick(i, 'url', 'Url')) ?? t.title ?? '', prompt: str(pick(i, 'prompt')) }) }
   if (['websearch', 'web_search', 'google_web_search', 'codesearch', 'search_web'].includes(n)) return { name: 'WebSearch', input: { query: str(pick(i, 'query')) ?? t.title ?? '' } }
   if (['todowrite', 'write_todos', 'todo_write'].includes(n) && Array.isArray(i.todos)) return { name: 'TodoWrite', input: { todos: todosOf(i.todos) } }
+  // Antigravity's plan: its steps, done or not.
+  if (n === 'update_steps' && Array.isArray(i.steps)) return { name: 'TodoWrite', input: { todos: todosOf(i.steps) } }
   if (n === 'question' && Array.isArray(i.questions)) return { name: 'AskUserQuestion', input: { questions: i.questions } }
   if (['task', 'agent', 'subagent'].includes(n)) {
     return { name: 'Task', input: defined({ description: str(pick(i, 'description')) ?? t.title ?? '', prompt: str(pick(i, 'prompt')), subagent_type: str(pick(i, 'subagent_type', 'subagentType', 'agent')) }) }
   }
-  return { name: raw || t.title || 'Tool', input: Object.keys(i).length ? i : defined({ description: t.title }) }
+  // Antigravity's subagents, its timed check-backs and its background commands.
+  if (n === 'invoke_subagent') return { name: 'Task', input: defined({ description: str(i.Role) ?? t.title ?? '', prompt: str(i.Prompt), subagent_type: str(i.TypeName) }) }
+  if (n === 'schedule' && i.DurationSeconds !== undefined) return { name: 'ScheduleWakeup', input: defined({ delaySeconds: i.DurationSeconds, reason: str(i.Prompt) }) }
+  if (n === 'manage_task' && i.Action === 'status') return { name: 'BashOutput', input: { task_id: i.TaskId } }
+  if (n === 'skill') return { name: 'Skill', input: { skill: str(pick(i, 'name', 'skill', 'id')) ?? '' } }
+  // Codex's image generation: the picture it made and where it saved it.
+  if (!n && t.title === 'Image generation') return { name: 'generate_image', input: defined({ file_path: str(out.savedPath), prompt: str(out.revisedPrompt) }) }
+  // Not recognised: its own name and input. A name that is only the title gets no copy of it as its input.
+  return { name: raw || t.title || 'Tool', input: Object.keys(i).length ? i : raw ? defined({ description: t.title }) : {} }
 }
 
 /** To-do lists in Claude Code's TodoWrite shape: content, status, and the text shown while it's in progress. */
 export function todosOf(list: unknown[]): { content: string; status: 'pending' | 'in_progress' | 'completed'; activeForm: string }[] {
   return list.flatMap((e) => {
     const o = (e ?? {}) as Record<string, unknown>
-    const content = str(o.content) ?? str(o.description) ?? str(o.text)
+    const content = str(o.content) ?? str(o.description) ?? str(o.text) ?? str(o.title)
     if (!content) return []
     const s = str(o.status)
     const status = s === 'completed' || s === 'done' ? 'completed' : s === 'in_progress' ? 'in_progress' : 'pending'
@@ -179,16 +268,62 @@ export function todosOf(list: unknown[]): { content: string; status: 'pending' |
   })
 }
 
+type Block = { type?: string; text?: string; data?: string; mimeType?: string }
+/** Codex's MCP results: the server's own answer ({content: […]}) and its error, in the raw output. */
+const mcpContent = (t: ToolCall) => {
+  const c = ((t.rawOutput ?? {}) as { result?: { content?: unknown } }).result?.content
+  return Array.isArray(c) ? (c as Block[]) : null
+}
+
 /** What a finished tool call returned, as text: its text content, else its raw output. Long output is cut. */
-export function toolOutput(t: ToolCall): string {
+export function toolOutput(t: ToolCall, max = 60_000): string {
   const text = (t.content ?? []).flatMap((c) => (c.type === 'content' && c.content?.type === 'text' && c.content.text ? [c.content.text] : [])).join('\n')
   const diffs = (t.content ?? []).filter((c) => c.type === 'diff').map((c) => `Edited ${c.path}`)
   let out = text || diffs.join('\n') || (t.output ?? '')
   if (!out && t.rawOutput !== undefined) {
     const r = t.rawOutput as Record<string, unknown> | string
-    out = typeof r === 'string' ? r : str(r?.output) ?? str(r?.error) ?? JSON.stringify(r)
+    const mcp = mcpContent(t)
+    const error = typeof r === 'object' ? (r.error as { message?: unknown } | string | null | undefined) : undefined
+    out = typeof r === 'string' ? r
+      : str(r?.output) ?? (mcp ? mcp.flatMap((b) => (b.type === 'text' && b.text ? [b.text] : [])).join('\n') : undefined)
+        ?? str(error) ?? str((error as { message?: unknown } | null)?.message)
+        // Only how it ended (Codex's exit code for a read): no output, not a JSON dump.
+        ?? (r && Object.keys(r).every((k) => ['exit_code', 'metadata', 'error'].includes(k)) ? '' : JSON.stringify(r))
   }
-  return out.length > 60_000 ? `${out.slice(0, 60_000)}\n… (cut: ${out.length.toLocaleString('en')} characters in all)` : out
+  return cut(out, max)
+}
+const cut = (out: string, max = 60_000) => (out.length > max ? `${out.slice(0, max)}\n… (cut: ${out.length.toLocaleString('en')} characters in all)` : out)
+
+/** Bigger pictures aren't kept in the transcript (it would be megabytes a step): the file it saved them to is. */
+const IMAGE_MAX = 2_500_000
+/** The pictures a tool call returned (a read image, a generated one, a video's frames), as Claude Code's image blocks. */
+export function toolImages(t: ToolCall): Record<string, unknown>[] {
+  const blocks: Block[] = [...(t.content ?? []).flatMap((c) => (c.type === 'content' && c.content ? [c.content] : [])), ...(mcpContent(t) ?? [])]
+  return blocks.filter((b) => b.type === 'image' && typeof b.data === 'string' && b.data.length <= IMAGE_MAX)
+    .map((b) => ({ type: 'image', source: { type: 'base64', media_type: b.mimeType ?? 'image/png', data: b.data } }))
+}
+
+/**
+ * A result as Claude Code words it for that tool. Antigravity's shell output starts "Command exited with code N." (a
+ * failing command still "completed"): Claude Code's says "Exit code N" only when it failed, and fails the step.
+ * Antigravity's and OpenCode's reads number their lines "12: text", Claude Code's "12→text".
+ */
+export function tidyOutput(name: string, text: string): { text: string; error: boolean } {
+  let error = false
+  if (name === 'Bash') {
+    // Only its own opening (after its note that it cut a long output), never the same words in the output itself.
+    text = text.replace(/\r\n/g, '\n').replace(/^((?:The tool's output was truncated[^\n]*\n\nHere is a preview[^\n]*\n)?)(?:Duration: [^\n]*\n)?Command exited with code (\d+)\.\n\n(?:Command output:\n|No output from the command\.\n?)?/, (_, note: string, code: string) => {
+      error = code !== '0'
+      return `${note}${error ? `Exit code ${code}\n` : ''}`
+    })
+  }
+  if (name === 'Read') {
+    const lines = text.split('\n')
+    const at = lines.findIndex((l) => /^\d+:( |$)/.test(l))
+    const header = at === 0 || (at === 1 && /^(Showing lines|Partial read|Read file)/.test(lines[0]!))
+    if (header && lines.slice(at).every((l) => !l || /^\d+:( |$)/.test(l))) text = lines.map((l, k) => (k >= at ? l.replace(/^(\d+):( |$)/, '$1\t') : l)).join('\n')
+  }
+  return { text, error }
 }
 
 /** An input that only says where it runs (OpenCode's first notice of a shell call, agy's Cwd) isn't the call yet. */
@@ -205,6 +340,9 @@ export function written(u: Usage): number {
   return typeof u.totalTokens === 'number' && u.totalTokens >= read ? u.totalTokens - read : (u.outputTokens ?? 0) + (u.thoughtTokens ?? 0)
 }
 
+/** A tool call as it stands, and how far it got: held back, written out (as `mapped`), answered. */
+type Tool = ToolCall & { used?: boolean; done?: boolean; held?: boolean; mapped?: string }
+
 type Options = { model: () => string | null; mcpServers: string[]; sessionId: string; parent?: string; explain?: (text: string) => string | null }
 
 /**
@@ -217,7 +355,7 @@ export class Transcriber {
   private text = ''
   private thought = ''
   private messageId: string | undefined
-  private tools = new Map<string, ToolCall & { used?: boolean; done?: boolean }>()
+  private tools = new Map<string, Tool>()
   private plans = 0
   private claimed = new Set<string>()
   /** The turn's last words, for the result. */
@@ -281,23 +419,36 @@ export class Transcriber {
 
   private tool(t: ToolCall) {
     const was = this.tools.get(t.toolCallId)
-    const now = { ...was, ...defined(t as unknown as Record<string, unknown>) } as ToolCall & { used?: boolean; done?: boolean }
+    const now = { ...was, ...defined(t as unknown as Record<string, unknown>) } as Tool
     const delta = (t._meta?.terminal_output_delta as { data?: unknown } | undefined)?.data
     if (typeof delta === 'string' && (was?.output?.length ?? 0) < 200_000) now.output = (was?.output ?? '') + delta
     this.tools.set(t.toolCallId, now)
     if (!was) this.flush()
     const known = inputKnown(now)
     const finished = now.status === 'completed' || now.status === 'failed'
-    if (!now.used && (known || finished || now.status === 'in_progress')) {
-      now.used = true
-      this.steps++
-      const { name, input } = claudeTool(now, this.o.mcpServers)
-      this.assistant(`tool-${now.toolCallId}`, [{ type: 'tool_use', id: now.toolCallId, name, input }])
-    }
+    if (!now.used && (known || finished || now.status === 'in_progress')) this.use(now, finished)
     if (finished && !now.done) {
       now.done = true
-      this.result(now.toolCallId, toolOutput(now), now.status === 'failed')
+      const { text, error } = tidyOutput(now.mapped ?? '', toolOutput(now, Infinity))
+      this.result(now.toolCallId, cut(text), now.status === 'failed' || error, toolImages(now))
     }
+  }
+
+  /**
+   * Writes the step out once what it shows is known: an edit's change, a write's text, a search's words. Agents say
+   * those late (Antigravity's diff and Codex's search query come as it finishes), and a step is written only once.
+   * `force`: it finished (or the turn ended), so whatever it has is all there is.
+   */
+  private use(t: Tool, force: boolean) {
+    const { name, input } = claudeTool(t, this.o.mcpServers)
+    const ready = name === 'Edit' ? !!(input.old_string || input.new_string) : name === 'Write' ? !!input.content
+      : name === 'WebSearch' ? !!input.query : name === 'WebFetch' ? !!input.url : name !== 'generate_image'
+    if (!ready && !force) return void (t.held = true)
+    if (t.held) this.flush() // what it said while the step was held comes first, as it did
+    t.used = true
+    t.mapped = name
+    this.steps++
+    this.assistant(`tool-${t.toolCallId}`, [{ type: 'tool_use', id: t.toolCallId, name, input }])
   }
 
   /** The newest Task step that no subagent has claimed yet: where a new child session's activity goes. */
@@ -343,6 +494,7 @@ export class Transcriber {
     if (o.error) this.assistant(`error-${randomUUID().slice(0, 8)}`, [{ type: 'text', text: o.error }])
     const error = o.error ?? this.failed ?? undefined
     for (const t of this.tools.values()) {
+      if (t.held && !t.used) this.use(t, true)
       if (t.used && !t.done) {
         t.done = true
         this.result(t.toolCallId, o.stopReason === 'cancelled' ? 'Stopped.' : error ?? 'No result.', true)
@@ -374,8 +526,9 @@ export class Transcriber {
     this.emit({ type: 'assistant', uuid, parent_tool_use_id: this.o.parent ?? null, session_id: this.o.sessionId, message: { id: uuid, role: 'assistant', model: this.o.model() ?? undefined, content } })
   }
 
-  private result(id: string, text: string, isError: boolean) {
+  private result(id: string, text: string, isError: boolean, images: Record<string, unknown>[] = []) {
     this.user = null
-    this.emit({ type: 'user', uuid: `result-${id}`, parent_tool_use_id: this.o.parent ?? null, session_id: this.o.sessionId, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: isError }] } })
+    const content = images.length ? [{ type: 'text', text }, ...images] : text
+    this.emit({ type: 'user', uuid: `result-${id}`, parent_tool_use_id: this.o.parent ?? null, session_id: this.o.sessionId, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] } })
   }
 }

@@ -78,8 +78,8 @@ export const ASSISTANT_TOOLS = [
     inputSchema: obj({
       id,
       model: { type: ['string', 'null'], description: 'A model name (e.g. "opus", "sonnet"; OpenCode: provider/model), or null for the default.' },
-      effort: { type: ['string', 'null'], enum: ['low', 'medium', 'high', 'xhigh', 'max', null], description: 'Claude Code: how hard it thinks; null for the default.' },
-      permission_mode: { type: 'string', enum: ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'dontAsk', 'auto'] },
+      effort: { type: ['string', 'null'], description: "How hard it thinks: one of its model's levels (Claude Code: low, medium, high, xhigh, max; another agent's own, as its menu lists them); null for the default." },
+      permission_mode: { type: 'string', enum: ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'dontAsk', 'auto'], description: 'auto is Claude Code only.' },
       advisor: { type: 'string', enum: ['off', 'sonnet', 'opus', 'fable'], description: 'Claude Code sessions only.' },
     }, ['id']),
   },

@@ -586,3 +586,10 @@ test("Hamasa stops Ann's own Codex and Antigravity sessions, and corrects them o
   await assert.rejects(rpc('ann', 'session_send', id, { id: 'ag', text: 'Carry on.' }), /take your messages only when Ann asks for it in a message they write here/)
   assert.equal(into('cx').length + into('ag').length, 3)
 })
+
+test("Hamasa's session_settings takes any agent's effort levels: the server checks them against the session's model", async () => {
+  const plugin = '../../../../../packages/claude-plugin/mcp/assistant.mjs' // plain JS, no types
+  const { ASSISTANT_TOOLS } = await import(plugin) as { ASSISTANT_TOOLS: { name: string; inputSchema: { properties: Record<string, { enum?: unknown[] }> } }[] }
+  const settings = ASSISTANT_TOOLS.find((t) => t.name === 'session_settings')!
+  assert.equal(settings.inputSchema.properties.effort!.enum, undefined, "OpenCode's variants, Codex's and Antigravity's levels aren't Claude Code's")
+})

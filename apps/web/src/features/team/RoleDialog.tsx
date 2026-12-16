@@ -35,7 +35,8 @@ export function RoleDialog({ open, onOpenChange, slug, role, onSaved }: {
   // What roles may run on: Codex and Antigravity only if the member the team runs as opened them (the server's ownerOnly).
   const allowed = useQuery({ ...teamQuery(slug), enabled: open }).data?.runsAs?.agents
   // OpenCode's models are every provider the account connected; Claude's are the three families.
-  const openModels = (useQuery({ ...commandsQuery('default', 'opencode'), enabled: open && d.harness === 'opencode' }).data?.models as { value: string }[] | undefined ?? []).filter((m) => m.value)
+  // Another agent's models, as its sessions report them (OpenCode's providers', Codex's own).
+  const openModels = (useQuery({ ...commandsQuery('default', d.harness), enabled: open && d.harness !== 'claude' }).data?.models as { value: string }[] | undefined ?? []).filter((m) => m.value)
   // A new role starts with its template's rhythm (or weekdays at 9); change it on the role's Schedule tab.
   const schedule = TEMPLATES.find((t) => t.name === d.name.trim())?.schedule ?? DEFAULT_SCHEDULE
 

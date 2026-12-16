@@ -243,7 +243,7 @@ function OwnerCard({ sessionId, req, isOwner, owner }: { sessionId: string; req:
   return (
     <Card className={waitingCard}>
       <CardHeader className="px-4">
-        <CardTitle className="flex items-center gap-2 text-sm"><StatusLight state="waiting" /><ShieldQuestion className="size-4" />{who} asked Claude for {req.toolName}</CardTitle>
+        <CardTitle className="flex items-center gap-2 text-sm"><StatusLight state="waiting" /><ShieldQuestion className="size-4" />{who} asked it for {req.toolName}</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-2 px-4">
         <p className="text-sm text-muted-foreground">
