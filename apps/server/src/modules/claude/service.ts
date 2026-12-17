@@ -798,7 +798,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       const last = repo.lastSender(s.id)
       const guest = last ? guestOf(last, s) : null
       await agents.request(s.owner_username, {
-        op: 'claude.send', launch: launch(s), uuid, guest,
+        op: 'claude.send', launch: launch(s), uuid, guest, owner: (last?.id ?? s.owner_id) === s.owner_id,
         content: guest ? [guestNote(guest, s), ...content(text, [])] : content(text, []),
       })
       repo.setStatus(s.id, 'working', null, 'chat')
@@ -925,7 +925,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       typedTurn.set(s.id, false)
       othersTurn.set(s.id, (othersTurn.get(s.id) ?? false) || q.id !== s.owner_id)
       const r = await agents.request<{ queued?: boolean }>(s.owner_username, {
-        op: 'claude.send', launch: launch(s), uuid: q.uuid, guest: guestOf(q, s), content: q.content, requeue: true,
+        op: 'claude.send', launch: launch(s), uuid: q.uuid, guest: guestOf(q, s), owner: q.id === s.owner_id, content: q.content, requeue: true,
       })
       if (r.queued !== true) repo.unqueue(s.id, [q.uuid])
     }
@@ -974,7 +974,9 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     try {
       sent = await agents.request(s.owner_username, {
         // No native id: the agent starts a new conversation, and the claude.native it reports replaces the saved one.
+        // owner: whether these are the owner's words, for what the agent hands back after a compaction (apps/agent ledger.ts).
         op: 'claude.send', launch: newConversation ? { ...launch(s), nativeId: null } : launch(s), uuid, guest, content: sending,
+        owner: user.id === s.owner_id,
       })
     } catch (err) {
       repo.unqueue(s.id, [uuid])

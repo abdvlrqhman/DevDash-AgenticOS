@@ -21,6 +21,7 @@ import { startTeamFiles } from './team-files.ts'
 import { startSharedTools } from './shared-tools.ts'
 import * as files from './files.ts'
 import * as memory from './memory.ts'
+import * as ledger from './ledger.ts'
 import * as mentions from './mentions.ts'
 import { busy as projectBusy, ops as project } from './project.ts'
 import * as sqlite from './sqlite.ts'
@@ -125,7 +126,9 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'storage.remove': async (r) => ({ changed: await storage.remove(str(r.remote, 'remote'), str(r.tokenUrl, 'tokenUrl')) }),
   // duplicate: a message this session already took (a retried send), not sent again. queued: it waits behind a turn.
   // requeue: sent again by the server after a restart or a resume; taken once, if not already in the transcript.
-  'claude.send': async (r) => ({ ok: true, ...(await (acp(r) ? harness : claude).send(launchOf(r), r.content as unknown[], str(r.uuid, 'uuid'), guestFrom(r.guest), r.requeue === true)) }),
+  'claude.send': async (r) => ({ ok: true, ...(await (acp(r) ? harness : claude).send(launchOf(r), r.content as unknown[], str(r.uuid, 'uuid'), guestFrom(r.guest), r.requeue === true, {
+    ...(typeof r.owner === 'boolean' ? { owner: r.owner } : {}),
+  })) }),
   'claude.discard': (r) => {
     const uuids = Array.isArray(r.uuids) ? r.uuids.filter((u): u is string => typeof u === 'string') : []
     claude.discard(str(r.id, 'id'), uuids)
@@ -244,7 +247,13 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'tailscale.status': () => tailscale.status(),
   'tailscale.down': () => tailscale.down(),
   // From the member's own processes (the `devdash` command): relayed to the server, which knows who this agent is.
-  rpc: async (r) => ({ result: await rpc(str(r.method, 'method'), r.params) }),
+  // The session's own memory (ledger.ts) is answered here: its transcript never leaves this agent.
+  rpc: async (r) => {
+    const method = str(r.method, 'method')
+    if (!ledger.LOCAL_TOOLS.has(method)) return { result: await rpc(method, r.params) }
+    const p = (r.params ?? {}) as { sessionId?: unknown; args?: Record<string, unknown> }
+    return { result: await ledger.tool(method, p.sessionId, p.args ?? {}, (id) => harness.memoryTarget(id) ?? claude.memoryTarget(id)) }
+  },
 }
 
 // Requests to the server over the event connection: {ev:'rpc', rpc, method, params} up, {rpc, result|error} back.

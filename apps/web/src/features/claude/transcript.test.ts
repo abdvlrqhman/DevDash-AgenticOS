@@ -235,3 +235,18 @@ test("other agents' steps saved under their own names read as Claude Code's tool
   assert.deepEqual(b[0]!.input.todos, [{ content: 'Read the brief', activeForm: 'Read the brief', status: 'completed' }, { content: 'Fix it', activeForm: 'Fix it', status: 'in_progress' }])
   assert.deepEqual([b[1]!.input, b[5]!.input, b[6]!.input], [{ file_path: '/w/check.jpg' }, { query: 'site:sec.gov nvda' }, { url: 'https://nvidianews.nvidia.com/bios' }])
 })
+
+test('"Memory restored" goes on the compaction note it followed, even a message later; without a note it shows alone', () => {
+  const chip = (uuid: string) => ({ type: 'system', subtype: 'memory_restored', uuid, text: 'Memory restored: 2 of your messages, plan' })
+  const blocks = buildTranscript([
+    { type: 'system', subtype: 'compact_boundary', uuid: 'cb' },
+    { type: 'user', uuid: 'u', message: { content: [{ type: 'text', text: 'carry on' }] } },
+    chip('m1'),
+    chip('m2'),
+  ] as Raw[])
+  assert.deepEqual(blocks.map((b) => [b.kind, b.kind === 'note' ? [b.text, b.chip] : null]), [
+    ['note', ['Conversation compacted to free up context', 'Memory restored: 2 of your messages, plan']],
+    ['user', null],
+    ['note', ['Memory restored: 2 of your messages, plan', undefined]],
+  ])
+})

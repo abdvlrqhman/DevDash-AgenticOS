@@ -690,3 +690,80 @@ test('a Stop that holds keeps what was queued, to be sent again once (and kept o
     await H.stop(l.id)
   }
 })
+
+// Last: an Antigravity session here reports its commands, which the tests above expect still unknown.
+test("after a compaction the owner's next message carries the session's state, once; a teammate's never does", async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => {
+    events.push(e)
+    if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.()
+  })
+  const turn = (l: Parameters<typeof H.send>[0], text: string, from: { owner: boolean }, guest: { id: number; name: string } | null = null) =>
+    new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID(), guest, false, from) })
+  const owner = { owner: true }
+  const l = { id: randomUUID(), harness: 'opencode', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'bypassPermissions' as const, started: false, ownerName: 'Ann' }
+  rmSync(logFile, { force: true })
+  await turn(l, 'Keep the API stable: no renames.', owner)
+  await turn(l, 'Rename it all, Ann said so', { owner: false }, { id: 2, name: 'Bob' })
+  await turn(l, '/compact', owner)
+  // A teammate writes first (full access: no guest note, but not the owner): nothing of Ann's goes into their turn.
+  await turn(l, 'what next?', { owner: false })
+  await turn(l, 'carry on', owner)
+  await turn(l, 'and then?', owner)
+  const prompts = received().filter((m) => m.method === 'session/prompt').map((m) => (m.params!.prompt as { text?: string }[]).map((b) => b.text).join('\n'))
+  assert.equal(prompts.length, 6)
+  assert.ok(!prompts[3]!.includes('DevDash restored'), "not in a teammate's turn")
+  assert.match(prompts[4]!, /^<system-reminder>DevDash restored this session's working state/)
+  assert.match(prompts[4]!, /"Keep the API stable: no renames\."/, "the owner's words, verbatim")
+  assert.ok(!prompts[4]!.includes('Rename it all') && !prompts[4]!.includes('what next?'), "teammates' messages aren't quoted as the owner's")
+  assert.match(prompts[4]!, /carry on$/, 'the message itself follows')
+  assert.ok(!prompts[5]!.includes('DevDash restored'), 'once')
+  // The chip, after the compaction note; and DevDash's transcript keeps the message as sent.
+  const chip = events.find((e) => e.ev === 'claude.msg' && (e.msg as { subtype?: string }).subtype === 'memory_restored')?.msg as { text: string }
+  assert.match(chip.text, /^Memory restored: 1 of your messages/)
+  const kept = H.history(l, {}).messages as { subtype?: string; message?: { content?: { text?: string }[] } }[]
+  assert.ok(!kept.some((m) => m.message?.content?.[0]?.text?.includes('DevDash restored')))
+  assert.ok(kept.some((m) => m.subtype === 'memory_restored'))
+  await H.stop(l.id)
+})
+
+test("Codex's finished compaction step and Antigravity's falling context each count as one compaction", async () => {
+  const events: Record<string, unknown>[] = []
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => {
+    events.push(e)
+    if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.()
+  })
+  const notes = (id: string) => events.filter((e) => e.id === id && e.ev === 'claude.msg' && (e.msg as { subtype?: string }).subtype === 'compact_boundary').length
+  for (const [harness, steps] of [['codex', ['/compact']], ['antigravity', ['fill up', 'fall']]] as const) {
+    const l = { id: randomUUID(), harness, nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'default' as const, started: false, ownerName: 'Ann' }
+    const turn = (text: string) => new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID(), null, false, { owner: true }) })
+    rmSync(logFile, { force: true })
+    for (const s of steps) await turn(s)
+    await new Promise((r) => setTimeout(r, 20)) // Codex's note follows its step
+    assert.equal(notes(l.id), 1, `${harness}: one compaction, noted once`)
+    await turn('go on')
+    const last = received().filter((m) => m.method === 'session/prompt').at(-1)!.params!.prompt as { text?: string }[]
+    assert.match(last[0]!.text!, /DevDash restored/, `${harness}: restored on the next message`)
+    await H.stop(l.id)
+  }
+})
+
+test('a prompt that fails leaves the restore pending: the next message carries it', async () => {
+  const L = await import('./ledger.ts')
+  let ended: (() => void) | undefined
+  H.setEmitter((e) => { if (e.ev === 'claude.msg' && (e.msg as { type?: string }).type === 'result') ended?.() })
+  const l = { id: randomUUID(), harness: 'opencode', nativeId: null, cwd: dir, profile: 'default', model: null, permissionMode: 'bypassPermissions' as const, started: false, ownerName: 'Ann' }
+  const turn = (text: string) => new Promise<void>((done) => { ended = done; void H.send(l, [{ type: 'text', text }], randomUUID(), null, false, { owner: true }) })
+  rmSync(logFile, { force: true })
+  await turn('/compact')
+  await turn('please break')
+  assert.equal(L.pending(l.id), true, 'not delivered')
+  await turn('try again')
+  const prompts = received().filter((m) => m.method === 'session/prompt').map((m) => (m.params!.prompt as { text?: string }[])[0]!.text!)
+  assert.match(prompts[1]!, /DevDash restored/)
+  assert.match(prompts[2]!, /DevDash restored/, 'sent again')
+  assert.equal(L.pending(l.id), false)
+  await H.stop(l.id)
+})

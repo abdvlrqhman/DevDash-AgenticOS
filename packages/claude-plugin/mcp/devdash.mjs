@@ -51,6 +51,11 @@ const TOOLS = [
     inputSchema: obj({ id: { type: 'string', description: 'The session id.' } }, ['id']),
   },
   { name: 'services_list', description: "The long-running services on this server you can see (yours, and those in projects shared with you that their owner didn't make private), with ports and state. Start new ones with `devdash service add` in Bash.", inputSchema: obj({}) },
+  // This session's own memory, answered by the member's agent from the session's transcript (apps/agent/src/ledger.ts).
+  { name: 'memory_pin', description: 'Pin what must survive context compaction in this session: a hard constraint, a decision and why, a dead end, a fact, or the plan.', inputSchema: obj({ kind: { type: 'string', enum: ['constraint', 'decision', 'dead_end', 'fact', 'plan'] }, text: { type: 'string' }, why: { type: 'string' } }, ['kind', 'text']) },
+  { name: 'session_state_get', description: "This session's working state from its full transcript: the owner's messages, pins, plan, files touched, recent failures.", inputSchema: obj({}) },
+  { name: 'transcript_search', description: "Search this session's full transcript, compacted turns included: text or /regex/. Gives line refs (#N) and snippets.", inputSchema: obj({ query: { type: 'string' } }, ['query']) },
+  { name: 'transcript_expand', description: "Lines of this session's transcript verbatim (clipped), by ref: from #N to #M.", inputSchema: obj({ from: { type: 'integer' }, to: { type: 'integer' } }, ['from']) },
   { name: 'review_card_update', description: 'After you merge a dd/* branch into the default branch (or abandon it), close its "Ready to review" card so the founder doesn\'t see a card for work that already landed: status "merged" (pass merged_commit when you have it) or "dismissed" (give a short reason). Call this in the same step you merge a dd/* branch.', inputSchema: obj({ branch: { type: 'string', description: 'The dd/* branch of the card.' }, status: { type: 'string', enum: ['merged', 'dismissed'] }, reason: { type: 'string', description: 'For "dismissed": why, in a few words.' }, merged_commit: { type: 'string', description: 'The merge commit sha, if you have it.' } }, ['branch', 'status']) },
 ]
 

@@ -50,7 +50,8 @@ export type Block =
       tokens?: { input: number; cacheRead: number; cacheWrite: number; output: number }
       model?: string; steps?: number
     }
-  | { kind: 'note'; key: string; text: string }
+  /** `chip`: what DevDash handed back to the agent after this compaction ("Memory restored: …", apps/agent ledger.ts). */
+  | { kind: 'note'; key: string; text: string; compaction?: true; chip?: string }
   | { kind: 'event'; key: string; text: string; ok: boolean; tone?: EventTone; detail?: string; images?: string[] }
   /** A task this session handed to another agent (Delegations.tsx), where it happened in the conversation. */
 
@@ -234,7 +235,13 @@ export function buildTranscript(raws: Raw[]): Block[] {
       return
     }
 
-    if (r.type === 'system' && r.subtype === 'compact_boundary') top.push({ kind: 'note', key, text: 'Conversation compacted to free up context' })
+    if (r.type === 'system' && r.subtype === 'compact_boundary') top.push({ kind: 'note', key, text: 'Conversation compacted to free up context', compaction: true })
+    // It goes on the latest compaction note that has none yet (it may come a message later); without one, on its own.
+    if (r.type === 'system' && r.subtype === 'memory_restored' && typeof r.text === 'string') {
+      const note = top.findLast((b): b is Extract<Block, { kind: 'note' }> => b.kind === 'note' && !!b.compaction)
+      if (note && !note.chip) note.chip = r.text
+      else top.push({ kind: 'note', key, text: r.text })
+    }
   })
   return top
 }

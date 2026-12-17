@@ -33,6 +33,9 @@ const HARMLESS = new Set([
   'SlashCommand', 'TaskOutput', 'TaskStop', 'SendMessage', 'ListAgents', 'EnterWorktree', 'ExitWorktree', 'ScheduleWakeup',
   'CronCreate', 'CronDelete', 'CronList', 'PushNotification', 'LSP',
   'mcp__plugin_devdash_devdash__notify', // tells people something; uses none of the owner's accounts
+  // The session's own memory: in a teammate's turn it leaves the owner's words out, or refuses (ledger.ts tool).
+  'mcp__plugin_devdash_devdash__memory_pin', 'mcp__plugin_devdash_devdash__session_state_get',
+  'mcp__plugin_devdash_devdash__transcript_search', 'mcp__plugin_devdash_devdash__transcript_expand',
 ])
 /** File tools, and which of their inputs is a path. */
 const PATHS: Record<string, string[]> = {

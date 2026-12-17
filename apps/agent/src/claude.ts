@@ -17,6 +17,7 @@ import * as storage from './storage.ts'
 import { guestMay } from './guest.ts'
 import { sharedRoot } from './shared-tools.ts'
 import { sessionSkills, type SessionSkills } from './skill-scope.ts'
+import * as ledger from './ledger.ts'
 
 export const PLUGIN_DIR = fileURLToPath(new URL('../../../packages/claude-plugin', import.meta.url))
 export const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
@@ -103,6 +104,10 @@ type Chat = {
   ctxAt?: number
   /** Closed by a Stop that holds its queued messages (interrupt): what it hadn't taken stays queued, not lost. */
   holding?: boolean
+  /** Someone other than the owner wrote in the turn running now: the owner's own words stay out of it (ledger.ts). */
+  teammate: boolean
+  /** When the SessionStart(compact) hook last ran. */
+  hookAt?: number
 }
 
 let emit: (ev: Record<string, unknown>) => void = () => {}
@@ -175,14 +180,17 @@ export const cliSession = cliName
 
 /** The SDK's streaming input: messages are pushed as the member sends them. */
 class Inbox implements AsyncIterable<SDKUserMessage> {
-  private items: SDKUserMessage[] = []
+  private items: { m: SDKUserMessage; owner: boolean }[] = []
   private wake: (() => void) | undefined
   private closed = false
   /** When Claude Code last took a message: a guest turn ends only well after that (endGuest). */
   lastTaken = 0
+  /** What a message becomes as Claude Code takes it (a restore after a compaction goes in front, ledger.ts). */
+  onTake?: (m: SDKUserMessage, owner: boolean) => Promise<SDKUserMessage>
   get waiting() { return this.items.length }
-  push(m: SDKUserMessage) {
-    this.items.push(m)
+  /** `owner`: the session's owner sent it (not a teammate, whatever their access). */
+  push(m: SDKUserMessage, owner = true) {
+    this.items.push({ m, owner })
     this.wake?.()
   }
   close() {
@@ -193,7 +201,8 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
     while (true) {
       while (this.items.length) {
         this.lastTaken = Date.now()
-        yield this.items.shift()!
+        const { m, owner } = this.items.shift()!
+        yield this.onTake ? await this.onTake(m, owner).catch(() => m) : m
       }
       if (this.closed) return
       await new Promise<void>((r) => (this.wake = r))
@@ -240,6 +249,8 @@ function setStatus(c: Chat | undefined, id: string, status: Status, detail?: str
 // Added to Claude's system prompt in Chat and CLI: how to run things that must outlive a turn on a shared server.
 /** DevDash's notify tool runs without asking: a permission prompt would itself ping the person it's meant to spare. */
 const NOTIFY = 'mcp__plugin_devdash_devdash__notify'
+/** The session's own memory (ledger.ts): only this session's state and transcript, so they run without asking too. */
+const MEMORY_TOOLS = ['memory_pin', 'session_state_get', 'transcript_search', 'transcript_expand'].map((t) => `mcp__plugin_devdash_devdash__${t}`)
 const RULES = `You are running on a DevDash server that a team shares and that stays on 24/7.
 New apps, sites and experiments each get their own folder under ~/projects/<short-name> (work in the current folder when it is already a project's own folder, which is the usual case). Never create a project directly in the home folder.
 Long-running processes (web servers, dev servers, APIs, workers, containers) go in the DevDash services center, never in a foreground or background Bash command:
@@ -258,7 +269,8 @@ People read your replies in DevDash, where a file path you write opens that file
 Notifications: DevDash doesn't ping anyone when you finish a reply; you decide, with DevDash's notify tool (not PushNotification). Send one when there's a real chance the person has stepped away and something is worth coming back for (a long task done, a build, deploy or PR ready or broken, a decision only they can make), or when someone asks to be told. Not for quick answers, routine progress, or a question you're asking right now (DevDash already tells them when you're waiting for an answer or a permission). One line under 200 characters, leading with what they'd act on. It goes to whoever sent the message you're answering; name others in "to" when the news is theirs (the teammate who asked, the person whose work it affects), or "everyone" for the whole team, rarely.
 Long jobs (renders, builds, big test suites, downloads: anything over a few minutes): don't poll them or sleep waiting. Start them detached and let DevDash wake this session when they end: \`setsid nohup devdash session after -- <command> > /tmp/<name>.log 2>&1 &\` sends you its exit code, duration and last lines of output (or end a script with \`devdash session send "<what happened>"\`). Then end your turn; the result arrives as a message starting "(DevDash) Job:", from the job, not the person. Unlike your own background commands, it survives restarts and this session closing. In a sandbox (Codex's), run that command outside it, asking if you must: inside, it can't reach DevDash and the job ends with the command.
 To coordinate with another of the person's sessions (one waiting on your API change, say), sessions_mine lists them and session_message sends one a message; its answer comes back the same way. Only when the work needs it.
-When you delete something, name exactly what (rm -rf /tmp/build-1234), never a path worked out while the command runs (rm -rf "$(ls … | head -1)" or an unset variable): Claude Code can't check those and stops to ask a person, in every mode. Scripts that clean up after themselves need no rm at all.`
+When you delete something, name exactly what (rm -rf /tmp/build-1234), never a path worked out while the command runs (rm -rf "$(ls … | head -1)" or an unset variable): Claude Code can't check those and stops to ask a person, in every mode. Scripts that clean up after themselves need no rm at all.
+Pin hard constraints, key decisions and dead ends with memory_pin as they happen. If your context was just compacted (summarized), call session_state_get before continuing.`
 
 /**
  * Teammates can send messages in a shared session, and Claude runs as the owner for them too. DevDash stops what it can
@@ -296,6 +308,89 @@ export const systemAppend = (l: Launch) => {
 // tools are routed through a PreToolUse hook instead, which always runs.
 const INTERACTIVE = new Set(['AskUserQuestion', 'ExitPlanMode'])
 const WEEK_S = 7 * 86_400
+
+/** Who sent a message, as the server knows it: the owner, not a teammate (whatever their access). */
+export type From = { owner?: boolean }
+
+/**
+ * The hooks that hand a compacted session its working state back (ledger.ts). SessionStart runs with source "compact"
+ * right after Claude Code compacts, mid-turn too, and what it returns as additionalContext reaches the model at once. In
+ * a teammate's turn only what isn't the owner's own words goes in; the rest waits for the owner's next message
+ * (restoreInto). PostCompact hands over the summary Claude Code just wrote, kept for session_state_get. Subagents'
+ * compactions aren't the session's. Exported for tests.
+ */
+export function memoryHooks(id: string, file: () => string | null, teammate: () => boolean, chip: (c: ledger.Counts) => void, ran: () => void = () => {}) {
+  return {
+    SessionStart: [{
+      timeout: 30,
+      hooks: [async (h: { source?: string; agent_id?: string }) => {
+        if (h.source !== 'compact' || h.agent_id) return {}
+        ran()
+        try {
+          ledger.compacted(id, 'claude SessionStart(compact)')
+          const owner = !teammate()
+          const r = await ledger.restore(id, file(), owner, false)
+          if (!r) return {}
+          if (owner) {
+            ledger.delivered(id, r.n, r.counts, 'claude hook', true)
+            chip(r.counts)
+          } else ledger.partial(id, r.counts)
+          return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: r.text } }
+        } catch (err) {
+          console.error(`memory [${id.slice(0, 8)}] restore failed:`, (err as Error).message)
+          return {}
+        }
+      }],
+    }],
+    PostCompact: [{
+      hooks: [async (h: { compact_summary?: string; agent_id?: string }) => {
+        if (!h.agent_id) try { ledger.summary(id, h.compact_summary) } catch { /* kept next time */ }
+        return {}
+      }],
+    }],
+  }
+}
+
+/** The chip on the compaction note: live now, and from the state file on reload (history). */
+function emitChip(id: string, counts: ledger.Counts, at = new Date().toISOString()) {
+  emit({ ev: 'claude.msg', id, msg: chipMsg(counts, at) })
+}
+const chipMsg = (counts: ledger.Counts, at: string) => ({ type: 'system', subtype: 'memory_restored', uuid: `memory-${at}`, timestamp: at, counts, text: ledger.chipText(counts) })
+
+/** A restore still pending (a teammate's turn had the compaction) goes in front of the owner's next message, once. Tested. */
+export async function restoreInto(l: Launch, m: SDKUserMessage, owner: boolean): Promise<SDKUserMessage> {
+  const content = m.message.content
+  // A slash command must stay first in its message, or it's just words: it waits for the next message.
+  const first = Array.isArray(content) ? (content as { type?: string; text?: string }[]).find((b) => b.type === 'text')?.text : content
+  const command = typeof first === 'string' && /^\s*\//.test(first)
+  if (!owner || command || !ledger.pending(l.id)) return m
+  const r = await ledger.restore(l.id, memoryFile(l), true)
+  if (!r) return m
+  ledger.delivered(l.id, r.n, r.counts, 'claude next message', true)
+  emitChip(l.id, r.counts)
+  return { ...m, message: { ...m.message, content: [{ type: 'text', text: r.text }, ...(Array.isArray(content) ? content : [{ type: 'text', text: String(content) }])] } }
+}
+
+/** The session's own transcript file, or null before it has one. */
+function memoryFile(l: Launch) {
+  const dir = sessionDir(l)
+  return dir ? join(dir, `${l.id}.jsonl`) : null
+}
+/**
+ * For the memory tools (main.ts): a Claude session of this member's, its transcript, and whether a teammate's turn is
+ * running. A CLI session after an agent restart is in no map: its file is looked for under every profile.
+ */
+export function memoryTarget(id: string): ledger.Target | null {
+  const c = chats.get(id)
+  const l = c?.launch ?? cliLaunches.get(id)
+  if (l) return { file: memoryFile(l), teammate: !!c && (c.teammate || !!c.guest) }
+  for (const p of profileNames()) {
+    const root = join(profileDir(p), 'projects')
+    const dir = existsSync(root) ? readdirSync(root).find((d) => existsSync(join(root, d, `${id}.jsonl`))) : undefined
+    if (dir) return { file: join(root, dir, `${id}.jsonl`), teammate: false } // the CLI: only the owner types there
+  }
+  return null
+}
 
 /** Makes sure the owner's Drive remote is in their rclone config before Claude starts (a new profile, a deleted file). */
 export const ensureStorage = (l: Launch) =>
@@ -344,12 +439,14 @@ async function startChat(l: Launch): Promise<Chat> {
       // A complete Claude Code session: same system prompt, settings, skills, agents, hooks and MCP as the CLI.
       systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend(l) },
       ...(l.toolPolicy?.tools ? { tools: l.toolPolicy.tools } : {}),
-      allowedTools: [...(l.toolPolicy?.allow ?? []), NOTIFY],
+      allowedTools: [...(l.toolPolicy?.allow ?? []), NOTIFY, ...MEMORY_TOOLS],
       plugins: [{ type: 'local', path: PLUGIN_DIR }],
       includePartialMessages: true,
       canUseTool: async (toolName: string, input: Record<string, unknown>, o: AskOptions) =>
         INTERACTIVE.has(toolName) ? { behavior: 'allow', updatedInput: input } : ask(toolName, input, o.suggestions, o.signal, undefined, askInfo(o)),
       hooks: {
+        // A compaction hands the session its working state back at once, mid-turn too (ledger.ts).
+        ...memoryHooks(l.id, () => memoryFile(l), () => !!chat && (chat.teammate || !!chat.guest), (counts) => emitChip(l.id, counts), () => { if (chat) chat.hookAt = Date.now() }),
         // Each turn's end says which wakeups and loops are still scheduled (Claude Code's session_crons).
         Stop: [{
           hooks: [async (h: { session_crons?: { recurring?: boolean }[] }) => {
@@ -394,7 +491,8 @@ async function startChat(l: Launch): Promise<Chat> {
       stderr: (d: string) => console.error(`[${l.id.slice(0, 8)}] ${d.trimEnd()}`),
     },
   })
-  chat = { launch: { ...l, started: true }, q, inbox, pending, status: 'idle', lastActive: Date.now(), bg: 0, tasks: [], remote: null, fresh: !l.started, guest: null, crons: [] }
+  chat = { launch: { ...l, started: true }, q, inbox, pending, status: 'idle', lastActive: Date.now(), bg: 0, tasks: [], remote: null, fresh: !l.started, guest: null, crons: [], teammate: false }
+  inbox.onTake = (m, owner) => restoreInto(l, m, owner)
   chats.set(l.id, chat)
   chat.done = pump(chat)
   if (l.remote) void remoteControl(chat, true).catch((err: Error) => emit({ ev: 'claude.remote', id: l.id, url: null, error: err.message.slice(0, 300) }))
@@ -429,6 +527,11 @@ async function pump(c: Chat) {
         c.bg = c.tasks.length
         if (c.status === 'idle') endGuest(c)
         emit({ ev: 'claude.tasks', id, tasks: c.tasks })
+      } else if (msg.type === 'system' && msg.subtype === 'compact_boundary' && !msg.parent_tool_use_id) {
+        // The SessionStart(compact) hook counts and restores (ledger.ts). Should it not run, the owner's next message does.
+        console.log(`memory [${id.slice(0, 8)}] claude compact_boundary (${(msg as { compact_metadata?: { trigger?: string } }).compact_metadata?.trigger ?? '?'})`)
+        const at = Date.now()
+        setTimeout(() => { if (Math.abs((c.hookAt ?? 0) - at) > 60_000) ledger.compacted(id, 'claude compact_boundary, no hook ran') }, 30_000).unref()
       } else if (msg.type === 'system' && msg.subtype === 'init') {
         void c.q.supportedCommands().then((v) => commandCache.set(c.launch.profile, v), () => {})
         void c.q.supportedModels().then((v) => modelCache.set(c.launch.profile, v), () => {})
@@ -517,7 +620,7 @@ async function stopCli(id: string) {
  */
 const GUEST_QUIET_MS = 3000
 function endGuest(c: Chat) {
-  if (c.guest && !c.inbox.waiting && !c.pending.size && !c.bg && Date.now() - c.inbox.lastTaken > GUEST_QUIET_MS) c.guest = null
+  if (!c.inbox.waiting && !c.pending.size && !c.bg && Date.now() - c.inbox.lastTaken > GUEST_QUIET_MS) { c.guest = null; c.teammate = false }
 }
 
 /**
@@ -547,7 +650,8 @@ export type Took = { duplicate: boolean; queued: boolean; ahead?: number }
  * turn runs behind the guest gate; the owner's own messages don't lift it while a teammate's is still being handled.
  */
 /** `requeue`: the server sends again what was queued when this agent (or the session) went away: once, if it isn't in the transcript. */
-export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null, requeue = false) => serial(l.id, async (): Promise<Took> => {
+/** `from`: whether the owner sent it (a full-access teammate has no `guest`); unknown when left out. */
+export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null, requeue = false, from: From = {}) => serial(l.id, async (): Promise<Took> => {
   if (tookAlready(l.id, uuid)) return { duplicate: true, queued: waits(l.id, uuid) }
   if (requeue && !settleOutbox(new Map([[uuid, { content: [], at: 0 }]]), (() => { try { return transcriptLines(l) } catch { return [] } })()).length) {
     took(l.id, uuid)
@@ -561,7 +665,10 @@ export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest |
   c.launch = { ...c.launch, guestCaps: l.guestCaps ?? [] }
   if (guest) c.guest = guest
   else if (c.status === 'idle') endGuest(c)
-  c.inbox.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: l.id, uuid })
+  const owner = from.owner ?? !guest
+  if (!owner) c.teammate = true
+  ledger.sent(l.id, uuid, owner)
+  c.inbox.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: l.id, uuid }, owner)
   if (!outboxes.has(l.id)) outboxes.set(l.id, new Map())
   outboxes.get(l.id)!.set(uuid, { content, at: Date.now() })
   took(l.id, uuid)
@@ -664,7 +771,7 @@ async function openCliNow(l: Launch, cols: number, rows: number) {
   const tn = await setupTailnet(l).catch((err: Error) => { console.error(`[${l.id.slice(0, 8)}] tailnet:`, err.message); return null })
   const args = [CLAUDE_BIN, ...(l.started ? ['--resume', l.id] : ['--session-id', l.id]), '--plugin-dir', PLUGIN_DIR, '--append-system-prompt', systemAppend(l)]
   if (l.toolPolicy?.tools?.length) args.push('--tools', l.toolPolicy.tools.join(','))
-  args.push('--allowedTools', [...(l.toolPolicy?.allow ?? []), NOTIFY].join(','))
+  args.push('--allowedTools', [...(l.toolPolicy?.allow ?? []), NOTIFY, ...MEMORY_TOOLS].join(','))
   const model = await modelFor(l.profile, l.model)
   if (model) args.push('--model', model)
   if (l.effort) args.push('--effort', l.effort)
@@ -984,6 +1091,7 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
   } catch {
     // an unreadable transcript shouldn't lose the active thread
   }
+  all = withChips(all, times, (() => { try { return ledger.state(l.id).chips } catch { return [] } })())
   const { start, end } = pageOf(all, o)
   const messages = all.slice(start, end).map((m) => {
     const timestamp = times.get(m.uuid)
@@ -999,6 +1107,22 @@ export async function history(l: Launch, o: { before?: string; turns?: number } 
     }
   }
   return { messages, more: start > 0 }
+}
+
+/**
+ * The restore chips of a Claude session (its transcript isn't DevDash's to write): each goes right after the compaction
+ * note it followed, the last one written before it (5 s of slack). Pure, tested.
+ */
+export function withChips(all: HistoryMessage[], times: Map<string, string>, chips: { at: string; counts: ledger.Counts }[]): HistoryMessage[] {
+  if (!chips.length) return all
+  const notes = all.flatMap((m, i) => ((m as { subtype?: string }).subtype === 'compact_boundary' && times.has(m.uuid) ? [{ i, at: Date.parse(times.get(m.uuid)!) }] : []))
+  const after = new Map<number, HistoryMessage[]>()
+  for (const c of chips) {
+    const at = Date.parse(c.at)
+    const note = notes.filter((n) => n.at <= at + 5000).at(-1)
+    if (note) after.set(note.i, [...(after.get(note.i) ?? []), chipMsg(c.counts, c.at) as unknown as HistoryMessage])
+  }
+  return all.flatMap((m, i) => [m, ...(after.get(i) ?? [])])
 }
 
 /** A subagent's meta file (`<id>/subagents/agent-<agentId>.meta.json`): what links it to its parent Task tool call. */

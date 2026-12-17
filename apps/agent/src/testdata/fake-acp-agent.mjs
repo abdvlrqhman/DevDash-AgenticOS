@@ -142,8 +142,21 @@ const handlers = {
     if (login === 'expired') return { error: { code: -32000, message: 'Authentication required' } }
     const text = p.prompt.map((b) => b.text ?? '').join(' ')
     if (codex && text.startsWith('/goal')) return goal(p.sessionId, text.includes('hold'), text.includes('fail'))
+    // Codex compacts as a step of its own; OpenCode says so in its session info.
+    if (codex && text.startsWith('/compact')) {
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call_compact', title: 'Compact conversation', kind: 'think', status: 'in_progress' })
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_compact', status: 'completed' })
+      return { stopReason: 'end_turn' }
+    }
     if (text.startsWith('/compact')) {
       update(p.sessionId, { sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'completed', messageId: 'msg_c', reason: 'manual' } } })
+      return { stopReason: 'end_turn' }
+    }
+    // Only the message itself: what DevDash puts in front of it may quote earlier ones.
+    if (p.prompt.at(-1)?.text === 'please break') return { error: { code: -32603, message: 'Internal error' } }
+    // A context that fills, then falls the way a compaction makes it fall (Antigravity says nothing else).
+    if (text === 'fill up' || text === 'fall') {
+      update(p.sessionId, { sessionUpdate: 'usage_update', used: text === 'fall' ? 30_000 : 150_000, size: 200_000 })
       return { stopReason: 'end_turn' }
     }
     // Antigravity on a server whose location Google doesn't serve: its whole reply is its error line.

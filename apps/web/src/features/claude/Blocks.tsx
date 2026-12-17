@@ -124,7 +124,12 @@ export const Blocks = memo(function Blocks({ blocks, senders, nested, live = tru
           case 'event':
             return <Event key={b.key} text={b.text} ok={b.ok} tone={b.tone} detail={b.detail} images={b.images} />
           case 'note':
-            return <p key={b.key} className="py-1.5 text-center text-xs text-muted-foreground">{b.text}</p>
+            return (
+              <p key={b.key} className="py-1.5 text-center text-xs text-muted-foreground">
+                {b.text}
+                {b.chip && <span className="ml-2 rounded-full border px-2 py-0.5" title="DevDash gave the agent this session's working state back: your messages, pins, plan, files and what failed">{b.chip}</span>}
+              </p>
+            )
         } })()
         // Top-level items carry their key, so what arrives while you watch can land (SessionPage, useArrivals).
         return nested || !el ? el : <div key={b.key} data-key={b.key} className="flex flex-col">{el}</div>

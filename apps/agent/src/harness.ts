@@ -11,8 +11,9 @@ import { basename, join } from 'node:path'
 import { notFound, PROTOCOL_VERSION, Rpc, Transcriber, type ToolCall, type Usage } from './acp.ts'
 import {
   cliSession, ensureStorage, IDLE_CLOSE_MS, pageOf, PLUGIN_DIR, PROFILE_RE, forget, setupTailnet, systemAppend, teardownTailnet, took, tookAlready, validate,
-  type Guest, type HistoryMessage, type Launch, type Pending, type Status, type Took,
+  type From, type Guest, type HistoryMessage, type Launch, type Pending, type Status, type Took,
 } from './claude.ts'
+import * as ledger from './ledger.ts'
 import { guestMay } from './guest.ts'
 import type { PermissionResult } from './sdk.ts'
 import { hasSession, tmux } from './tmux.ts'
@@ -143,7 +144,11 @@ type Chat = {
   /** A child session's (subagent's) own transcriber, nested under the Task step that started it. */
   children: Map<string, Transcriber>
   status: Status; pending: Map<string, Pending>; guest: Guest | null; lastActive: number
-  queue: { content: unknown[]; uuid: string; guest: boolean }[]; turn: boolean; lastTaken: number
+  queue: { content: unknown[]; uuid: string; guest: boolean; owner: boolean }[]; turn: boolean; lastTaken: number
+  /** Someone other than the owner wrote in the turn running now: the owner's own words stay out of it (ledger.ts). */
+  teammate: boolean
+  /** The context last reported (a fall shows a compaction), the last compaction seen, and Codex's compaction steps running. */
+  ctx: number | null; compactedAt: number; compactedHow: string; compactSteps: Set<string>
   /** The session's total cost so far (the agent reports it), its context, and its config options (model, mode). */
   cost: number | null; model: string | null; config: Config[]; fresh: boolean; mcpNames: string[]
   /** ACP's session modes, for an agent that reports its mode there rather than as a config option. */
@@ -353,6 +358,7 @@ async function startChat(l: Launch): Promise<Chat> {
   const t = (sessionId: string, parent?: string) => new Transcriber((msg, live) => {
     if (!c) return
     if (c.replay) return void (!live && c.replay.push(msg))
+    if (!parent) watchCompaction(c, msg)
     // Results aren't kept: the server saves each turn's numbers and puts them back in the history itself.
     if (!live && msg.type !== 'result') keep(l.id, [msg])
     c.lastActive = Date.now()
@@ -363,6 +369,7 @@ async function startChat(l: Launch): Promise<Chat> {
     status: 'idle', pending: new Map(), guest: null, lastActive: Date.now(), queue: [], turn: false, lastTaken: 0,
     cost: null, model: l.model ?? null, config: [], fresh: !l.started, mcpNames: Object.keys(mcp), modes: null, replay: null, stopping: false, always: loadAlways(l.id), commands: agent.commands,
     quota: !!init.agentCapabilities?.quota, startedAt: Date.now(), authFailed: false, followUp: null,
+    teammate: false, ctx: null, compactedAt: 0, compactedHow: '', compactSteps: new Set(),
     childTranscriber: t, done: exited.then(() => {}),
   }
   const chat = c
@@ -602,6 +609,8 @@ function update(c: Chat, p: Record<string, unknown>) {
   const u = (p.update ?? {}) as Record<string, unknown>
   const id = c.launch.id
   c.lastActive = Date.now()
+  // A subagent's own context or compaction isn't the session's (OpenCode's child sessions report through it).
+  const child = !!((u._meta ?? {}) as Record<string, unknown>)['opencode/child-session']
   switch (u.sessionUpdate) {
     case 'user_message_chunk': {
       // Only in a replay (the agent's own record of the conversation): DevDash keeps the prompts it sends itself.
@@ -613,7 +622,11 @@ function update(c: Chat, p: Record<string, unknown>) {
       const used = Number(u.used), size = Number(u.size)
       const cost = u.cost as { amount?: number; currency?: string } | undefined
       if (cost?.currency === 'USD' && typeof cost.amount === 'number') c.cost = cost.amount
-      if (Number.isFinite(used) && Number.isFinite(size) && size > 0 && !c.replay) emit({ ev: 'claude.context', id, percent: Math.round((used / size) * 100), tokens: used, max: size })
+      if (Number.isFinite(used) && Number.isFinite(size) && size > 0 && !c.replay) {
+        emit({ ev: 'claude.context', id, percent: Math.round((used / size) * 100), tokens: used, max: size })
+        if (!child && ledger.tokenDrop(c.ctx, used)) compacted(c, 'tokens')
+        if (!child) c.ctx = used
+      }
       return
     }
     case 'session_info_update': {
@@ -632,11 +645,11 @@ function update(c: Chat, p: Record<string, unknown>) {
         const r = meta['opencode/retry']
         setStatus(c, id, 'working', r ? `Retrying: ${r.error?.message ?? 'the model call failed'}`.slice(0, 300) : undefined)
       }
-      if (meta['opencode/compaction']?.status === 'completed') {
-        c.t.flush()
-        const note = { type: 'system', subtype: 'compact_boundary', uuid: randomUUID() }
-        if (c.replay) c.replay.push(note)
-        else { keep(id, [note]); emit({ ev: 'claude.msg', id, msg: note }) }
+      if (meta['opencode/compaction']?.status === 'completed' && !child) {
+        if (c.replay) {
+          c.t.flush()
+          c.replay.push({ type: 'system', subtype: 'compact_boundary', uuid: randomUUID() })
+        } else compacted(c, 'signal')
       }
       return
     }
@@ -664,6 +677,36 @@ function update(c: Chat, p: Record<string, unknown>) {
       return
     default:
       transcriberFor(c, u).update(u)
+  }
+}
+
+/**
+ * A compaction: OpenCode says so, Codex's "Compact conversation" step finishes, and for any agent the context falls by
+ * over a third (ledger.tokenDrop; Antigravity says nothing else). One compaction counts once: a fall just before or after
+ * a signal is the same one, and a signal starts the meter afresh. Its note is where the web shows "Memory restored".
+ * The restore itself goes in front of the owner's next message (runTurns): ACP has no hook to answer mid-turn.
+ */
+export function compacted(c: Pick<Chat, 'launch' | 'ctx' | 'compactedAt' | 'compactedHow' | 't'>, how: 'signal' | 'step' | 'tokens') {
+  const now = Date.now()
+  if (how !== 'tokens') c.ctx = null
+  if (now - c.compactedAt < 120_000 && (how === 'tokens' || c.compactedHow === 'tokens')) return false
+  c.compactedAt = now
+  c.compactedHow = how
+  ledger.compacted(c.launch.id, `${c.launch.harness} ${how}`)
+  c.t.flush()
+  const note = { type: 'system', subtype: 'compact_boundary', uuid: randomUUID() }
+  keep(c.launch.id, [note])
+  emit({ ev: 'claude.msg', id: c.launch.id, msg: note })
+  return true
+}
+/** Codex's compaction is a step of its own: started, then finished (its result) without an error. */
+function watchCompaction(c: Chat, msg: Record<string, unknown>) {
+  const content = (msg.message as { content?: unknown } | undefined)?.content
+  if (!Array.isArray(content)) return
+  for (const b of content as { type?: string; id?: string; name?: string; tool_use_id?: string; is_error?: boolean }[]) {
+    if (b.type === 'tool_use' && b.name === 'Compact conversation' && b.id) c.compactSteps.add(b.id)
+    // After the transcriber is done writing this message: the note goes after the step.
+    if (b.type === 'tool_result' && c.compactSteps.delete(b.tool_use_id ?? '') && !b.is_error) queueMicrotask(() => compacted(c, 'step'))
   }
 }
 
@@ -824,9 +867,16 @@ async function runTurns(c: Chat) {
       emit({ ev: 'claude.taken', id: c.launch.id, uuids: [next.uuid] }) // the server stops keeping it to send again
       setStatus(c, c.launch.id, 'working')
       const started = Date.now()
+      if (!next.owner) c.teammate = true
       try {
         const prompt = next.guest ? notACommand(toPrompt(next.content)) : toPrompt(next.content)
+        // After a compaction, the owner's next message carries the session's working state (never a teammate's, nor a
+        // command, which must stay first). Only in what the agent gets: DevDash's transcript keeps the message as sent.
+        const restore = next.owner && !commandText(next.content, c.commands) && !/^\s*\//.test(String(prompt[0]?.text ?? ''))
+          ? await ledger.restore(c.launch.id, transcriptFile(c.launch.id), true, true, next.uuid).catch(() => null) : null
+        if (restore) prompt.unshift({ type: 'text', text: restore.text })
         const r = await c.rpc.request<{ stopReason: string; usage?: Usage }>('session/prompt', { sessionId: c.sessionId, prompt })
+        if (restore) delivered(c, restore)
         for (const t of c.children.values()) t.flush()
         c.t.end({ stopReason: r.stopReason, durationMs: Date.now() - started, costUsd: c.cost, usage: r.usage, fresh: c.fresh })
       } catch (err) {
@@ -849,7 +899,22 @@ const withSignIn = (msg: string) => (/auth/i.test(msg) ? `${msg.replace(/\.?\s*$
 
 /** A teammate's turn is over once nothing is queued, waiting or running, and well after the last message was taken. */
 function endGuest(c: Chat) {
-  if (c.guest && !c.queue.length && !c.pending.size && !c.turn && Date.now() - c.lastTaken > 3000) c.guest = null
+  if (!c.queue.length && !c.pending.size && !c.turn && Date.now() - c.lastTaken > 3000) { c.guest = null; c.teammate = false }
+}
+
+/** A restore the agent took (its prompt went through): counted, and its chip kept after the message in our transcript. */
+function delivered(c: Chat, r: { n: number; counts: ledger.Counts }) {
+  ledger.delivered(c.launch.id, r.n, r.counts, `${c.launch.harness} next message`)
+  const chip = { type: 'system', subtype: 'memory_restored', uuid: randomUUID(), counts: r.counts, text: ledger.chipText(r.counts) }
+  keep(c.launch.id, [chip])
+  emit({ ev: 'claude.msg', id: c.launch.id, msg: chip })
+}
+
+/** For the memory tools (main.ts): an ACP session's transcript (DevDash's own), and whether a teammate's turn is running. */
+export function memoryTarget(id: string): ledger.Target | null {
+  if (!existsSync(transcriptFile(id))) return null
+  const c = chats.get(id)
+  return { file: transcriptFile(id), teammate: !!c && (c.teammate || !!c.guest) }
 }
 
 function closed(c: Chat) {
@@ -891,7 +956,7 @@ const retire = (c: Chat) => (c.authFailed || (signedIn.get(`${c.launch.harness}:
  * What became of it: queued behind a turn, or starting one now (claude.ts Took). `requeue`: the server sends again what
  * was queued when this agent went away, or when it was stopped; DevDash's transcript already shows it then.
  */
-export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null, requeue = false) => serial(l.id, async (): Promise<Took> => {
+export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest | null = null, requeue = false, from: From = {}) => serial(l.id, async (): Promise<Took> => {
   if (tookAlready(l.id, uuid)) return { duplicate: true, queued: !!chats.get(l.id)?.queue.some((q) => q.uuid === uuid) }
   if (await hasSession(cliSession(l.id))) throw new Error('This session is open in the CLI. Switch to Chat to send from here.')
   // Its gate never sees every call, so a teammate's message can't run as the owner (the server doesn't send one either),
@@ -913,7 +978,9 @@ export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest |
   if (!requeue || !readTranscript(l.id).some((m) => m.uuid === uuid)) keep(l.id, [{ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content: command ?? content } }])
   const ahead = c.queue.length
   const queued = c.turn || ahead > 0
-  c.queue.push({ content, uuid, guest: !!guest })
+  const owner = from.owner ?? !guest
+  ledger.sent(l.id, uuid, owner)
+  c.queue.push({ content, uuid, guest: !!guest, owner })
   took(l.id, uuid)
   c.lastActive = Date.now()
   setStatus(c, l.id, 'working')
