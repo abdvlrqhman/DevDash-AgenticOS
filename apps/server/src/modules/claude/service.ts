@@ -937,6 +937,14 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   const finished = new Set<string>()
   /** `id`: the sender's own id for the message; sent again with it (its answer was lost), the agent takes it once. */
   /** `hand`: the owner's own word through their agent (Hamasa on what they typed): it may start a stopped session. */
+  // The messages teammates sent in a session, told to its agent once per server run, so a compaction restore never quotes
+  // them as the owner's words (apps/agent ledger.ts; it learns of new ones as they're sent).
+  const toldOthers = new Set<string>()
+  const othersOnce = (s: SessionRow) => {
+    if (toldOthers.has(s.id)) return undefined
+    toldOthers.add(s.id)
+    return Object.entries(repo.senders(s.id)).filter(([, u]) => u.id !== s.owner_id).map(([uuid]) => uuid).slice(-2000)
+  }
   async function sendTo(user: User, s: SessionRow, text: string, images: Image[], files: Attachment[] = [], uploads: Upload[] = [], typed = false, by?: 'devdash', newConversation = false, id?: string, hand = false, out: SendOut = {}) {
     if (s.stopped_by) {
       // Only a person's own message starts it again: the owner's, or whoever stopped it. Jobs, other sessions, Hamasa's
@@ -976,7 +984,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         // No native id: the agent starts a new conversation, and the claude.native it reports replaces the saved one.
         // owner: whether these are the owner's words, for what the agent hands back after a compaction (apps/agent ledger.ts).
         op: 'claude.send', launch: newConversation ? { ...launch(s), nativeId: null } : launch(s), uuid, guest, content: sending,
-        owner: user.id === s.owner_id,
+        owner: user.id === s.owner_id, others: othersOnce(s),
       })
     } catch (err) {
       repo.unqueue(s.id, [uuid])

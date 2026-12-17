@@ -98,6 +98,11 @@ const acp = (r: Req) => harness.isAcp(launchOf(r)?.harness)
 /** Ops that only name the session go to whichever driver has it running. */
 const running = (id: string) => (harness.has(id) ? harness : claude)
 
+/** Messages teammates sent earlier in the session (told once by the server): never the owner's words in a restore. */
+const remember = (r: Req) => {
+  const id = (r.launch as { id?: unknown } | undefined)?.id
+  if (typeof id === 'string' && Array.isArray(r.others)) for (const u of r.others) if (typeof u === 'string') ledger.sent(id, u, false)
+}
 const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'terminals.list': async () => ({
     terminals: (await listSessions()).filter((s) => s.name.startsWith('t-')).map((s) => ({ ...s, name: s.name.slice(2) })),
@@ -126,7 +131,7 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'storage.remove': async (r) => ({ changed: await storage.remove(str(r.remote, 'remote'), str(r.tokenUrl, 'tokenUrl')) }),
   // duplicate: a message this session already took (a retried send), not sent again. queued: it waits behind a turn.
   // requeue: sent again by the server after a restart or a resume; taken once, if not already in the transcript.
-  'claude.send': async (r) => ({ ok: true, ...(await (acp(r) ? harness : claude).send(launchOf(r), r.content as unknown[], str(r.uuid, 'uuid'), guestFrom(r.guest), r.requeue === true, {
+  'claude.send': async (r) => ({ ok: true, ...(await (remember(r), acp(r) ? harness : claude).send(launchOf(r), r.content as unknown[], str(r.uuid, 'uuid'), guestFrom(r.guest), r.requeue === true, {
     ...(typeof r.owner === 'boolean' ? { owner: r.owner } : {}),
   })) }),
   'claude.discard': (r) => {

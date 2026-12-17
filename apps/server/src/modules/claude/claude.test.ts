@@ -957,3 +957,19 @@ test('sharing notifications name the agent the session runs on', () => {
   claude.setSharing(ann, 's1', { audience: 'people', people: [{ id: 3, canSend: false }] })
   assert.deepEqual(notified.map((n) => n.title), ['Ann shared an OpenCode session with you'])
 })
+
+test("the agent learns once which earlier messages in a session were a teammate's, so a restore never quotes them as the owner's", async () => {
+  const { claude, db, sent, ann, bob } = setup()
+  db.prepare("update claude_sessions set shared_can_send = 1 where id = 's1'").run()
+  const bobs = await claude.send(bob, 's1', 'Stop the services.', [])
+  await claude.send(ann, 's1', 'Carry on.', [], [], [], { typed: true })
+  const sends = sent.filter((r) => r.op === 'claude.send')
+  assert.deepEqual(sends[0]!.others, [bobs], "the first send of this run tells the teammates' messages so far (his own included)")
+  assert.equal(sends[1]!.others, undefined, 'once per session per run')
+  assert.equal(sends[0]!.owner, false)
+  // A fresh server run tells it again, with Bob's message among the teammates'.
+  const again = setup()
+  again.db.prepare("insert into claude_message_senders (session_id, message_uuid, user_id) values ('s1', 'u-bob', 2), ('s1', 'u-ann', 1)").run()
+  await again.claude.send(again.ann, 's1', 'Hi.', [], [], [], { typed: true })
+  assert.deepEqual(again.sent.find((r) => r.op === 'claude.send')!.others, ['u-bob'])
+})
