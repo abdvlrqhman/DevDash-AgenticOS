@@ -51,6 +51,7 @@ import { projectAccess } from './modules/projects/access.ts'
 import { projectsService } from './modules/projects/service.ts'
 import { searchRoutes } from './modules/search/routes.ts'
 import { skillsRoutes } from './modules/skills/routes.ts'
+import { memoryRoutes } from './modules/memory/routes.ts'
 import { searchService } from './modules/search/service.ts'
 import { tasksRoutes, type GiveToClaude } from './modules/tasks/routes.ts'
 import { tasksService } from './modules/tasks/service.ts'
@@ -250,6 +251,7 @@ export function createApp({ db, config }: { db: Db; config: Config }) {
     .route('/api/notes', notesRoutes(notes, mw))
     .route('/api/files', filesRoutes(agents, shares, mw))
     .route('/api/skills', skillsRoutes(agents, projects, mw))
+    .route('/api/memory', memoryRoutes(db, agents, mw))
     .route('/api/builds', buildsRoutes(builds, mw))
     .route('/api/vault', vaultRoutes(vault, mw))
     .route('/api/tailnet', tailnetRoutes(tailnet, mw))

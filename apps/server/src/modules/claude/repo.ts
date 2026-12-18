@@ -59,6 +59,8 @@ export type SessionRow = {
   queued: number
   project_slug: string | null
   project_name: string | null
+  /** The owner's memory choice (member_memory) as JSON, or null: never chosen (memory/routes.ts launchMemory). */
+  owner_memory: string | null
 }
 export type TurnRow = {
   session_id: string; result_uuid: string; after_uuid: string | null; prompt_uuid: string | null; ok: number
@@ -72,7 +74,9 @@ const SELECT = `select s.*, u.username as owner_username, u.name as owner_name, 
   (select count(*) from claude_session_viewers v where v.session_id = s.id) as people, pg.caps as project_guest_caps,
   exists (select 1 from agent_open o where o.user_id = s.owner_id and o.harness = s.harness) as owner_open,
   (select name from users sb where sb.id = s.stopped_by) as stopped_by_name,
-  (select count(*) from claude_message_senders q where q.session_id = s.id and q.queued is not null) as queued
+  (select count(*) from claude_message_senders q where q.session_id = s.id and q.queued is not null) as queued,
+  (select json_object('mode', mm.mode, 'brief', mm.brief, 'cards', mm.cards, 'restore', mm.restore, 'retention_days', mm.retention_days)
+    from member_memory mm where mm.user_id = s.owner_id) as owner_memory
   from claude_sessions s join users u on u.id = s.owner_id left join projects p on p.id = s.project_id
   left join project_guest_caps pg on pg.user_id = s.owner_id and pg.project_id = s.project_id`
 /**

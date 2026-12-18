@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { PROFILE_RE, profileDir, profileEnv } from './claude.ts'
+import { PLUGIN_DIR, PROFILE_RE, profileDir, profileEnv } from './claude.ts'
 import { CLAUDE_BIN } from './sdk.ts'
 
 const run = promisify(execFile)
@@ -141,4 +141,20 @@ export async function restart(profiles: string[]) {
   const env = { ...process.env, ...profileEnv(profile), CLAUDE_PLUGIN_ROOT: root }
   const scripts = join(root, 'scripts')
   await run(process.execPath, [join(scripts, 'bun-runner.js'), join(scripts, 'worker-service.cjs'), 'restart'], { env, cwd: homedir(), timeout: 60_000 })
+}
+
+/**
+ * claude-mem's own MCP server, for sessions on the other agents when the member's memory includes claude-mem: its
+ * read-only recall tools only (it records only in Claude Code, through its hooks). It starts the member's worker if
+ * needed. Null when no profile has it installed.
+ */
+export function searchServer(profiles: string[]): { command: string[]; env: Record<string, string> } | null {
+  for (const p of profiles) {
+    const root = pluginRoot(p)
+    if (root && existsSync(join(root, 'scripts', 'mcp-server.cjs'))) {
+      // Through DevDash's filter: only its read-only recall tools (search, timeline, get_observations).
+      return { command: [process.execPath, join(PLUGIN_DIR, 'mcp', 'claude-mem-recall.mjs'), join(root, 'scripts', 'mcp-server.cjs')], env: { CLAUDE_PLUGIN_ROOT: root, ...profileEnv(p) } }
+    }
+  }
+  return null
 }

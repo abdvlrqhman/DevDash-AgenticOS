@@ -18,6 +18,8 @@ import { guestMay } from './guest.ts'
 import { sharedRoot } from './shared-tools.ts'
 import { sessionSkills, type SessionSkills } from './skill-scope.ts'
 import * as ledger from './ledger.ts'
+import { afterTurn, startBrief, type Meta } from './capture.ts'
+import { allowed, claudeMemOn, CLAUDE_MEM, effective, restoreOn, rulesLine, toolsOf, type MemorySettings } from './memory-mode.ts'
 
 export const PLUGIN_DIR = fileURLToPath(new URL('../../../packages/claude-plugin', import.meta.url))
 export const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
@@ -71,7 +73,13 @@ export type Launch = {
   tailnetMcps?: { name: string; url: string }[] | null
   /** The owner's connected cloud storage (their Google Drive), set up as an rclone remote before the session starts. */
   storage?: storage.Storage | null
+  /** The DevDash project's short name (the server's slug), when it's in one: what its memories are filed under. */
+  project?: string | null
+  /** The memory the member chose (memory-mode.ts); null: never chosen, so the default. */
+  memory?: Partial<MemorySettings> | null
 }
+/** The memory a session runs with: the member's choice, or the default for them. */
+export const memoryOf = (l: Pick<Launch, 'memory'>) => effective(l.memory)
 export type Status = 'working' | 'waiting' | 'idle' | 'stopped' | 'error'
 /** `ownerOnly`: it would use the owner's access for a teammate (`askedBy`), so only the owner may answer (guest.ts). */
 export type Pending = {
@@ -108,6 +116,8 @@ type Chat = {
   teammate: boolean
   /** When the SessionStart(compact) hook last ran. */
   hookAt?: number
+  /** The memory it started with (memoryOf). */
+  mem: MemorySettings
 }
 
 let emit: (ev: Record<string, unknown>) => void = () => {}
@@ -218,7 +228,10 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
 // Claude Code caps it at the model's own window (a 200k model stays at 200k).
 const FULL_CONTEXT = 1_000_000
 
-export const flagSettings = (l: Pick<Launch, 'fast' | 'advisor' | 'fullContext'>, s?: SessionSkills | null) => {
+export const flagSettings = (l: Pick<Launch, 'fast' | 'advisor' | 'fullContext'>, s?: SessionSkills | null, mem?: MemorySettings) => {
+  // A memory choice without claude-mem keeps it out of every session, whatever the profile says. With it, the profile's
+  // own install (and where My skills keep it) decide, as before.
+  if (mem && !claudeMemOn(mem)) s = { hide: s?.hide ?? [], plugins: { ...s?.plugins, [CLAUDE_MEM]: false } }
   const out = {
     ...(l.fast ? { fastMode: true } : {}),
     ...(l.advisor ? { advisorModel: l.advisor } : {}),
@@ -250,7 +263,8 @@ function setStatus(c: Chat | undefined, id: string, status: Status, detail?: str
 /** DevDash's notify tool runs without asking: a permission prompt would itself ping the person it's meant to spare. */
 const NOTIFY = 'mcp__plugin_devdash_devdash__notify'
 /** The session's own memory (ledger.ts): only this session's state and transcript, so they run without asking too. */
-const MEMORY_TOOLS = ['memory_pin', 'session_state_get', 'transcript_search', 'transcript_expand'].map((t) => `mcp__plugin_devdash_devdash__${t}`)
+const memoryTools = (mem: MemorySettings) => ['memory_pin', 'memory_search', 'memory_timeline', 'memory_get', 'session_state_get', 'transcript_search', 'transcript_expand']
+  .filter((t) => allowed(mem, t)).map((t) => `mcp__plugin_devdash_devdash__${t}`)
 const RULES = `You are running on a DevDash server that a team shares and that stays on 24/7.
 New apps, sites and experiments each get their own folder under ~/projects/<short-name> (work in the current folder when it is already a project's own folder, which is the usual case). Never create a project directly in the home folder.
 Long-running processes (web servers, dev servers, APIs, workers, containers) go in the DevDash services center, never in a foreground or background Bash command:
@@ -269,8 +283,7 @@ People read your replies in DevDash, where a file path you write opens that file
 Notifications: DevDash doesn't ping anyone when you finish a reply; you decide, with DevDash's notify tool (not PushNotification). Send one when there's a real chance the person has stepped away and something is worth coming back for (a long task done, a build, deploy or PR ready or broken, a decision only they can make), or when someone asks to be told. Not for quick answers, routine progress, or a question you're asking right now (DevDash already tells them when you're waiting for an answer or a permission). One line under 200 characters, leading with what they'd act on. It goes to whoever sent the message you're answering; name others in "to" when the news is theirs (the teammate who asked, the person whose work it affects), or "everyone" for the whole team, rarely.
 Long jobs (renders, builds, big test suites, downloads: anything over a few minutes): don't poll them or sleep waiting. Start them detached and let DevDash wake this session when they end: \`setsid nohup devdash session after -- <command> > /tmp/<name>.log 2>&1 &\` sends you its exit code, duration and last lines of output (or end a script with \`devdash session send "<what happened>"\`). Then end your turn; the result arrives as a message starting "(DevDash) Job:", from the job, not the person. Unlike your own background commands, it survives restarts and this session closing. In a sandbox (Codex's), run that command outside it, asking if you must: inside, it can't reach DevDash and the job ends with the command.
 To coordinate with another of the person's sessions (one waiting on your API change, say), sessions_mine lists them and session_message sends one a message; its answer comes back the same way. Only when the work needs it.
-When you delete something, name exactly what (rm -rf /tmp/build-1234), never a path worked out while the command runs (rm -rf "$(ls … | head -1)" or an unset variable): Claude Code can't check those and stops to ask a person, in every mode. Scripts that clean up after themselves need no rm at all.
-Pin hard constraints, key decisions and dead ends with memory_pin as they happen. If your context was just compacted (summarized), call session_state_get before continuing.`
+When you delete something, name exactly what (rm -rf /tmp/build-1234), never a path worked out while the command runs (rm -rf "$(ls … | head -1)" or an unset variable): Claude Code can't check those and stops to ask a person, in every mode. Scripts that clean up after themselves need no rm at all.`
 
 /**
  * Teammates can send messages in a shared session, and Claude runs as the owner for them too. DevDash stops what it can
@@ -297,7 +310,8 @@ Your own Anthropic API calls are NOT proxied; they go out directly as usual.`
 const SHARED_TOOLS_NOTE = `The team shares its downloaded tools in ${sharedRoot()}, already set in your environment: the Android SDK ($ANDROID_HOME), Flutter (on PATH; a project that needs another version pins it with FVM, whose versions are shared too), and package caches (pub, npm, pip, Hugging Face models, Playwright browsers). Use them: don't download SDKs, browsers or models into the home folder or a project. A project that already keeps its own copy (like .tools/android-sdk, or its scripts setting ANDROID_HOME or GRADLE_USER_HOME to one) predates them: when you work on that part, point it at the shared one, check the build still works, and remove the copy. Install packages into the project, not globally (no npm -g or pip --user). Add an Android platform or tool with sdkmanager into $ANDROID_HOME, for everyone. Logins (tokens, .npmrc, pip.conf) stay in each person's own config, never in ${sharedRoot()}.`
 
 export const systemAppend = (l: Launch) => {
-  const parts = [RULES, sharedNote(l.ownerName ?? 'the owner'), storage.note(l.storage, storage.driveFolder(l.cwd))]
+  // The memory line follows the member's choice: none at all when their memory is off.
+  const parts = [[RULES, rulesLine(memoryOf(l))].filter(Boolean).join('\n'), sharedNote(l.ownerName ?? 'the owner'), storage.note(l.storage, storage.driveFolder(l.cwd))]
   if (existsSync(sharedRoot())) parts.push(SHARED_TOOLS_NOTE)
   if (l.reachTailnet) parts.push(TAILNET_NOTE)
   if (l.instructions?.trim()) parts.push(l.instructions.trim())
@@ -319,12 +333,13 @@ export type From = { owner?: boolean }
  * (restoreInto). PostCompact hands over the summary Claude Code just wrote, kept for session_state_get. Subagents'
  * compactions aren't the session's. Exported for tests.
  */
-export function memoryHooks(id: string, file: () => string | null, teammate: () => boolean, chip: (c: ledger.Counts) => void, ran: () => void = () => {}) {
+export function memoryHooks(id: string, file: () => string | null, teammate: () => boolean, chip: (c: ledger.Counts) => void, ran: () => void = () => {},
+  o: { restore?: boolean; summary?: (text: string) => void } = {}) {
   return {
     SessionStart: [{
       timeout: 30,
       hooks: [async (h: { source?: string; agent_id?: string }) => {
-        if (h.source !== 'compact' || h.agent_id) return {}
+        if (h.source !== 'compact' || h.agent_id || o.restore === false) return {}
         ran()
         try {
           ledger.compacted(id, 'claude SessionStart(compact)')
@@ -344,7 +359,7 @@ export function memoryHooks(id: string, file: () => string | null, teammate: () 
     }],
     PostCompact: [{
       hooks: [async (h: { compact_summary?: string; agent_id?: string }) => {
-        if (!h.agent_id) try { ledger.summary(id, h.compact_summary) } catch { /* kept next time */ }
+        if (!h.agent_id) try { ledger.summary(id, h.compact_summary); if (typeof h.compact_summary === 'string') o.summary?.(h.compact_summary) } catch { /* kept next time */ }
         return {}
       }],
     }],
@@ -363,13 +378,21 @@ export async function restoreInto(l: Launch, m: SDKUserMessage, owner: boolean):
   // A slash command must stay first in its message, or it's just words: it waits for the next message.
   const first = Array.isArray(content) ? (content as { type?: string; text?: string }[]).find((b) => b.type === 'text')?.text : content
   const command = typeof first === 'string' && /^\s*\//.test(first)
-  if (!owner || command || !ledger.pending(l.id)) return m
-  const r = await ledger.restore(l.id, memoryFile(l), true)
-  if (!r) return m
-  ledger.delivered(l.id, r.n, r.counts, 'claude next message', true)
-  emitChip(l.id, r.counts)
-  return { ...m, message: { ...m.message, content: [{ type: 'text', text: r.text }, ...(Array.isArray(content) ? content : [{ type: 'text', text: String(content) }])] } }
+  const mem = memoryOf(l)
+  // A new session's first message: the owner's earlier pins for this project go in front (capture.ts startBrief).
+  const brief = startBrief({ id: l.id, fresh: !l.started, owner, command, content, mem, project: l.project ?? null, cwd: l.cwd })
+  const r = owner && !command && restoreOn(mem) && ledger.pending(l.id) ? await ledger.restore(l.id, memoryFile(l), true) : null
+  if (r) {
+    ledger.delivered(l.id, r.n, r.counts, 'claude next message', true)
+    emitChip(l.id, r.counts)
+  }
+  const extra = [brief, r?.text].filter((t): t is string => !!t)
+  if (!extra.length) return m
+  return { ...m, message: { ...m.message, content: [...extra.map((text) => ({ type: 'text', text })), ...(Array.isArray(content) ? content : [{ type: 'text', text: String(content) }])] } }
 }
+
+/** What a session's memories are filed under. */
+const metaOf = (l: Launch): Meta => ({ id: l.id, title: titles.get(l.id) ?? l.title ?? null, cwd: l.cwd, project: l.project ?? null, agent: 'Claude Code' })
 
 /** The session's own transcript file, or null before it has one. */
 function memoryFile(l: Launch) {
@@ -383,11 +406,12 @@ function memoryFile(l: Launch) {
 export function memoryTarget(id: string): ledger.Target | null {
   const c = chats.get(id)
   const l = c?.launch ?? cliLaunches.get(id)
-  if (l) return { file: memoryFile(l), teammate: !!c && (c.teammate || !!c.guest) }
+  if (l) return { file: memoryFile(l), teammate: !!c && (c.teammate || !!c.guest), memory: c?.mem ?? memoryOf(l), meta: metaOf(l) }
   for (const p of profileNames()) {
     const root = join(profileDir(p), 'projects')
     const dir = existsSync(root) ? readdirSync(root).find((d) => existsSync(join(root, d, `${id}.jsonl`))) : undefined
-    if (dir) return { file: join(root, dir, `${id}.jsonl`), teammate: false } // the CLI: only the owner types there
+    // The CLI after an agent restart: only the owner types there. Its launch (and so the member's choice) is gone: the default.
+    if (dir) return { file: join(root, dir, `${id}.jsonl`), teammate: false, memory: memoryOf({}), meta: { id, cwd: homedir(), agent: 'Claude Code' } }
   }
   return null
 }
@@ -403,7 +427,8 @@ async function startChat(l: Launch): Promise<Chat> {
   const sdk = await loadSdk()
   // Route this session through the owner's tailnet when asked (env + an optional MCP forwarder); off → null.
   const tn = await setupTailnet(l).catch((err: Error) => { console.error(`[${l.id.slice(0, 8)}] tailnet:`, err.message); return null })
-  const flags = flagSettings(l, await sessionSkills(l.cwd).catch(() => null))
+  const mem = memoryOf(l)
+  const flags = flagSettings(l, await sessionSkills(l.cwd).catch(() => null), mem)
   const inbox = new Inbox()
   const pending = new Map<string, Pending>()
   let chat: Chat | undefined
@@ -426,7 +451,7 @@ async function startChat(l: Launch): Promise<Chat> {
     prompt: inbox,
     options: {
       cwd: l.cwd,
-      env: { ...process.env, ...profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, ...(tn?.env ?? {}) },
+      env: { ...process.env, ...profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, DEVDASH_MEMORY: toolsOf(mem), ...(tn?.env ?? {}) },
       ...(tn?.mcpServers ? { mcpServers: tn.mcpServers } : {}),
       pathToClaudeCodeExecutable: CLAUDE_BIN,
       ...(l.started ? { resume: l.id } : { sessionId: l.id }),
@@ -439,14 +464,15 @@ async function startChat(l: Launch): Promise<Chat> {
       // A complete Claude Code session: same system prompt, settings, skills, agents, hooks and MCP as the CLI.
       systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend(l) },
       ...(l.toolPolicy?.tools ? { tools: l.toolPolicy.tools } : {}),
-      allowedTools: [...(l.toolPolicy?.allow ?? []), NOTIFY, ...MEMORY_TOOLS],
+      allowedTools: [...(l.toolPolicy?.allow ?? []), NOTIFY, ...memoryTools(mem)],
       plugins: [{ type: 'local', path: PLUGIN_DIR }],
       includePartialMessages: true,
       canUseTool: async (toolName: string, input: Record<string, unknown>, o: AskOptions) =>
         INTERACTIVE.has(toolName) ? { behavior: 'allow', updatedInput: input } : ask(toolName, input, o.suggestions, o.signal, undefined, askInfo(o)),
       hooks: {
         // A compaction hands the session its working state back at once, mid-turn too (ledger.ts).
-        ...memoryHooks(l.id, () => memoryFile(l), () => !!chat && (chat.teammate || !!chat.guest), (counts) => emitChip(l.id, counts), () => { if (chat) chat.hookAt = Date.now() }),
+        ...memoryHooks(l.id, () => memoryFile(l), () => !!chat && (chat.teammate || !!chat.guest), (counts) => emitChip(l.id, counts), () => { if (chat) chat.hookAt = Date.now() },
+          { restore: restoreOn(mem), summary: (text) => afterTurn(metaOf(l), null, mem, { summary: text }) }),
         // Each turn's end says which wakeups and loops are still scheduled (Claude Code's session_crons).
         Stop: [{
           hooks: [async (h: { session_crons?: { recurring?: boolean }[] }) => {
@@ -491,7 +517,7 @@ async function startChat(l: Launch): Promise<Chat> {
       stderr: (d: string) => console.error(`[${l.id.slice(0, 8)}] ${d.trimEnd()}`),
     },
   })
-  chat = { launch: { ...l, started: true }, q, inbox, pending, status: 'idle', lastActive: Date.now(), bg: 0, tasks: [], remote: null, fresh: !l.started, guest: null, crons: [], teammate: false }
+  chat = { launch: { ...l, started: true }, q, inbox, pending, status: 'idle', lastActive: Date.now(), bg: 0, tasks: [], remote: null, fresh: !l.started, guest: null, crons: [], teammate: false, mem }
   inbox.onTake = (m, owner) => restoreInto(l, m, owner)
   chats.set(l.id, chat)
   chat.done = pump(chat)
@@ -515,6 +541,7 @@ async function pump(c: Chat) {
       } else if (msg.type === 'result' && !c.pending.size) {
         setStatus(c, id, 'idle')
         refreshTitle(c.launch)
+        afterTurn(metaOf(c.launch), memoryFile(c.launch), c.mem) // the member's memory: this turn, its commits, the session card
       } else if (msg.type === 'system' && msg.subtype === 'background_tasks_changed') {
         const since = new Map(c.tasks.map((t) => [t.id, t.startedAt]))
         c.tasks = (msg.tasks as { task_id: string; task_type: string; description: string; subagent_type?: string; ambient?: boolean }[])
@@ -771,18 +798,19 @@ async function openCliNow(l: Launch, cols: number, rows: number) {
   const tn = await setupTailnet(l).catch((err: Error) => { console.error(`[${l.id.slice(0, 8)}] tailnet:`, err.message); return null })
   const args = [CLAUDE_BIN, ...(l.started ? ['--resume', l.id] : ['--session-id', l.id]), '--plugin-dir', PLUGIN_DIR, '--append-system-prompt', systemAppend(l)]
   if (l.toolPolicy?.tools?.length) args.push('--tools', l.toolPolicy.tools.join(','))
-  args.push('--allowedTools', [...(l.toolPolicy?.allow ?? []), NOTIFY, ...MEMORY_TOOLS].join(','))
+  const mem = memoryOf(l)
+  args.push('--allowedTools', [...(l.toolPolicy?.allow ?? []), NOTIFY, ...memoryTools(mem)].join(','))
   const model = await modelFor(l.profile, l.model)
   if (model) args.push('--model', model)
   if (l.effort) args.push('--effort', l.effort)
-  const flags = flagSettings(l, await sessionSkills(l.cwd).catch(() => null))
+  const flags = flagSettings(l, await sessionSkills(l.cwd).catch(() => null), mem)
   if (flags) args.push('--settings', JSON.stringify(flags))
   if (l.remote) args.push('--remote-control')
   if (tn?.mcpServers) args.push('--mcp-config', JSON.stringify({ mcpServers: tn.mcpServers }))
   args.push(...(l.permissionMode === 'bypassPermissions' ? ['--dangerously-skip-permissions'] : ['--permission-mode', l.permissionMode]))
   // The classic renderer, not the full-screen one: the conversation flows into the terminal's history, so it scrolls
   // all the way back (phones included) and can be selected and copied in the browser.
-  const env = Object.entries({ ...profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: '1', ...(tn?.env ?? {}) }).flatMap(([k, v]) => ['-e', `${k}=${v}`])
+  const env = Object.entries({ ...profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, DEVDASH_MEMORY: toolsOf(mem), CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: '1', ...(tn?.env ?? {}) }).flatMap(([k, v]) => ['-e', `${k}=${v}`])
   try {
     await tmux('new-session', '-d', '-s', cliName(l.id), '-c', l.cwd, '-x', String(cols), '-y', String(rows), ...env, ...args)
   } catch (err) {
@@ -1381,7 +1409,10 @@ export function hook(p: { session_id?: string; hook_event_name?: string }) {
   } as Record<string, Status>)[p.hook_event_name ?? '']
   if (status) emit({ ev: 'claude.status', id, status })
   const l = cliLaunches.get(id)
-  if (l && (status === 'idle' || status === 'stopped')) refreshTitle(l)
+  if (l && (status === 'idle' || status === 'stopped')) {
+    refreshTitle(l)
+    afterTurn(metaOf(l), memoryFile(l), memoryOf(l)) // the CLI's turns go into the member's memory too
+  }
 }
 
 /** The member's own CLAUDE.md for a profile, as its sessions load it: the autopilot supervisor's completions load none. */

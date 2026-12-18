@@ -20,6 +20,7 @@ import { api, unwrap } from '@/lib/api'
 import { ErrorAlert } from '../auth/LoginPage'
 import { commandsQuery, EFFORTS, FALLBACK_MODELS, PERMISSION_MODES, profilesQuery, type PermissionMode } from './data'
 import { describeMemory, memoryQuery } from './memory'
+import { MemorySettingsCard } from '../account/Memory'
 import { HARNESS, harnessOf, modeHint, offeredHarnesses } from './harness'
 import { AGENT_NAME } from '../assistant/store'
 import { ModelField } from './ModelChoices'
@@ -94,6 +95,9 @@ export function SetupPage() {
           <p className="text-sm text-pretty text-muted-foreground">
             Signing in opens a terminal running Claude's own sign-in. Open the link it prints, approve, then paste the code back. DevDash never sees your Claude credentials.
           </p>
+        </Group>
+        <Group title="Memory" description="What all your sessions remember from earlier ones, on every agent: DevDash's own memory, claude-mem, both, or none. Your memories are in Account → Memory.">
+          <MemorySettingsCard />
         </Group>
         {!q.isPending && profiles.length > 0 && <MemorySection profiles={profiles} />}
         {q.data && <OpenCodeSection agent={(q.data.agents as Agent[]).find((a) => a.harness === 'opencode')} onConnect={(p, kind) => navigate({ to: '/terminal', search: { open: `oc-${kind}-${p}` } })} />}
@@ -431,7 +435,7 @@ const pill = 'rounded-xl'
 /** Per profile: Claude Code's own memory (the default) or claude-mem on top of it. */
 function MemorySection({ profiles }: { profiles: Profile[] }) {
   return (
-    <Group title="Claude Code memory" description="Claude Code remembers through CLAUDE.md files and its own auto memory. claude-mem adds to that: it records what Claude does and brings the relevant parts back in later sessions, searchable across projects. It summarizes in the background with your Claude plan, and new sessions pick the change up.">
+    <Group title="claude-mem install" description="Installs claude-mem in a Claude Code profile (Claude Code's own CLAUDE.md and auto memory stay either way). Whether sessions use it follows Memory above: with DevDash or Off chosen there, it stays installed but isn't loaded. It summarizes in the background with your Claude plan.">
       <ul className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">
         {profiles.map((p) => <MemoryRow key={p.name} profile={p} />)}
       </ul>

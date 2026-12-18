@@ -10,10 +10,13 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { notFound, PROTOCOL_VERSION, Rpc, Transcriber, type ToolCall, type Usage } from './acp.ts'
 import {
-  cliSession, ensureStorage, IDLE_CLOSE_MS, pageOf, PLUGIN_DIR, PROFILE_RE, forget, setupTailnet, systemAppend, teardownTailnet, took, tookAlready, validate,
+  cliSession, ensureStorage, IDLE_CLOSE_MS, memoryOf, pageOf, PLUGIN_DIR, PROFILE_RE, forget, profileNames, setupTailnet, systemAppend, teardownTailnet, took, tookAlready, validate,
   type From, type Guest, type HistoryMessage, type Launch, type Pending, type Status, type Took,
 } from './claude.ts'
 import * as ledger from './ledger.ts'
+import { afterTurn, startBrief, type Meta } from './capture.ts'
+import { claudeMemOn, restoreOn, toolsOf, type MemorySettings } from './memory-mode.ts'
+import { searchServer } from './memory.ts'
 import { guestMay } from './guest.ts'
 import type { PermissionResult } from './sdk.ts'
 import { hasSession, tmux } from './tmux.ts'
@@ -147,6 +150,8 @@ type Chat = {
   queue: { content: unknown[]; uuid: string; guest: boolean; owner: boolean }[]; turn: boolean; lastTaken: number
   /** Someone other than the owner wrote in the turn running now: the owner's own words stay out of it (ledger.ts). */
   teammate: boolean
+  /** The memory it started with (claude.ts memoryOf). */
+  mem: MemorySettings
   /** The context last reported (a fall shows a compaction), the last compaction seen, and Codex's compaction steps running. */
   ctx: number | null; compactedAt: number; compactedHow: string; compactSteps: Set<string>
   /** The session's total cost so far (the agent reports it), its context, and its config options (model, mode). */
@@ -302,6 +307,21 @@ export function formAnswer(qs: ReturnType<typeof formQuestions>, answers: Record
   return content
 }
 
+/**
+ * DevDash's MCP server for a session, its memory tools as the member chose (DEVDASH_MEMORY), and claude-mem's
+ * read-only recall when their memory includes claude-mem and it's installed (it records only in Claude Code).
+ */
+export function sessionMcp(l: Pick<Launch, 'id' | 'harness' | 'openToOthers'>, mem: MemorySettings, claudeMem: () => ReturnType<typeof searchServer> = () => searchServer(profileNames())) {
+  const mcp: Parameters<Agent['sessionEnv']>[0]['mcp'] = {
+    devdash: { type: 'local', command: [process.execPath, join(PLUGIN_DIR, 'mcp', 'devdash.mjs')], environment: { DEVDASH_AGENT_SOCKET: process.env.DEVDASH_AGENT_SOCKET ?? '', DEVDASH_SESSION_ID: l.id, DEVDASH_MEMORY: toolsOf(mem) } },
+  }
+  // Not where a teammate's turn runs past the guest gate (an agent that asks only beyond its mode, opened to them):
+  // claude-mem holds the owner's own memory.
+  const cm = claudeMemOn(mem) && !(AGENTS[l.harness ?? '']?.asksBeyondMode && l.openToOthers) ? claudeMem() : null
+  if (cm) mcp['claude-mem'] = { type: 'local', command: cm.command, environment: cm.env }
+  return mcp
+}
+
 async function startChat(l: Launch): Promise<Chat> {
   validate(l)
   const agent = agentOf(l.harness!)
@@ -313,9 +333,7 @@ async function startChat(l: Launch): Promise<Chat> {
   const rulesFile = join(dir, 'devdash-rules.md')
   const rules = systemAppend(l)
   writeFileSync(rulesFile, rules, { mode: 0o600 })
-  const mcp: Parameters<Agent['sessionEnv']>[0]['mcp'] = {
-    devdash: { type: 'local', command: [process.execPath, join(PLUGIN_DIR, 'mcp', 'devdash.mjs')], environment: { DEVDASH_AGENT_SOCKET: process.env.DEVDASH_AGENT_SOCKET ?? '', DEVDASH_SESSION_ID: l.id } },
-  }
+  const mcp = sessionMcp(l, memoryOf(l))
   for (const [name, s] of Object.entries(tn?.mcpServers ?? {})) mcp[name] = { type: 'remote', url: (s as { url: string }).url }
   const hideSkills = (await sessionSkills(l.cwd).catch(() => null))?.hide
   const skillsDir = await skillsFolder(agent, dir, l.cwd, hideSkills)
@@ -369,7 +387,7 @@ async function startChat(l: Launch): Promise<Chat> {
     status: 'idle', pending: new Map(), guest: null, lastActive: Date.now(), queue: [], turn: false, lastTaken: 0,
     cost: null, model: l.model ?? null, config: [], fresh: !l.started, mcpNames: Object.keys(mcp), modes: null, replay: null, stopping: false, always: loadAlways(l.id), commands: agent.commands,
     quota: !!init.agentCapabilities?.quota, startedAt: Date.now(), authFailed: false, followUp: null,
-    teammate: false, ctx: null, compactedAt: 0, compactedHow: '', compactSteps: new Set(),
+    teammate: false, mem: memoryOf(l), ctx: null, compactedAt: 0, compactedHow: '', compactSteps: new Set(),
     childTranscriber: t, done: exited.then(() => {}),
   }
   const chat = c
@@ -872,13 +890,18 @@ async function runTurns(c: Chat) {
         const prompt = next.guest ? notACommand(toPrompt(next.content)) : toPrompt(next.content)
         // After a compaction, the owner's next message carries the session's working state (never a teammate's, nor a
         // command, which must stay first). Only in what the agent gets: DevDash's transcript keeps the message as sent.
-        const restore = next.owner && !commandText(next.content, c.commands) && !/^\s*\//.test(String(prompt[0]?.text ?? ''))
+        const command = !!commandText(next.content, c.commands) || /^\s*\//.test(String(prompt[0]?.text ?? ''))
+        const restore = next.owner && !command && restoreOn(c.mem)
           ? await ledger.restore(c.launch.id, transcriptFile(c.launch.id), true, true, next.uuid).catch(() => null) : null
         if (restore) prompt.unshift({ type: 'text', text: restore.text })
+        // A new session's first message: the owner's earlier pins for this project go in front (capture.ts startBrief).
+        const brief = startBrief({ id: c.launch.id, fresh: c.fresh, owner: next.owner, command, content: next.content, mem: c.mem, project: c.launch.project ?? null, cwd: c.launch.cwd })
+        if (brief) prompt.unshift({ type: 'text', text: brief })
         const r = await c.rpc.request<{ stopReason: string; usage?: Usage }>('session/prompt', { sessionId: c.sessionId, prompt })
         if (restore) delivered(c, restore)
         for (const t of c.children.values()) t.flush()
         c.t.end({ stopReason: r.stopReason, durationMs: Date.now() - started, costUsd: c.cost, usage: r.usage, fresh: c.fresh })
+        afterTurn(metaOf(c.launch), transcriptFile(c.launch.id), c.mem) // the member's memory: this turn, its commits, the session card
       } catch (err) {
         if (c.stopping) return void c.t.end({ stopReason: 'cancelled', durationMs: Date.now() - started, costUsd: c.cost, fresh: c.fresh })
         const msg = (err as Error).message
@@ -914,8 +937,11 @@ function delivered(c: Chat, r: { n: number; counts: ledger.Counts }) {
 export function memoryTarget(id: string): ledger.Target | null {
   if (!existsSync(transcriptFile(id))) return null
   const c = chats.get(id)
-  return { file: transcriptFile(id), teammate: !!c && (c.teammate || !!c.guest) }
+  // Not running: its launch (and so the member's choice) is gone; a transcript of DevDash's own in this home is theirs.
+  return { file: transcriptFile(id), teammate: !!c && (c.teammate || !!c.guest), memory: c?.mem ?? memoryOf({}), meta: c ? metaOf(c.launch) : { id, cwd: homedir() } }
 }
+const NAMES: Record<string, string> = { opencode: 'OpenCode', codex: 'Codex', antigravity: 'Antigravity' }
+const metaOf = (l: Launch): Meta => ({ id: l.id, title: titles.get(l.id) ?? l.title ?? null, cwd: l.cwd, project: l.project ?? null, agent: NAMES[l.harness ?? ''] ?? l.harness ?? null })
 
 function closed(c: Chat) {
   const id = c.launch.id
@@ -1103,9 +1129,7 @@ export const openCli = (l: Launch, cols: number, rows: number) => serial(l.id, a
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const rulesFile = join(dir, 'devdash-rules.md')
   writeFileSync(rulesFile, systemAppend(l), { mode: 0o600 })
-  const mcp: Parameters<Agent['sessionEnv']>[0]['mcp'] = {
-    devdash: { type: 'local', command: [process.execPath, join(PLUGIN_DIR, 'mcp', 'devdash.mjs')], environment: { DEVDASH_AGENT_SOCKET: process.env.DEVDASH_AGENT_SOCKET ?? '', DEVDASH_SESSION_ID: l.id } },
-  }
+  const mcp = sessionMcp(l, memoryOf(l))
   for (const [name, s] of Object.entries(tn?.mcpServers ?? {})) mcp[name] = { type: 'remote', url: (s as { url: string }).url }
   const hideSkills = (await sessionSkills(l.cwd).catch(() => null))?.hide
   await skillsFolder(agent, dir, l.cwd, hideSkills) // the same folder its conversation was started with, up to date

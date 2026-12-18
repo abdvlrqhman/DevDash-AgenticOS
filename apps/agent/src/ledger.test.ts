@@ -11,6 +11,7 @@ process.env.HOME = home
 const L = await import('./ledger.ts')
 const { memoryHooks, restoreInto, withChips } = await import('./claude.ts')
 const H = await import('./harness.ts')
+const M = await import('./memory-mode.ts')
 test.after(() => rmSync(home, { recursive: true, force: true }))
 
 // Lines shaped as Claude Code writes them (raw .jsonl), as sampled from real transcripts.
@@ -185,8 +186,9 @@ test('the memory tools answer only for the session calling, and keep the transcr
   const id = randomUUID()
   const file = join(home, `${id}.jsonl`)
   writeFileSync(file, transcript().map((l) => JSON.stringify(l)).join('\n') + '\n')
-  const owner = () => ({ file, teammate: false })
-  const mate = () => ({ file, teammate: true })
+  const memory = M.effective({ mode: 'devdash' })
+  const owner = () => ({ file, teammate: false, memory, meta: { id, cwd: '/srv/p' } })
+  const mate = () => ({ file, teammate: true, memory, meta: { id, cwd: '/srv/p' } })
   await assert.rejects(L.tool('mcp.session_state_get', '../../etc', {}, owner), /only inside a DevDash session/)
   await assert.rejects(L.tool('mcp.session_state_get', id, {}, () => null), /not running/)
   await assert.rejects(L.tool('mcp.memory_pin', id, { kind: 'wish', text: 'x' }, owner), /kind is one of/)

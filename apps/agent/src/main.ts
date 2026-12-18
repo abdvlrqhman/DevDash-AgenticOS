@@ -22,6 +22,11 @@ import { startSharedTools } from './shared-tools.ts'
 import * as files from './files.ts'
 import * as memory from './memory.ts'
 import * as ledger from './ledger.ts'
+import * as recall from './recall.ts'
+import { backfill } from './capture.ts'
+import { claudeMemDb, importClaudeMem } from './claude-mem-import.ts'
+import { claudeMemEnabled } from './memory-mode.ts'
+import { existsSync } from 'node:fs'
 import * as mentions from './mentions.ts'
 import { busy as projectBusy, ops as project } from './project.ts'
 import * as sqlite from './sqlite.ts'
@@ -251,6 +256,34 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'tailscale.up': (r) => tailscale.up(r),
   'tailscale.status': () => tailscale.status(),
   'tailscale.down': () => tailscale.down(),
+  // The member's own memory across sessions (recall.ts), for Account → Memory. The server asks only for the member themself.
+  'memory.status': () => ({ stats: recall.stats(), backfill: backfillJob, claudeMem: { enabled: claudeMemEnabled(), data: existsSync(claudeMemDb()) } }),
+  'memory.list': (r) => ({
+    items: recall.list(typeof r.q === 'string' ? r.q.slice(0, 300) : '', { kind: typeof r.kind === 'string' && r.kind ? r.kind : null, project: typeof r.project === 'string' && r.project ? r.project : null, limit: Number(r.limit) || 50 }),
+  }),
+  'memory.get': (r) => ({ text: recall.get([Number(r.id)]) }),
+  'memory.delete': (r) => ({ deleted: recall.remove(Number(r.id)) }),
+  'memory.clear': () => ({ deleted: recall.clear() }),
+  'memory.import': () => importClaudeMem(),
+  'memory.configure': (r) => {
+    const days = Number(r.retentionDays)
+    if (!Number.isInteger(days) || days < 7 || days > 3650) throw new Error('Retention is 7 to 3650 days.')
+    return { pruned: recall.prune(days) }
+  },
+  // Once, in the background, one transcript at a time: the agent keeps answering its sessions meanwhile.
+  'memory.backfill': (r) => {
+    if (backfillJob.running) return { started: false, backfill: backfillJob }
+    const days = Math.min(Math.max(Number(r.days) || 90, 1), 3650)
+    // Messages others sent in the member's sessions (the server knows): never read as the owner's words.
+    for (const o of Array.isArray(r.others) ? r.others as { session?: unknown; uuid?: unknown }[] : []) {
+      if (typeof o.session === 'string' && typeof o.uuid === 'string' && ledger.ID_RE.test(o.session)) ledger.sent(o.session, o.uuid, false)
+    }
+    backfillJob = { running: true, files: 0, entries: 0, error: null, at: Date.now() }
+    void backfill({ days, onFile: () => backfillJob.files++ })
+      .then((b) => { backfillJob = { ...backfillJob, running: false, entries: b.entries, at: Date.now() } })
+      .catch((err: Error) => { backfillJob = { ...backfillJob, running: false, error: err.message.slice(0, 300), at: Date.now() } })
+    return { started: true, backfill: backfillJob }
+  },
   // From the member's own processes (the `devdash` command): relayed to the server, which knows who this agent is.
   // The session's own memory (ledger.ts) is answered here: its transcript never leaves this agent.
   rpc: async (r) => {
@@ -260,6 +293,8 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
     return { result: await ledger.tool(method, p.sessionId, p.args ?? {}, (id) => harness.memoryTarget(id) ?? claude.memoryTarget(id)) }
   },
 }
+
+let backfillJob: { running: boolean; files: number; entries: number; error: string | null; at: number | null } = { running: false, files: 0, entries: 0, error: null, at: null }
 
 // Requests to the server over the event connection: {ev:'rpc', rpc, method, params} up, {rpc, result|error} back.
 const calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()

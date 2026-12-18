@@ -36,6 +36,7 @@ const HARMLESS = new Set([
   // The session's own memory: in a teammate's turn it leaves the owner's words out, or refuses (ledger.ts tool).
   'mcp__plugin_devdash_devdash__memory_pin', 'mcp__plugin_devdash_devdash__session_state_get',
   'mcp__plugin_devdash_devdash__transcript_search', 'mcp__plugin_devdash_devdash__transcript_expand',
+  'mcp__plugin_devdash_devdash__memory_search', 'mcp__plugin_devdash_devdash__memory_timeline', 'mcp__plugin_devdash_devdash__memory_get',
 ])
 /** File tools, and which of their inputs is a path. */
 const PATHS: Record<string, string[]> = {

@@ -9,6 +9,7 @@ import type { ProjectsService } from '../projects/service.ts'
 import type { LaunchStorage } from '../storage/service.ts'
 import type { User } from '../auth/repo.ts'
 import { claudeRepo, type Defaults, type Patch, type SessionRow, type SessionStatus, type TurnRow } from './repo.ts'
+import { launchMemory } from '../memory/routes.ts'
 
 export const PERMISSION_MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto'] as const
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -357,7 +358,11 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   }
   // Every launch also says whether the owner's Drive is connected: the agent sets up the remote and tells Claude about it.
   // `openToOthers`: the member's agent lets a teammate's turn into a Codex session only when its owner opened Codex.
-  const launch = (s: SessionRow) => ({ ...baseLaunch(s), storage: s.drive === 0 ? null : storageFor?.(s.owner_id) ?? null, ownerName: s.owner_name, openToOthers: !!s.owner_open })
+  // `memory`: the owner's memory choice, enforced by their agent at session start (memory/routes.ts launchMemory).
+  const launch = (s: SessionRow) => ({
+    ...baseLaunch(s), storage: s.drive === 0 ? null : storageFor?.(s.owner_id) ?? null, ownerName: s.owner_name, openToOthers: !!s.owner_open,
+    project: s.project_slug, memory: launchMemory(s.owner_memory, !!s.listed),
+  })
   // The owner, everyone while it's shared with the team, or the members it's shared with by name.
   // Shared, but never beyond its project's people: a private project's sessions stay inside it (projects/access.ts).
   const seesProject = (userId: number, projectId: number | null | undefined) => projects.access?.sees(userId, projectId) ?? true

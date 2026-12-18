@@ -9,6 +9,9 @@ import { open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
+import { capturePin, type Meta } from './capture.ts'
+import { allowed, ALL_TOOLS, type MemorySettings } from './memory-mode.ts'
+import * as recall from './recall.ts'
 
 export const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -22,7 +25,7 @@ const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim()
 export const strip = (t: string) => t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
   .replace(/^\s*<devdash-page\b[^>]*\/>\s*/, '').replace(/^\s*<devdash-voice\b[^>]*\/>\s*/, '').trim()
 
-const textOf = (content: unknown): string => typeof content === 'string' ? content
+export const textOf = (content: unknown): string => typeof content === 'string' ? content
   : Array.isArray(content) ? (content as Block[]).map((b) => (b.type === 'text' ? b.text ?? '' : '')).filter(Boolean).join('\n') : ''
 
 /**
@@ -69,8 +72,10 @@ export const emptyAcc = (): Acc => ({ owner: [], files: {}, plan: null, tasks: {
 const OWNER_KEEP = 40
 const OWNER_CLIP = 4000
 
+/** Ids of messages DevDash knows weren't typed by the owner: a set, or a live view of the session's (live: see live()). */
+export type Others = Pick<Set<string>, 'has'>
 /** Adds one transcript line to the ledger. `others`: ids of messages DevDash knows weren't typed by the owner. */
-export function fold(acc: Acc, line: Line, n: number, others: Set<string> = new Set()): Acc {
+export function fold(acc: Acc, line: Line, n: number, others: Others = new Set()): Acc {
   if (!line || line.isSidechain || line.parent_tool_use_id) return acc // subagents' own work
   if (line.type === 'system' && line.subtype === 'compact_boundary') acc.compactions++
   if (line.type === 'user' && line.isCompactSummary) acc.summary = clip(textOf(line.message?.content), 8000)
@@ -257,7 +262,7 @@ const parse = (raw: string): Line | null => { try { return raw ? JSON.parse(raw.
 type Tail = { offset: number; n: number; acc: Acc; job: Promise<unknown> }
 const tails = new Map<string, Tail>()
 /** The ledger of one transcript file, brought up to date by reading what was appended since last time. */
-export async function ledgerOf(file: string, others: Set<string> = new Set()): Promise<Acc> {
+export async function ledgerOf(file: string, others: Others = new Set()): Promise<Acc> {
   const t = tails.get(file) ?? { offset: 0, n: 0, acc: emptyAcc(), job: Promise.resolve() }
   tails.set(file, t)
   const next = t.job.catch(() => {}).then(async () => {
@@ -274,6 +279,11 @@ export async function ledgerOf(file: string, others: Set<string> = new Set()): P
   t.job = next
   await next
   return t.acc
+}
+
+/** Parsed lines from byte `from` (line number `n` before it) on, with where each ends: for memory capture (capture.ts). */
+export async function* linesFrom(file: string, from = 0, n = 0): AsyncGenerator<{ n: number; line: Line | null; end: number }> {
+  for await (const l of split(file, from, n)) yield { n: l.n, line: parse(l.raw), end: l.end }
 }
 
 /** Every line of a transcript with its number (search and expand read on demand). */
@@ -383,6 +393,8 @@ export type State = {
   /** Ids of messages in this session that someone other than the owner sent. */
   others: string[]
   chips: { at: string; counts: Counts }[]
+  /** The session's first message was seen: a session-start brief, if any, went with it (capture.ts startBrief). */
+  briefed?: boolean
 }
 const DIR = () => join(homedir(), '.local', 'share', 'devdash', 'sessions')
 const stateFile = (id: string) => join(DIR(), `${id}.memory.json`)
@@ -403,6 +415,11 @@ function save(id: string) {
   writeFileSync(tmp, JSON.stringify(states.get(id)), { mode: 0o600 })
   renameSync(tmp, stateFile(id))
 }
+/**
+ * The session's teammate message ids as they are when each line is read, not when the read was asked for: a read runs
+ * later than it's asked (queued, chunked), and a teammate's message appended meanwhile is marked by then (sent).
+ */
+export const live = (id: string): Others => ({ has: (u) => state(id).others.includes(u) })
 /** Forgets what's cached in memory (tests). */
 export const reset = () => { states.clear(); tails.clear() }
 
@@ -433,7 +450,7 @@ export function sent(id: string, uuid: string, byOwner: boolean | undefined) {
 /** The full ledger (session_state_get); `owner` false in a teammate's turn. */
 export async function full(id: string, file: string | null, owner: boolean) {
   const s = state(id)
-  const acc = file ? await ledgerOf(file, new Set(s.others)) : emptyAcc()
+  const acc = file ? await ledgerOf(file, live(id)) : emptyAcc()
   return render(acc, s.pins, { compact: false, owner, summary: s.summary }).text
 }
 
@@ -444,7 +461,7 @@ export async function full(id: string, file: string | null, owner: boolean) {
 export async function restore(id: string, file: string | null, owner: boolean, wrap = true, except?: string) {
   const s = state(id)
   if (s.seen <= s.restored) return null
-  const acc = file ? await ledgerOf(file, new Set(s.others)) : emptyAcc()
+  const acc = file ? await ledgerOf(file, live(id)) : emptyAcc()
   const r = render(except ? { ...acc, owner: acc.owner.filter((m) => m.uuid !== except) } : acc, s.pins, { compact: true, owner })
   return { text: reminder(r.text, wrap), counts: r.counts, n: s.seen }
 }
@@ -464,8 +481,17 @@ export function delivered(id: string, n: number, counts: Counts, how: string, ch
 export const partial = (id: string, counts: Counts) => log(id, `partial restore in a teammate's turn (${counts.files} files, ${counts.pins} pins); the owner's next message gets the rest`)
 
 export const KINDS = ['constraint', 'decision', 'dead_end', 'fact', 'plan'] as const
-/** memory_pin: validated here, at the boundary the model's input crosses. */
-export function pin(id: string, args: Record<string, unknown>, teammate: boolean) {
+/** Whether this is the session's first message: true once, then false (the brief goes with the first one only). */
+export function firstMessage(id: string) {
+  const s = state(id)
+  if (s.briefed) return false
+  s.briefed = true
+  save(id)
+  return true
+}
+
+/** memory_pin: validated here, at the boundary the model's input crosses. Returns the pin kept. */
+export function pin(id: string, args: Record<string, unknown>, teammate: boolean): Pin {
   const kind = String(args.kind ?? '')
   if (!(KINDS as readonly string[]).includes(kind)) throw new Error(`kind is one of ${KINDS.join(', ')}.`)
   const text = typeof args.text === 'string' ? oneLine(args.text) : ''
@@ -474,11 +500,19 @@ export function pin(id: string, args: Record<string, unknown>, teammate: boolean
   if (text.length > 500 || why.length > 300) throw new Error('Keep it short: text under 500 characters, why under 300.')
   const s = state(id)
   s.pins = s.pins.filter((p) => !(p.kind === kind && p.text === text))
-  s.pins.push({ kind, text, ...(why ? { why } : {}), at: new Date().toISOString(), ...(teammate ? { teammate: true as const } : {}) })
+  const p: Pin = { kind, text, ...(why ? { why } : {}), at: new Date().toISOString(), ...(teammate ? { teammate: true as const } : {}) }
+  s.pins.push(p)
   // 40 at most: the oldest that isn't a constraint goes first.
   if (s.pins.length > 40) s.pins.splice(Math.max(0, s.pins.findIndex((p) => p.kind !== 'constraint')), 1)
   save(id)
-  return `Pinned (${kind}). It comes back after a compaction, and in session_state_get.`
+  return p
+}
+/** A pin that no longer holds (memory_pin replaces): out of the session's own list too, so a restore doesn't bring it back. */
+export function unpin(id: string, kind: string, text: string) {
+  const s = state(id)
+  const before = s.pins.length
+  s.pins = s.pins.filter((p) => !(p.kind === kind && p.text === text))
+  if (s.pins.length !== before) save(id)
 }
 
 /** Remembers the latest compaction summary Claude Code wrote (its PostCompact hook): free, and gone from context next time. */
@@ -488,21 +522,72 @@ export function summary(id: string, text: unknown) {
   save(id)
 }
 
-/** Where a session's transcript is and whose turn it is, for the MCP tools (claude.ts / harness.ts memoryTarget). */
-export type Target = { file: string | null; teammate: boolean }
-export const LOCAL_TOOLS = new Set(['mcp.memory_pin', 'mcp.session_state_get', 'mcp.transcript_search', 'mcp.transcript_expand'])
-/** One of the memory MCP tools, answered here in the member's agent: only for the session calling it (its own id). */
+/**
+ * Where a session's transcript is, whose turn it is, the memory its member chose (memory-mode.ts) and what to file its
+ * memories under, for the MCP tools (claude.ts / harness.ts memoryTarget).
+ */
+export type Target = { file: string | null; teammate: boolean; memory: MemorySettings; meta: Meta }
+export const LOCAL_TOOLS = new Set(ALL_TOOLS.map((t) => `mcp.${t}`))
+const int = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v))
+const when = (v: unknown, what: string) => {
+  if (v === undefined || v === null || v === '') return null
+  const t = Date.parse(String(v))
+  if (Number.isNaN(t)) throw new Error(`${what}: give a date, as in 2026-12-01.`)
+  return t
+}
+/**
+ * One of the memory MCP tools, answered here in the member's agent, for the session calling it (its own id). The
+ * member's choice holds: a tool their memory setting leaves out is refused, even if an agent calls it anyway.
+ */
 export async function tool(method: string, sessionId: unknown, args: Record<string, unknown>, target: (id: string) => Target | null) {
   if (typeof sessionId !== 'string' || !ID_RE.test(sessionId)) throw new Error('This works only inside a DevDash session.')
   const t = target(sessionId)
   if (!t) throw new Error('This session is not running on this server.')
-  if (method === 'mcp.memory_pin') return pin(sessionId, args, t.teammate)
+  const name = method.replace(/^mcp\./, '')
+  if (!allowed(t.memory, name)) throw new Error(`${name} is off: the owner's memory setting (Agent setup → Memory) leaves it out of their sessions.`)
+  if (method === 'mcp.memory_pin') {
+    const replaces = int(args.replaces)
+    if (replaces !== undefined && t.teammate) throw new Error("Not in a teammate's turn: replacing a pin changes the owner's own memory. Pin it without replaces.")
+    if (replaces !== undefined && (!Number.isInteger(replaces) || replaces < 1)) throw new Error('replaces: the id of an earlier memory (#N, from memory_search).')
+    const old = replaces !== undefined ? recall.byId(replaces) : null
+    if (replaces !== undefined && (!old || old.superseded_by)) throw new Error(`No current memory #${replaces} to replace (memory_search lists their ids).`)
+    const p = pin(sessionId, args, t.teammate)
+    const id = capturePin(t.meta, p, replaces)
+    if (old?.kind === 'pin' && old.session_id === sessionId) unpin(sessionId, old.type, old.body.split('\nWhy: ')[0]!)
+    return `Pinned (${p.kind}) as memory #${id}${replaces ? `, replacing #${replaces}` : ''}. It comes back after a compaction, in session_state_get, and in later sessions here.`
+  }
   if (method === 'mcp.session_state_get') return full(sessionId, t.file, !t.teammate)
-  // The transcript holds the owner's own words: not for a teammate's turn (session_state_get leaves them out too).
-  if (t.teammate) throw new Error("Not in a teammate's turn: the transcript holds the owner's own conversation. session_state_get has the shared state.")
-  if (!t.file) throw new Error('This session has no transcript yet.')
-  if (method === 'mcp.transcript_search') return search(t.file, String(args.query ?? ''))
-  return expand(t.file, Number(args.from), args.to === undefined ? undefined : Number(args.to))
+  // The transcripts and the member's memory hold the owner's own words: not for a teammate's turn (session_state_get leaves them out too).
+  if (t.teammate) throw new Error("Not in a teammate's turn: this reads the owner's own conversations and memory. session_state_get has the shared state.")
+  if (method === 'mcp.memory_search') {
+    const q = String(args.query ?? '').trim()
+    if (q.length > 300) throw new Error('Keep the query under 300 characters.')
+    const hits = recall.search(q, {
+      project: typeof args.project === 'string' ? args.project : null, kind: typeof args.kind === 'string' ? args.kind : null,
+      since: when(args.since, 'since'), until: when(args.until, 'until'), file: typeof args.file === 'string' ? args.file : null, limit: int(args.limit) ?? 8,
+    })
+    if (!hits.length) return "Nothing found in the owner's earlier sessions. Try other words, or fewer filters."
+    return `${hits.length} from the owner's earlier sessions, best first (memory_get reads them in full, memory_timeline shows what came around one):\n${hits.map(recall.indexLine).join('\n')}`
+  }
+  if (method === 'mcp.memory_get') {
+    const ids = (Array.isArray(args.ids) ? args.ids : [args.ids ?? args.id]).map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    if (!ids.length) throw new Error('Give ids: the #N numbers memory_search lists.')
+    return recall.get(ids)
+  }
+  if (method === 'mcp.memory_timeline') {
+    const rows = recall.timeline(Number(args.id), int(args.before) ?? 3, int(args.after) ?? 3)
+    return rows.map((r) => `${r.id === Number(args.id) ? '→ ' : ''}${recall.indexLine(r)}`).join('\n')
+  }
+  if (method === 'mcp.transcript_search') {
+    if (!t.file) throw new Error('This session has no transcript yet.')
+    return search(t.file, String(args.query ?? ''))
+  }
+  // Another of the owner's own sessions: only a transcript in this member's own home (where target looks) is one.
+  const other = typeof args.session_id === 'string' && args.session_id !== sessionId ? args.session_id : null
+  if (other && !ID_RE.test(other)) throw new Error('session_id: a DevDash session id.')
+  const file = other ? target(other)?.file : t.file
+  if (!file) throw new Error(other ? "That isn't one of the owner's sessions on this server." : 'This session has no transcript yet.')
+  return expand(file, Number(args.from), args.to === undefined ? undefined : Number(args.to))
 }
 
 /**

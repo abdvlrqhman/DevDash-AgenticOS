@@ -17,6 +17,7 @@ import { CodeInput, ErrorAlert } from '../auth/LoginPage'
 import { NtfyPanel } from '../notifications/Ntfy'
 import { AvatarCropDialog } from './AvatarCrop'
 import { TokenUsage } from './TokenUsage'
+import { MemoryPanel, MemorySettingsCard } from './Memory'
 import { NotificationsPanel } from '../notifications/Notifications'
 import { GitHubConnection } from '../work/GitHub'
 import { voiceReturn } from '../voice/VoiceMode'
@@ -110,6 +111,10 @@ export function AccountPage() {
         <Panel title="Token usage" description="What your agents used, by agent, model, where it ran and project. Only you see yours.">
           <TokenUsage />
         </Panel>
+        <div id="memory" className="scroll-mt-4"><Panel title="Memory" description="What your sessions remember from earlier ones, on every agent. The same choice is in Agent setup.">
+          <MemorySettingsCard />
+          <MemoryPanel />
+        </Panel></div>
         <Panel title="Notifications" description="Choose what DevDash tells you about. These apply to all your devices.">
           <NotificationsPanel />
         </Panel>

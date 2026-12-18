@@ -51,13 +51,24 @@ const TOOLS = [
     inputSchema: obj({ id: { type: 'string', description: 'The session id.' } }, ['id']),
   },
   { name: 'services_list', description: "The long-running services on this server you can see (yours, and those in projects shared with you that their owner didn't make private), with ports and state. Start new ones with `devdash service add` in Bash.", inputSchema: obj({}) },
-  // This session's own memory, answered by the member's agent from the session's transcript (apps/agent/src/ledger.ts).
-  { name: 'memory_pin', description: 'Pin what must survive context compaction in this session: a hard constraint, a decision and why, a dead end, a fact, or the plan.', inputSchema: obj({ kind: { type: 'string', enum: ['constraint', 'decision', 'dead_end', 'fact', 'plan'] }, text: { type: 'string' }, why: { type: 'string' } }, ['kind', 'text']) },
+  // Memory, answered by the member's agent (apps/agent/src/ledger.ts, recall.ts): this session's state and transcript,
+  // and the member's own earlier sessions. Listed as the member chose (DEVDASH_MEMORY, below).
+  { name: 'memory_pin', description: "Pin what must survive compaction and reach later sessions here: a hard constraint, a decision and why, a dead end, a fact, the plan. replaces: id of a memory it supersedes.", inputSchema: obj({ kind: { type: 'string', enum: ['constraint', 'decision', 'dead_end', 'fact', 'plan'] }, text: { type: 'string' }, why: { type: 'string' }, replaces: { type: 'integer' } }, ['kind', 'text']) },
+  { name: 'memory_search', description: "Search the owner's earlier sessions on any agent (pins, what was done and why, commits). Gives short index lines with ids, best first; then memory_get.", inputSchema: obj({ query: { type: 'string' }, project: { type: 'string' }, kind: { type: 'string', description: 'pin, turn, commit, digest, import, or a type: decision, bugfix, feature…' }, since: { type: 'string', description: 'YYYY-MM-DD' }, until: { type: 'string' }, file: { type: 'string' }, limit: { type: 'integer' } }, ['query']) },
+  { name: 'memory_timeline', description: 'What came before and after one memory (memory_search id) in its session.', inputSchema: obj({ id: { type: 'integer' }, before: { type: 'integer' }, after: { type: 'integer' } }, ['id']) },
+  { name: 'memory_get', description: 'Memories in full, by the ids memory_search gave.', inputSchema: obj({ ids: { type: 'array', items: { type: 'integer' } } }, ['ids']) },
   { name: 'session_state_get', description: "This session's working state from its full transcript: the owner's messages, pins, plan, files touched, recent failures.", inputSchema: obj({}) },
   { name: 'transcript_search', description: "Search this session's full transcript, compacted turns included: text or /regex/. Gives line refs (#N) and snippets.", inputSchema: obj({ query: { type: 'string' } }, ['query']) },
-  { name: 'transcript_expand', description: "Lines of this session's transcript verbatim (clipped), by ref: from #N to #M.", inputSchema: obj({ from: { type: 'integer' }, to: { type: 'integer' } }, ['from']) },
+  { name: 'transcript_expand', description: "Lines of a transcript verbatim (clipped), by ref: from #N to #M. This session's, or another of the owner's (session_id, as memory_get shows).", inputSchema: obj({ from: { type: 'integer' }, to: { type: 'integer' }, session_id: { type: 'string' } }, ['from']) },
   { name: 'review_card_update', description: 'After you merge a dd/* branch into the default branch (or abandon it), close its "Ready to review" card so the founder doesn\'t see a card for work that already landed: status "merged" (pass merged_commit when you have it) or "dismissed" (give a short reason). Call this in the same step you merge a dd/* branch.', inputSchema: obj({ branch: { type: 'string', description: 'The dd/* branch of the card.' }, status: { type: 'string', enum: ['merged', 'dismissed'] }, reason: { type: 'string', description: 'For "dismissed": why, in a few words.' }, merged_commit: { type: 'string', description: 'The merge commit sha, if you have it.' } }, ['branch', 'status']) },
 ]
+
+// The member's memory choice for this session (apps/agent/src/memory-mode.ts toolsOf): all memory tools, only the
+// session's own state (what a compaction restore points to), or none. No tokens on a memory they turned off.
+const MEMORY_TOOLS = { all: ['memory_pin', 'memory_search', 'memory_timeline', 'memory_get', 'session_state_get', 'transcript_search', 'transcript_expand'], state: ['session_state_get', 'transcript_search', 'transcript_expand'], none: [] }
+const ALL_MEMORY = new Set(MEMORY_TOOLS.all)
+const memoryOn = new Set(MEMORY_TOOLS[process.env.DEVDASH_MEMORY] ?? MEMORY_TOOLS.all)
+const listed = (tools) => tools.filter((t) => !ALL_MEMORY.has(t.name) || memoryOn.has(t.name))
 
 function call(method, params) {
   return new Promise((resolve, reject) => {
@@ -94,9 +105,9 @@ const NET_TOOLS = [
 ]
 const netTools = () => call('mcp.net_here', { ...context, args: {} }).then((r) => (r?.available ? NET_TOOLS : []), () => [])
 
-let listed
-const tools = () => (listed ??= Promise.all([teamTools(call, context), deployTools(), netTools(), assistantTools(call, context), autopilotTools(call, context), delegationTools(call, context)])
-  .then(([team, deploy, net, assistant, autopilot, delegation]) => [...TOOLS, ...deploy, ...net, ...team, ...assistant, ...autopilot, ...delegation]))
+let cached
+const tools = () => (cached ??= Promise.all([teamTools(call, context), deployTools(), netTools(), assistantTools(call, context), autopilotTools(call, context), delegationTools(call, context)])
+  .then(([team, deploy, net, assistant, autopilot, delegation]) => [...listed(TOOLS), ...deploy, ...net, ...team, ...assistant, ...autopilot, ...delegation]))
 
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n')
 
