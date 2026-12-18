@@ -101,8 +101,10 @@ your agents are ready (installed and signed in; Claude Code counts), since deleg
 `delegation_read`, `delegation_message` and `delegation_stop`); DevDash starts a child session of yours in the same
 folder or a fresh worktree, and when the child's turn ends it posts the child's final reply into the parent's queue as a
 quoted report. A turn you type in the child yourself doesn't wake the parent: its reply goes along with the parent's
-next report, or its agent reads it; a failed or stopped turn reports either way. Each delegation shows as a card in the parent's conversation, with its live status and cost, and opens
-the child beside it, where you read it live and type to it; the child links back to its parent. You can also hand a task
+next report, or its agent reads it; a failed or stopped turn reports either way. Delegated sessions are sub-sessions of their parent: they stay out of your sessions list and show in the parent's agents
+bar above the message box, with the session's own subagents, their live status, how long they've run and their cost.
+A tap opens one beside the parent, where you read it live and type to it; anyone who can view the parent can watch
+them. You can also hand a task
 over yourself: type `@codex review the last commit` (or `@claude`, `@opencode`, `@antigravity`) in a message box.
 
 The rules are enforced on the server. Only your own sessions delegate, in your own turns (never a teammate's request,
@@ -112,6 +114,30 @@ answers it); Codex and Antigravity always ask unless you let automations use the
 Antigravity as a subagent from another harness; sharing your plan with other people they don't). Stopping or archiving a parent stops its running children. Limits: two levels deep,
 three delegated sessions running at once and five per session by default. All of it, plus routing hints that every session
 gets with its rules ("Reviews go to Codex; UI work to Claude Code"), is under *Delegation* on *Agent setup*.
+
+### Memory
+
+Agents forget. When a session's context fills up, the agent compacts it into a summary and most of the detail goes:
+your exact constraints, the files in flight, the plan, what already failed. DevDash keeps it for every agent, with no
+extra model calls and nothing heavy running on the server:
+
+- **After a compaction, the session gets its working state back**: your own messages word for word, the files it
+  touched, its latest plan, what failed, and anything it pinned. Claude Code gets it the moment it compacts, even in
+  the middle of a long run; Codex, Antigravity and OpenCode with your next message.
+- **Memory across sessions.** Each turn's closing reply, the files changed, commands and tests with their results,
+  errors and whether they were fixed, commits, pins and the agents' own compaction summaries go into a private store in
+  your home folder (SQLite with full-text search). Any of your agents can search it (`memory_search`,
+  `memory_timeline`, `memory_get`), pin a decision (`memory_pin`, which can replace an older one), and read back any of
+  your sessions word for word (`transcript_search`, `transcript_expand`). A new session starts with a short brief of
+  what you decided before in that project.
+- **Private and clean.** Secrets are stripped before anything is saved, nothing is shared with teammates, and none of
+  it works in a teammate's turn. *Account → Memory* lets you search it, delete one entry or everything, read in your
+  last 90 days of sessions, and import what claude-mem had kept.
+- **Your choice, enforced everywhere.** DevDash memory, claude-mem, both, or off, under *Agent setup* or *Account →
+  Memory*. The choice applies to every session on every agent; a memory system you turned off costs no tokens.
+
+On one member's real history, DevDash memory found the right answer in its top five for 15 of 20 recall questions,
+against 4 for claude-mem, which records only in Claude Code and uses your plan in the background to summarize.
 
 More agents that speak ACP (Gemini CLI, Goose and others) can follow: each one is an entry in
 [`apps/agent/src/harness.ts`](apps/agent/src/harness.ts).
@@ -247,7 +273,7 @@ Every session is a real coding agent, run as the member who started it.
 - **A worktree per session.** A session can get a fresh worktree on its own branch. When it's done, *Ready to review*
   shows the diff and opens a GitHub pull request or merges it on the server.
 - **Project instructions** apply to every new session in a project, like a Claude Project.
-- **Skills.** Add skills for Claude Code and OpenCode (Codex and Antigravity keep their own) under *More → Skills*, or for one project in its *Skills* tab, where each
+- **Skills.** Add skills for all four agents under *More → Skills*, or for one project in its *Skills* tab, where each
   change is a commit of its own in `.claude/skills`. Write them in DevDash, upload a `.zip` or `.skill`, or fetch them
   from a GitHub link. Uploads and links are reviewed first, with scripts and binaries marked, and nothing from a skill
   runs while it installs.
