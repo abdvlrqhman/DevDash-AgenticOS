@@ -110,8 +110,9 @@ over yourself: type `@codex review the last commit` (or `@claude`, `@opencode`, 
 The rules are enforced on the server. Only your own sessions delegate, in your own turns (never a teammate's request,
 never Hamasa or a team role). A child never runs with more permissions than its parent (plan < default < accept edits <
 auto < bypass). By default DevDash asks you to Allow or Deny each delegation in the parent's page (autopilot never
-answers it); Codex and Antigravity always ask unless you let automations use them (Google's terms allow calling
-Antigravity as a subagent from another harness; sharing your plan with other people they don't). Stopping or archiving a parent stops its running children. Limits: two levels deep,
+answers it); set it to *Start it* and every agent takes tasks at once, Codex and Antigravity included, since these are your own
+sessions on your own agents (Google's terms allow calling Antigravity as a subagent from another harness; sharing your
+plan with other people they don't). Stopping or archiving a parent stops its running children. Limits: two levels deep,
 three delegated sessions running at once and five per session by default. All of it, plus routing hints that every session
 gets with its rules ("Reviews go to Codex; UI work to Claude Code"), is under *Delegation* on *Agent setup*.
 

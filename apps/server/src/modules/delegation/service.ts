@@ -431,7 +431,7 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
         const listed = await claude.commands(user, h === def.harness ? def.profile : 'default', h).catch(() => ({ models: [] as unknown[] }))
         const models = (listed.models as { value?: string }[]).map((m) => m.value).filter((v): v is string => !!v).slice(0, 20)
         return {
-          agent: h, available: true, approval: set.ask || ownerOnly(h, opened) ? `${first} approves each one first` : 'starts right away',
+          agent: h, available: true, approval: set.ask ? `${first} approves each one first` : 'starts right away',
           permission_mode: childMode(s.permission_mode, def.permission_mode, h), ...(models.length ? { models } : {}),
         }
       }))
@@ -462,7 +462,7 @@ export function delegationService({ db, hub, agents, claude, notify, waitMs = WA
       if (notReady) throw new AppError(409, 'not_ready', notReady)
       // Codex and Antigravity run only by their owner's hand otherwise (claude/service.ts ownerOnly): each delegation is
       // theirs to allow, unless they opened that agent to automations (then their ask setting applies).
-      const d = open(user, s, set, { harness, model, task, worktree, title: clip(str(a.title) ?? task.split('\n')[0]!, 80), byHand: false, ask: set.ask || ownerOnly(harness, claude.opened(user.id)) })
+      const d = open(user, s, set, { harness, model, task, worktree, title: clip(str(a.title) ?? task.split('\n')[0]!, 80), byHand: false, ask: set.ask })
       if (d.state === 'asking') {
         publish(s.id)
         void notify(user.id, 'needs_you', {

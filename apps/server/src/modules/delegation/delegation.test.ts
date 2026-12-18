@@ -168,9 +168,9 @@ test("who may delegate: the owner's own session and turn, not Hamasa's, a team r
   await assert.rejects(t.call('delegate_task', 'p1', { agent: 'claude', task: 'x' }), /turned delegation off/)
 })
 
-test('targets: Codex and Antigravity only with Ann\'s Allow (even when automatic), and only agents she allows and that are ready', async () => {
+test('targets: only agents she allows and that are ready; with Ask me, Codex waits for her Allow', async () => {
   const t = setup({ waitMs: 50 })
-  t.set({ targets: ['claude', 'codex'] })
+  t.set({ targets: ['claude', 'codex'], ask: true })
   await assert.rejects(t.call('delegate_task', 'p1', { agent: 'antigravity', task: 'x' }), /doesn't let agents hand tasks to Antigravity/)
   await assert.rejects(t.call('delegate_task', 'p1', { agent: 'opencode', task: 'x' }), /doesn't let agents hand tasks to OpenCode/)
   t.ready.claude = false
@@ -180,7 +180,7 @@ test('targets: Codex and Antigravity only with Ann\'s Allow (even when automatic
   assert.match(avail.agents[2]!.approval!, /Ann approves each one first/)
   assert.deepEqual(avail.agents[2]!.models, ['sonnet'])
 
-  // ask is off, but Codex still waits for her: nobody answered within the wait, so the agent hears it's pending.
+  // She asks first: nobody answered within the wait, so the agent hears it's pending.
   const r = await t.call('delegate_task', 'p1', { agent: 'codex', task: 'Review the last commit' }) as { status: string }
   assert.equal(r.status, 'awaiting_approval')
   assert.equal(t.notified.at(-1)!.title, 'Claude wants to hand a task to Codex')
@@ -317,12 +317,17 @@ test("a child that waits on its own delegations doesn't report yet; a crash with
 test('Antigravity takes a task from another agent once Ann allows it on the card (Google allows it as a subagent)', async () => {
   const t = setup({ waitMs: 50 })
   t.set({ targets: ['antigravity'] })
+  // Start it: her own session handing work to her own Antigravity starts at once, as for any agent.
+  const auto = await t.call('delegate_task', 'p1', { agent: 'antigravity', task: 'Straight on' }) as { status: string; id: string }
+  assert.equal(auto.status, 'started')
+  assert.equal(t.row(auto.id).harness, 'antigravity')
+  t.set({ targets: ['antigravity'], ask: true })
   const r = await t.call('delegate_task', 'p1', { agent: 'antigravity', task: 'Try the new layout' }) as { status: string }
-  assert.equal(r.status, 'awaiting_approval', 'always asked, even when automatic')
-  const card = t.delegation.list(t.ann, 'p1').children[0]!
+  assert.equal(r.status, 'awaiting_approval', 'Ask me: the card first')
+  const card = t.delegation.list(t.ann, 'p1').children.find((d) => d.state === 'asking')!
   await t.delegation.decide(t.ann, card.id, true)
   await tick()
-  const started = t.delegation.list(t.ann, 'p1').children[0]!
+  const started = t.delegation.list(t.ann, 'p1').children.find((d) => d.id === card.id)!
   assert.equal(started.state, 'started')
   assert.equal(t.row(started.sessionId!).harness, 'antigravity')
   assert.match(t.textOf(t.sends(started.sessionId!)[0]!), /Try the new layout/)
@@ -479,7 +484,7 @@ test("a child woken by a job it started (claude/wake.ts) reports that turn's ans
   assert.match(t.textOf(t.sends('p1').at(-1)!), /Render finished: out\.mp4\./)
 })
 
-test('Codex and Antigravity opened to automations: delegations to them follow her ask setting; closed again, they wait for her Allow', async () => {
+test('Codex and Antigravity, opened to automations or not: delegations to them follow her ask setting', async () => {
   const t = setup({ waitMs: 50 })
   t.set()
   t.claude.setOpen(t.ann, 'codex', true)
@@ -496,7 +501,7 @@ test('Codex and Antigravity opened to automations: delegations to them follow he
   assert.equal((await t.call('delegate_task', 'p1', { agent: 'codex', task: 'Ask first' }) as { status: string }).status, 'awaiting_approval', 'her ask setting applies')
   t.set({ ask: false })
   t.claude.setOpen(t.ann, 'antigravity', false)
-  assert.equal((await t.call('delegate_task', 'p1', { agent: 'antigravity', task: 'Closed again' }) as { status: string }).status, 'awaiting_approval')
+  assert.equal((await t.call('delegate_task', 'p1', { agent: 'antigravity', task: 'Closed again' }) as { status: string }).status, 'started', 'her own sessions: her ask setting alone decides')
 })
 
 test("messages DevDash queued in a busy child each get their report: a follow-up behind the task, a grandchild's report mid-turn", async () => {

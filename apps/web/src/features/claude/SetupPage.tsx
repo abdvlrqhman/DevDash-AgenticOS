@@ -631,7 +631,7 @@ function DelegationCard({ agents, opened }: { agents: Agent[]; opened: string[] 
                 <ToggleGroupItem value="ask" className={`flex-1 ${pill}`}>Ask me</ToggleGroupItem>
                 <ToggleGroupItem value="auto" className={`flex-1 ${pill}`}>Start it</ToggleGroupItem>
               </ToggleGroup>
-              <FieldDescription>Asking shows Allow and Deny in the session that wants to delegate. Your own @agent never asks.</FieldDescription>
+              <FieldDescription>Asking shows Allow and Deny in the session that wants to delegate. Start it hands tasks over at once, to Codex and Antigravity too: they're your own sessions on your own agents. Your own @agent never asks.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel>Agents that can take tasks</FieldLabel>
