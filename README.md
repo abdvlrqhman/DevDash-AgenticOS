@@ -117,6 +117,11 @@ gets with its rules ("Reviews go to Codex; UI work to Claude Code"), is under *D
 
 ### Memory
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/memory-dark.png">
+  <img alt="Account → Memory with DevDash memory chosen, its options, and the search list with a pinned constraint opened and a replaced decision struck through; beside it, a phone session after a compaction, with the Memory restored chip and the agent keeping to the member's earlier rule" src=".github/assets/memory-light.png">
+</picture>
+
 Agents forget. When a session's context fills up, the agent compacts it into a summary and most of the detail goes:
 your exact constraints, the files in flight, the plan, what already failed. DevDash keeps it for every agent, with no
 extra model calls and nothing heavy running on the server:

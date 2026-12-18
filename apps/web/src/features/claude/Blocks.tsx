@@ -127,7 +127,7 @@ export const Blocks = memo(function Blocks({ blocks, senders, nested, live = tru
             return (
               <p key={b.key} className="py-1.5 text-center text-xs text-muted-foreground">
                 {b.text}
-                {b.chip && <span className="ml-2 rounded-full border px-2 py-0.5" title="DevDash gave the agent this session's working state back: your messages, pins, plan, files and what failed">{b.chip}</span>}
+                {b.chip && <span className="ml-2 inline-block rounded-full border px-2 py-0.5" title="DevDash gave the agent this session's working state back: your messages, pins, plan, files and what failed">{b.chip}</span>}
               </p>
             )
         } })()
