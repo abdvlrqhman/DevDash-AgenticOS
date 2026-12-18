@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, History, Search, Trash2 } from 'lucide-react'
+import { ChevronRight, Download, History, Search, Trash2 } from 'lucide-react'
 import { confirmAction } from '@/components/app/confirm'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -109,6 +109,8 @@ export function MemoryPanel() {
   const qc = useQueryClient()
   const [q, setQ] = useState('')
   const [kind, setKind] = useState('')
+  // A short list first: ten rows, more on demand; each row opens to the whole entry.
+  const [shown, setShown] = useState(10)
   const status = useQuery(memorySettingsQuery).data?.status
   const list = useQuery({
     queryKey: ['memory', 'list', q, kind],
@@ -137,35 +139,22 @@ export function MemoryPanel() {
       <div className="flex flex-col gap-2 sm:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input aria-label="Search your memory" placeholder="Search: a decision, a file, an error…" className="h-9 pl-9" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Input aria-label="Search your memory" placeholder="Search: a decision, a file, an error…" className="h-9 pl-9" value={q} onChange={(e) => { setQ(e.target.value); setShown(10) }} />
         </div>
       </div>
-      <ToggleGroup type="single" spacing={1} aria-label="Kind" value={kind} onValueChange={(v) => setKind(v ?? '')} className="w-full flex-wrap rounded-2xl bg-background p-1 sm:w-fit">
+      <ToggleGroup type="single" spacing={1} aria-label="Kind" value={kind} onValueChange={(v) => { setKind(v ?? ''); setShown(10) }} className="w-full flex-wrap rounded-2xl bg-background p-1 sm:w-fit">
         {KINDS.map((k) => <ToggleGroupItem key={k.value || 'all'} value={k.value} className="rounded-xl px-3">{k.label}</ToggleGroupItem>)}
       </ToggleGroup>
       <ErrorAlert error={list.error ?? remove.error ?? clear.error ?? importCm.error ?? backfill.error} />
       {list.isPending ? <Skeleton className="h-40 rounded-xl" /> : items.length === 0 ? (
         <p className="text-sm text-muted-foreground">{q || kind ? 'Nothing matches.' : 'Nothing yet. Your sessions add to it as they work; you can also read your earlier sessions in, below.'}</p>
       ) : (
-        <ul className={cn('flex flex-col divide-y divide-border rounded-xl bg-background', list.isPlaceholderData && 'opacity-60')}>
-          {items.map((m) => (
-            <li key={m.id} className="flex items-start gap-3 px-3 py-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
-                  <span className="font-medium text-foreground/80">{m.type}</span>
-                  <span>{when(m.at)}</span>
-                  {m.project && <span>{m.project}</span>}
-                  {m.sessionTitle && <span className="truncate">“{m.sessionTitle}”</span>}
-                  {m.superseded && <span>replaced</span>}
-                  {m.teammate && <span>in a teammate's turn</span>}
-                </div>
-                <div className={cn('text-sm font-medium break-words', m.superseded && 'text-muted-foreground line-through')}>{m.title}</div>
-                {m.snippet && m.snippet !== m.title && <div className="line-clamp-2 text-sm break-words text-muted-foreground">{m.snippet}</div>}
-              </div>
-              <Button size="icon-sm" variant="ghost" aria-label={`Delete memory ${m.id}`} disabled={remove.isPending} onClick={() => remove.mutate(m.id)}><Trash2 /></Button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className={cn('flex flex-col divide-y divide-border rounded-xl bg-background', list.isPlaceholderData && 'opacity-60')}>
+            {items.slice(0, shown).map((m) => <Row key={m.id} m={m} deleting={remove.isPending} onDelete={() => remove.mutate(m.id)} />)}
+          </ul>
+          {items.length > shown && <Button size="sm" variant="ghost" className="self-start" onClick={() => setShown((n) => n + 10)}>Show {Math.min(10, items.length - shown)} more</Button>}
+        </>
       )}
       <div className="flex flex-wrap gap-2">
         {status?.claudeMem.data && (
@@ -181,5 +170,37 @@ export function MemoryPanel() {
       </div>
       {b && !b.running && b.at && <p className="text-xs text-muted-foreground">{b.error ? `Reading sessions in stopped: ${b.error}` : `Read in ${b.files} sessions (${b.entries} memories).`}</p>}
     </div>
+  )
+}
+
+type Item = { id: number; type: string; at: number; project?: string | null; sessionTitle?: string | null; superseded?: boolean; teammate?: boolean; title: string; snippet?: string | null }
+
+/** One memory: a line (what, when, where) until opened; opened, the whole entry, fetched then. */
+function Row({ m, deleting, onDelete }: { m: Item; deleting: boolean; onDelete: () => void }) {
+  const [open, setOpen] = useState(false)
+  const full = useQuery({ queryKey: ['memory', 'item', m.id], queryFn: () => unwrap(api.api.memory[':id'].$get({ param: { id: String(m.id) } })), enabled: open, staleTime: 60_000 })
+  return (
+    <li className="flex items-start gap-1 px-1.5 py-1">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex min-w-0 flex-1 items-start gap-2 rounded-lg px-1.5 py-1.5 text-start hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+        <ChevronRight className={cn('mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
+        <span className="min-w-0 flex-1">
+          <span className={cn('block text-sm font-medium break-words', !open && 'truncate', m.superseded && 'text-muted-foreground line-through')}>{m.title}</span>
+          <span className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+            <span className="text-foreground/70">{m.type}</span>
+            <span>{when(m.at)}</span>
+            {m.project && <span>{m.project}</span>}
+            {open && m.sessionTitle && <span className="break-words">“{m.sessionTitle}”</span>}
+            {m.superseded && <span>replaced</span>}
+            {m.teammate && <span>in a teammate's turn</span>}
+          </span>
+          {open && (
+            full.isPending ? <Skeleton className="mt-2 h-12" />
+              : <span className="mt-2 block text-sm whitespace-pre-wrap break-words text-muted-foreground">{full.data?.text ?? m.snippet ?? ''}</span>
+          )}
+        </span>
+      </button>
+      <Button size="icon-sm" variant="ghost" className="mt-1" aria-label={`Delete memory ${m.id}`} disabled={deleting} onClick={onDelete}><Trash2 /></Button>
+    </li>
   )
 }
