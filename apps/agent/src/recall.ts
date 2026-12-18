@@ -49,17 +49,37 @@ create index if not exists memories_session on memories(session_id, created_at);
 create index if not exists memories_hash on memories(hash);
 create virtual table if not exists memories_fts using fts5(title, body, files, session_title, project,
   content='memories', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2');
-create trigger if not exists memories_ai after insert on memories begin
-  insert into memories_fts(rowid, title, body, files, session_title, project) values (new.id, new.title, new.body, new.files, new.session_title, new.project);
-end;
-create trigger if not exists memories_ad after delete on memories begin
-  insert into memories_fts(memories_fts, rowid, title, body, files, session_title, project) values ('delete', old.id, old.title, old.body, old.files, old.session_title, old.project);
-end;
-create trigger if not exists memories_au after update of title, body, files, session_title, project on memories begin
-  insert into memories_fts(memories_fts, rowid, title, body, files, session_title, project) values ('delete', old.id, old.title, old.body, old.files, old.session_title, old.project);
-  insert into memories_fts(rowid, title, body, files, session_title, project) values (new.id, new.title, new.body, new.files, new.session_title, new.project);
-end;
 create table if not exists meta (k text primary key, v text not null);`
+
+const FTS = 'title, body, files, session_title, project'
+const FTS_VERSION = '2' // 2: Arabic normalized (arabic())
+const normed = (row: string) => FTS.split(', ').map((c) => `ar_norm(${row}.${c})`).join(', ')
+const TRIGGERS = `
+create temp trigger memories_ai after insert on main.memories begin
+  insert into memories_fts(rowid, ${FTS}) values (new.id, ${normed('new')});
+end;
+create temp trigger memories_ad after delete on main.memories begin
+  insert into memories_fts(memories_fts, rowid, ${FTS}) values ('delete', old.id, ${normed('old')});
+end;
+create temp trigger memories_au after update of ${FTS} on main.memories begin
+  insert into memories_fts(memories_fts, rowid, ${FTS}) values ('delete', old.id, ${normed('old')});
+  insert into memories_fts(rowid, ${FTS}) values (new.id, ${normed('new')});
+end;`
+
+const TASHKEEL = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED\u0640]/g
+const PREFIXES = ['وال', 'بال', 'كال', 'فال', 'لل', 'ال', 'و', 'ف', 'ب', 'ل', 'ك']
+/**
+ * Arabic as indexed and searched (porter's stemming is for English): no tashkeel or tatweel, one alef, ى as ي, ة as ه,
+ * and a word's article or one-letter prefix off when four letters or more are left (الميموري, والميموري: ميموري). Word
+ * for word, so snippet() still finds the stored words. Other text as it is. Pure, tested.
+ * shortcut: tashkeel splits a stored word into several for the tokenizer, so a snippet of vowelled text can be off by a
+ * few words; strip it at store time too if vowelled text turns up.
+ */
+export function arabic(t: string): string {
+  if (!/[\u0600-\u06FF]/.test(t)) return t
+  return t.replace(TASHKEEL, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+    .replace(/[\u0621-\u064A]+/g, (w) => { const p = PREFIXES.find((x) => w.startsWith(x) && w.length - x.length >= 4); return p ? w.slice(p.length) : w })
+}
 
 export const dbPath = () => process.env.DEVDASH_MEMORY_DB || join(homedir(), '.local', 'share', 'devdash', 'memory.db')
 let db: DatabaseSync | null = null
@@ -73,7 +93,18 @@ function open(): DatabaseSync {
   closeSync(openSync(path, 'a', 0o600))
   db = new DatabaseSync(path)
   db.exec('pragma journal_mode = wal; pragma busy_timeout = 2000;')
+  db.function('ar_norm', { deterministic: true }, (t) => (typeof t === 'string' ? arabic(t) : t))
   db.exec(SCHEMA)
+  // The index takes the text through ar_norm, by triggers of this connection's own (temp ones: an older agent opening the
+  // file still writes, with triggers of its own, which this one then drops and indexes everything again).
+  const older = db.prepare("select 1 from sqlite_master where type = 'trigger' and name in ('memories_ai', 'memories_ad', 'memories_au')").get()
+  db.exec(`drop trigger if exists main.memories_ai; drop trigger if exists main.memories_ad; drop trigger if exists main.memories_au; ${TRIGGERS}`)
+  const v = (db.prepare("select v from meta where k = 'fts'").get() as { v: string } | undefined)?.v
+  if (older || v !== FTS_VERSION) {
+    db.exec(`begin; insert into memories_fts(memories_fts) values ('delete-all');
+      insert into memories_fts(rowid, ${FTS}) select id, ${normed('memories')} from memories;
+      insert into meta (k, v) values ('fts', '${FTS_VERSION}') on conflict(k) do update set v = excluded.v; commit;`)
+  }
   openPath = path
   return db
 }
@@ -82,7 +113,8 @@ export const close = () => { db?.close(); db = null; openPath = '' }
 
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t)
 const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim()
-export const tokens = (chars: number) => Math.ceil(chars / 4)
+/** About what a text costs in tokens: four characters to one in English, about two in Arabic (and other scripts). */
+export const tokens = (t: string) => Math.ceil((t.length + t.replace(/[\x00-\x7f]/g, '').length) / 4)
 
 /** Writes one entry (scrubbed here: the one way in), updating the one with the same key. Returns its id. */
 export function put(e: Entry): number {
@@ -97,7 +129,7 @@ export function put(e: Entry): number {
   d.prepare(`insert into memories (kind, type, title, body, session_id, session_title, project, cwd, agent, files, teammate, created_at, key, hash)
     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     on conflict(key) do update set type = excluded.type, title = excluded.title, body = excluded.body, session_title = excluded.session_title,
-      project = coalesce(excluded.project, project), files = excluded.files, hash = excluded.hash`)
+      project = coalesce(excluded.project, project), files = excluded.files, teammate = excluded.teammate, hash = excluded.hash`)
     .run(e.kind, e.type, title, body, e.sessionId ?? null, e.sessionTitle ? clip(oneLine(redact(e.sessionTitle)), 160) : null, e.project ?? null,
       e.cwd ?? null, e.agent ?? null, files, e.teammate ? 1 : 0, e.at ?? Date.now(), e.key, hash)
   return (d.prepare('select id from memories where key = ?').get(e.key) as { id: number }).id
@@ -110,6 +142,10 @@ export const has = (type: string, title: string, body: string) => {
   const hash = hashOf(type, clip(oneLine(redact(title)), 200), clip(redact(body).trim(), 8000))
   return !!open().prepare('select 1 from memories where hash = ?').get(hash)
 }
+
+/** A session's folder, project and agent on every entry of it (a backfill learned them from the server). */
+export const relabel = (sessionId: string, cwd: string, project: string | null, agent: string | null) =>
+  void open().prepare('update memories set cwd = ?, project = coalesce(?, project), agent = coalesce(?, agent) where session_id = ?').run(cwd, project, agent, sessionId)
 
 /** How many turns a session has recorded (its card says). */
 export const turnCount = (sessionId: string) => (open().prepare("select count(*) as n from memories where session_id = ? and kind = 'turn'").get(sessionId) as { n: number }).n
@@ -129,7 +165,7 @@ const STOP = new Set(('a an and are as at be but by did do does for from had has
   + 'these this to was we were what when where which who why will with you your us me my can could should would about into than after before').split(' '))
 /** Words of a model's or person's query, each quoted for MATCH ("1M", hyphens and quotes break the raw syntax). */
 export function terms(q: string): string[] {
-  const words = (q.toLowerCase().match(/[\p{L}\p{N}_][\p{L}\p{N}_.]*/gu) ?? []).map((w) => w.replace(/\.+$/, ''))
+  const words = (arabic(q.toLowerCase()).match(/[\p{L}\p{N}_][\p{L}\p{N}_.]*/gu) ?? []).map((w) => w.replace(/\.+$/, ''))
   const kept = words.filter((w) => w && !STOP.has(w))
   return [...new Set(kept.length ? kept : words)].slice(0, 12).map((w) => `"${w.replace(/"/g, '')}"`)
 }
@@ -137,10 +173,13 @@ export function terms(q: string): string[] {
 export type Filters = {
   project?: string | null; kind?: string | null; since?: number | null; until?: number | null; file?: string | null
   sessionId?: string | null; superseded?: boolean; limit?: number
+  /** Pins made in a teammate's turn too (not the owner's word: left out unless asked for). */
+  teammate?: boolean
 }
 const where = (f: Filters, args: (string | number)[]) => {
   const w: string[] = []
   if (!f.superseded) w.push('m.superseded_by is null')
+  if (!f.teammate) w.push("not (m.kind = 'pin' and m.teammate = 1)")
   if (f.project) { w.push('m.project = ?'); args.push(f.project) }
   if (f.kind) { w.push('(m.kind = ? or m.type = ?)'); args.push(f.kind, f.kind) }
   if (f.since) { w.push('m.created_at >= ?'); args.push(f.since) }
@@ -182,7 +221,7 @@ export function search(query: string, f: Filters = {}): Hit[] {
   const words = t.map((w) => w.slice(1, -1))
   const any = run(t.join(' OR '), all.map((h) => h.id), 100)
   const cover = (h: Hit) => {
-    const text = `${h.title}\n${h.body}\n${h.files}`.toLowerCase()
+    const text = arabic(`${h.title}\n${h.body}\n${h.files}`.toLowerCase())
     let n = 0
     // A word's stem, roughly as porter cuts it; a word of one or two letters ("C", "1M") whole.
     for (const w of words) if (new RegExp(`(^|[^\\p{L}\\p{N}])${esc(w.length > 4 ? w.slice(0, w.length - 2) : w)}${w.length <= 2 ? '(?![\\p{L}\\p{N}])' : ''}`, 'u').test(text)) n++
@@ -200,7 +239,7 @@ export const indexLine = (h: Row & { snippet?: string }) =>
   `#${h.id} ${day(h.created_at)} ${h.type}${h.kind === h.type ? '' : `/${h.kind}`}${h.teammate ? ' (teammate\'s turn)' : ''}`
   + `${h.session_title ? ` · "${clip(h.session_title, 36)}"` : ''}${h.project ? ` · ${h.project}` : ''}`
   + ` · ${clip(oneLine(h.title), 80)}${h.snippet && !h.title.includes(oneLine(h.snippet).slice(0, 30)) ? ` — ${clip(oneLine(h.snippet), 100)}` : ''}`
-  + ` (~${tokens(h.title.length + h.body.length)} tok)`
+  + ` (~${tokens(h.title + h.body)} tok)`
 
 /** Entries around one: the same session's, in order (or the same project's, when it has no session). */
 export function timeline(id: number, before = 3, after = 3): Row[] {
@@ -214,7 +253,7 @@ export function timeline(id: number, before = 3, after = 3): Row[] {
   return [...older.reverse(), a, ...newer]
 }
 
-/** Entries in full (at most 20, about 12k characters in all). */
+/** Entries in full (at most 20, about 12k characters in all; one alone up to the 8,000 a body keeps). */
 export function get(ids: number[]): string {
   const out: string[] = []
   let used = 0
@@ -223,7 +262,7 @@ export function get(ids: number[]): string {
     if (!r) { out.push(`#${id}: no such memory.`); continue }
     const text = `#${r.id} ${new Date(r.created_at).toISOString().slice(0, 16).replace('T', ' ')} ${r.type}/${r.kind}${r.teammate ? " (written in a teammate's turn, not the owner's word)" : ''}`
       + `${r.superseded_by ? ` (superseded by #${r.superseded_by})` : ''}\nSession: ${r.session_title ?? '?'}${r.session_id ? ` (${r.session_id})` : ''}`
-      + `${r.project ? ` · project ${r.project}` : ''}${r.agent ? ` · ${r.agent}` : ''}\n${r.title}\n${clip(r.body, 4000)}${r.files ? `\nFiles: ${r.files.split('\n').join(', ')}` : ''}`
+      + `${r.project ? ` · project ${r.project}` : ''}${r.agent ? ` · ${r.agent}` : ''}\n${r.title}\n${clip(r.body, 8000)}${r.files ? `\nFiles: ${r.files.split('\n').join(', ')}` : ''}`
     if (used + text.length > 12_000 && out.length) { out.push(`(stopped before #${id}: ask for the rest separately)`); break }
     out.push(text)
     used += text.length
@@ -239,7 +278,7 @@ const BRIEF_TYPES = ['constraint', 'decision', 'dead_end', 'fact']
  * The owner's current pins for this project (or folder), newest first, within ~300 tokens; null when there are none.
  * Never pins made in a teammate's turn.
  */
-export function brief(project: string | null, cwd: string, max = 1200): string | null {
+export function brief(project: string | null, cwd: string, max = 300): string | null {
   const rows = open().prepare(`select * from memories where kind = 'pin' and teammate = 0 and superseded_by is null
     and type in (${BRIEF_TYPES.map(() => '?').join(',')}) and (project = ? or cwd = ?) order by created_at desc limit 12`)
     .all(...BRIEF_TYPES, project ?? '', cwd) as Row[]
@@ -247,9 +286,9 @@ export function brief(project: string | null, cwd: string, max = 1200): string |
   let used = 0
   for (const r of rows) {
     const line = `- ${r.type} (#${r.id}, ${day(r.created_at)}): ${clip(r.body.split('\n')[0]!, 260)}`
-    if (used + line.length > max) break
+    if (used + tokens(line) > max) break
     lines.push(line)
-    used += line.length + 1
+    used += tokens(line)
   }
   if (!lines.length) return null
   return `<system-reminder>From your earlier sessions here (DevDash memory, private to the owner):\n${lines.join('\n')}\nmemory_search finds more from earlier sessions; memory_pin with replaces updates one that no longer holds.\n</system-reminder>`
@@ -257,7 +296,7 @@ export function brief(project: string | null, cwd: string, max = 1200): string |
 
 /** For Account → Memory: newest first, or best matches. */
 export function list(q: string, f: Filters & { offset?: number }) {
-  const hits = search(q, { ...f, superseded: true, limit: Math.min(f.limit ?? 50, 100) })
+  const hits = search(q, { ...f, superseded: true, teammate: true, limit: Math.min(f.limit ?? 50, 100) })
   return hits.map((h) => ({ id: h.id, kind: h.kind, type: h.type, title: h.title, snippet: clip(oneLine(h.snippet || h.body), 220), sessionId: h.session_id,
     sessionTitle: h.session_title, project: h.project, agent: h.agent, at: h.created_at, superseded: h.superseded_by !== null, teammate: !!h.teammate }))
 }
@@ -271,12 +310,15 @@ export function stats() {
 export const meta = (k: string) => (open().prepare('select v from meta where k = ?').get(k) as { v: string } | undefined)?.v ?? null
 export const setMeta = (k: string, v: string) => void open().prepare('insert into meta (k, v) values (?, ?) on conflict(k) do update set v = excluded.v').run(k, v)
 
-/** What retention removes: session cards, turns and compaction summaries older than `days`. Pins, commits and imports stay. */
+/**
+ * What retention removes: session cards, turns, compaction summaries and pins made in a teammate's turn older than `days`.
+ * The owner's pins, commits and imports stay.
+ */
 export const PRUNED = ['digest', 'turn', 'summary']
 export function prune(days: number, now = Date.now()) {
   const d = open()
   const cut = now - days * 86_400_000
-  const n = Number(d.prepare(`delete from memories where kind in (${PRUNED.map(() => '?').join(',')}) and created_at < ?`).run(...PRUNED, cut).changes)
+  const n = Number(d.prepare(`delete from memories where (kind in (${PRUNED.map(() => '?').join(',')}) or (kind = 'pin' and teammate = 1)) and created_at < ?`).run(...PRUNED, cut).changes)
   // A replaced entry outlives its retention only as long as what replaced it is kept.
   const s = Number(d.prepare('delete from memories where superseded_by is not null and valid_until < ? and kind <> ?').run(cut, 'pin').changes)
   setMeta('pruned_at', String(now))

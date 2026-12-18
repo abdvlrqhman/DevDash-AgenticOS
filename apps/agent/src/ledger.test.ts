@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 const home = mkdtempSync(join(tmpdir(), 'dd-ledger-'))
 process.env.HOME = home
 const L = await import('./ledger.ts')
-const { memoryHooks, restoreInto, withChips } = await import('./claude.ts')
+const { memoryHooks, restoreInto, unhooked, withChips } = await import('./claude.ts')
 const H = await import('./harness.ts')
 const M = await import('./memory-mode.ts')
 test.after(() => rmSync(home, { recursive: true, force: true }))
@@ -86,6 +86,20 @@ test('the injected ledger stays within its budget, newest messages first, and ke
   assert.ok(L.render(acc, pins, { compact: false, owner: true }).text.length > text.length * 3)
 })
 
+test('the budgets count tokens, so Arabic, which costs about twice as many per character, gets the same token target', async () => {
+  const R = await import('./recall.ts')
+  const ar = 'نريد صفحة تصدير الفواتير بسرعة عالية جدا '
+  assert.ok(R.tokens(ar.repeat(10)) >= 2 * R.tokens('make the invoice export page fast please '.repeat(10)) * 0.8)
+  const lines = [prompt('first', `الموجز: ${ar.repeat(5)}`)]
+  for (let i = 0; i < 60; i++) lines.push(prompt(`m${i}`, `رسالة ${i} ${ar.repeat(20)}`))
+  const pins: import('./ledger.ts').Pin[] = Array.from({ length: 30 }, (_, i) => ({ kind: 'constraint', text: `قاعدة ${i} ${ar.repeat(3)}`, at: '' }))
+  const text = L.reminder(L.render(foldAll(lines), pins, { compact: true, owner: true }).text)
+  assert.ok(R.tokens(text) < 1750, `about 1,500 tokens at most, was ~${R.tokens(text)}`)
+  assert.match(text, /- #1: "الموجز/, 'the opening message is kept')
+  const dense = L.render(foldAll([prompt('f', 'ب'.repeat(2000)), prompt('n', `${'ت'.repeat(2000)} the newest`)]), [], { compact: true, owner: true })
+  assert.equal(dense.counts.messages, 2, 'the newest message comes back however dense the opening')
+})
+
 test("in a teammate's turn the ledger has no owner messages and no summary", () => {
   const acc = foldAll(transcript())
   const { text, counts } = L.render(acc, [{ kind: 'decision', text: 'CSV first', at: '' }], { compact: false, owner: false, summary: 'Ann asked for…' })
@@ -136,7 +150,7 @@ test('a fall of the context by over a third, from a meaningful level, reads as a
 
 test("one compaction counts once: OpenCode's signal and the context's fall are the same one, and the signal resets the meter", () => {
   const id = randomUUID()
-  const c = { launch: { id, harness: 'opencode' } as never, ctx: 90_000 as number | null, compactedAt: 0, compactedHow: '', t: { flush() {} } as never }
+  const c = { launch: { id, harness: 'opencode' } as never, ctx: 90_000 as number | null, compactedAt: 0, compactedHow: '', t: { flush() {} } as never, mem: M.effective({ mode: 'devdash' }) }
   assert.equal(H.compacted(c, 'tokens'), true)
   assert.equal(H.compacted(c, 'signal'), false, 'the signal right after the fall: the same compaction')
   assert.equal(c.ctx, null, 'the meter starts afresh')
@@ -148,6 +162,28 @@ test("one compaction counts once: OpenCode's signal and the context's fall are t
   // Its note, for the web's chip, is in DevDash's transcript.
   const kept = readFileSync(join(home, '.local/share/devdash/sessions', `${id}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { subtype?: string })
   assert.deepEqual(kept.map((m) => m.subtype), ['compact_boundary', 'compact_boundary'])
+})
+
+test('with restore off a compaction is owed nothing, so turning restore on later replays none', async () => {
+  const off = M.effective({ mode: 'claude-mem', restore: false })
+  // OpenCode, Codex, Antigravity: the note is kept for the web, but no restore is owed.
+  const id = randomUUID()
+  const c = { launch: { id, harness: 'opencode' } as never, ctx: null, compactedAt: 0, compactedHow: '', t: { flush() {} } as never, mem: off }
+  assert.equal(H.compacted(c, 'signal'), true)
+  assert.equal(L.pending(id), false)
+  assert.equal(await L.restore(id, null, true), null)
+  // Claude Code: the hook doesn't run with restore off, and the compact_boundary fallback owes nothing either.
+  const cid = randomUUID()
+  assert.deepEqual(await memoryHooks(cid, () => null, () => false, () => {}, () => {}, { restore: false }).SessionStart[0]!.hooks[0]!({ source: 'compact' }), {})
+  unhooked(cid, 0, Date.now(), off)
+  assert.equal(L.pending(cid), false)
+  unhooked(cid, 0, Date.now(), M.effective({ mode: 'devdash' }))
+  assert.equal(L.pending(cid), true, 'with restore on the fallback counts it')
+  // A restore owed from before it was turned off is dropped while it runs off, not delivered once it's back on.
+  const l = { id: cid, cwd: join(home, 'none'), profile: 'default', permissionMode: 'default' as const, started: true, memory: { mode: 'claude-mem' as const, restore: false } }
+  const msg = { type: 'user' as const, message: { role: 'user' as const, content: [{ type: 'text', text: 'hi' }] }, parent_tool_use_id: null, session_id: cid }
+  assert.deepEqual(await restoreInto(l, msg as never, true), msg)
+  assert.equal(L.pending(cid), false)
 })
 
 test("Claude's SessionStart(compact) hook hands the ledger back at once; other starts and subagents get nothing", async () => {
@@ -214,6 +250,13 @@ test("transcript search and expand read this session's lines, compacted ones too
   assert.match(await L.search(file, 'nothing like this'), /No matches/)
   writeFileSync(file, `${JSON.stringify(prompt('x', `${'a'.repeat(40)}!`))}\n`)
   await assert.rejects(L.search(file, '/^(a+)+$/'), /took too long/)
+  // Where a regex matched is found inside the time limit too, never on the agent's own loop after it.
+  writeFileSync(file, transcript().map((l) => JSON.stringify(l)).join('\n') + '\n')
+  const own = String.prototype.search
+  let outside = 0
+  String.prototype.search = function (this: string, ...a: unknown[]) { outside++; return (own as (...x: unknown[]) => number).apply(this, a) } as typeof own
+  try { assert.match(await L.search(file, '/TypeError: \\w+/'), /#15 tool: \[result, error\] Exit code 1 TypeError/) } finally { String.prototype.search = own }
+  assert.equal(outside, 0)
   writeFileSync(file, transcript().map((l) => JSON.stringify(l)).join('\n') + '\n')
   const lines = await L.expand(file, 14, 15)
   assert.match(lines, /#14 assistant:\n\[Bash\] \{"command":"npm test -- --grep export"\}/)

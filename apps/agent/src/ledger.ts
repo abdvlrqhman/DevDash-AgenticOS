@@ -4,7 +4,8 @@
 // never leaves this process), adds what the agent pinned, and decides when to hand it back. claude.ts and harness.ts
 // detect compactions and inject; main.ts answers the MCP tools (memory_pin, session_state_get, transcript_search/expand).
 // Claude Code's `.jsonl` and DevDash's own ACP transcripts are both Claude-shaped, so one reducer reads both.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -159,18 +160,20 @@ export type Counts = { messages: number; pins: number; files: number; plan: bool
  * which retells them).
  */
 export function render(acc: Acc, pins: Pin[], o: { compact: boolean; owner: boolean; summary?: string | null }): { text: string; counts: Counts } {
+  // Sections' budgets in tokens (recall.tokens: Arabic costs about twice what English does per character); an item's clip in characters.
   const B = o.compact
-    ? { pins: 1500, owner: 2400, each: 700, first: 500, plan: 800, planItem: 140, files: 700, fileCount: 15, errors: 500, error: 120, errorCount: 5 }
-    : { pins: 8000, owner: 24_000, each: 2000, first: 2000, plan: 6000, planItem: 400, files: 6000, fileCount: 80, errors: 4000, error: 300, errorCount: 10 }
+    ? { pins: 375, owner: 600, each: 700, first: 500, plan: 200, planItem: 140, files: 175, fileCount: 15, errors: 125, error: 120, errorCount: 5 }
+    : { pins: 2000, owner: 6000, each: 2000, first: 2000, plan: 1500, planItem: 400, files: 1500, fileCount: 80, errors: 1000, error: 300, errorCount: 10 }
+  const tok = recall.tokens
   const out: string[] = []
   const counts: Counts = { messages: 0, pins: 0, files: 0, plan: false, failures: 0 }
   const section = (title: string, items: string[], budget: number) => {
     const kept: string[] = []
     let used = 0
     for (const it of items) {
-      if (used + it.length > budget && kept.length) break
+      if (used + tok(it) > budget && kept.length) break
       kept.push(it)
-      used += it.length + 1
+      used += tok(it)
     }
     if (kept.length) out.push(title, ...kept)
     return kept.length
@@ -183,11 +186,11 @@ export function render(acc: Acc, pins: Pin[], o: { compact: boolean; owner: bool
     const firstLine = quote(first!, B.first)
     const items = rest.reverse().map((m) => quote(m, B.each))
     const kept: string[] = []
-    let used = firstLine.length
+    let used = tok(firstLine)
     for (const it of items) {
-      if (used + it.length > B.owner) break
+      if (used + tok(it) > B.owner && kept.length) break // the newest always
       kept.push(it)
-      used += it.length + 1
+      used += tok(it)
     }
     out.push("The owner's own messages in this session, newest first, verbatim (long ones clipped; the first is the session's opening):", ...kept, firstLine)
     counts.messages = kept.length + 1
@@ -202,7 +205,7 @@ export function render(acc: Acc, pins: Pin[], o: { compact: boolean; owner: bool
   if (files.length) {
     const kept: string[] = []
     let used = 0
-    for (const f of files) { if (used + f.length > B.files) break; kept.push(f); used += f.length + 2 }
+    for (const f of files) { if (used + tok(f) > B.files) break; kept.push(f); used += tok(f) }
     out.push(`Files touched, latest first: ${kept.join('; ')}`)
     counts.files = kept.length
   }
@@ -332,20 +335,20 @@ export async function search(file: string, query: string, limit = 20): Promise<s
   let batch: { n: number; who: string; text: string }[] = []
   const flush = () => {
     if (!batch.length) return
-    let found: number[]
+    // Each match as [line in the batch, where in it]; a regex's both inside the time limit.
+    let found: [number, number][]
     if (re) {
       const left = deadline - Date.now()
       if (left <= 0) throw new Error('That regular expression took too long. Try plain text or a simpler pattern.')
       try {
-        found = vm.runInNewContext('texts.map((t, i) => (re.test(t) ? i : -1)).filter((i) => i >= 0)', { texts: batch.map((b) => b.text), re }, { timeout: left }) as number[]
+        found = vm.runInNewContext('texts.flatMap((t, i) => { const at = t.search(re); return at >= 0 ? [[i, at]] : [] })', { texts: batch.map((b) => b.text), re }, { timeout: left }) as [number, number][]
       } catch {
         throw new Error('That regular expression took too long. Try plain text or a simpler pattern.')
       }
-    } else found = batch.flatMap((b, i) => (b.text.toLowerCase().includes(q.toLowerCase()) ? [i] : []))
-    for (const i of found) {
+    } else found = batch.flatMap((b, i) => { const at = b.text.toLowerCase().indexOf(q.toLowerCase()); return at >= 0 ? [[i, at] as [number, number]] : [] })
+    for (const [i, at] of found) {
       const b = batch[i]!
       total++
-      const at = re ? Math.max(0, b.text.search(re)) : b.text.toLowerCase().indexOf(q.toLowerCase())
       const from = Math.max(0, at - 80)
       hits.push(`#${b.n} ${b.who}: ${from ? '…' : ''}${oneLine(b.text.slice(from, at + 160))}${at + 160 < b.text.length ? '…' : ''}`)
       if (hits.length > limit) hits.shift() // the newest matches are kept
@@ -426,12 +429,23 @@ export const reset = () => { states.clear(); tails.clear() }
 export const pending = (id: string) => { const s = state(id); return s.seen > s.restored }
 const log = (id: string, what: string) => console.log(`memory [${id.slice(0, 8)}] ${what}`)
 
-/** A compaction happened (`how`: what said so). Counted once per compaction; the callers dedupe their own signals. */
-export function compacted(id: string, how: string) {
+/**
+ * A compaction happened (`how`: what said so). Counted once per compaction; the callers dedupe their own signals.
+ * `restore`: the session's restore setting. Off, no restore is owed for it, so turning restore on later replays none.
+ */
+export function compacted(id: string, how: string, restore = true) {
   const s = state(id)
   s.seen++
+  if (!restore) s.restored = s.seen
   save(id)
-  log(id, `compaction detected (${how}); ${s.seen - s.restored} restore pending`)
+  log(id, `compaction detected (${how}); ${restore ? `${s.seen - s.restored} restore pending` : 'restore is off'}`)
+}
+/** The session runs with restore off: a restore still owed from before is dropped, not delivered once it's on again. */
+export function settle(id: string) {
+  const s = state(id)
+  if (s.seen <= s.restored) return
+  s.restored = s.seen
+  save(id)
 }
 
 /**
@@ -490,6 +504,7 @@ export function firstMessage(id: string) {
   return true
 }
 
+const TEAMMATE_PINS = 10
 /** memory_pin: validated here, at the boundary the model's input crosses. Returns the pin kept. */
 export function pin(id: string, args: Record<string, unknown>, teammate: boolean): Pin {
   const kind = String(args.kind ?? '')
@@ -499,20 +514,52 @@ export function pin(id: string, args: Record<string, unknown>, teammate: boolean
   if (!text) throw new Error('Give the text to pin.')
   if (text.length > 500 || why.length > 300) throw new Error('Keep it short: text under 500 characters, why under 300.')
   const s = state(id)
+  // A teammate's turn never takes over a pin of the owner's: pinning the same again leaves it theirs.
+  const owners = teammate ? s.pins.find((p) => !p.teammate && p.kind === kind && p.text === text) : undefined
+  if (owners) return owners
   s.pins = s.pins.filter((p) => !(p.kind === kind && p.text === text))
   const p: Pin = { kind, text, ...(why ? { why } : {}), at: new Date().toISOString(), ...(teammate ? { teammate: true as const } : {}) }
   s.pins.push(p)
-  // 40 at most: the oldest that isn't a constraint goes first.
-  if (s.pins.length > 40) s.pins.splice(Math.max(0, s.pins.findIndex((p) => p.kind !== 'constraint')), 1)
+  // The owner's 40 at most, the oldest that isn't a constraint first; a teammate's turns' 10 apart, never one of the owner's.
+  const same = (q: Pin) => !q.teammate === !teammate
+  if (s.pins.filter(same).length > (teammate ? TEAMMATE_PINS : 40)) {
+    const i = s.pins.findIndex((q) => same(q) && (teammate || q.kind !== 'constraint'))
+    s.pins.splice(i >= 0 ? i : s.pins.findIndex(same), 1)
+  }
   save(id)
   return p
 }
-/** A pin that no longer holds (memory_pin replaces): out of the session's own list too, so a restore doesn't bring it back. */
-export function unpin(id: string, kind: string, text: string) {
-  const s = state(id)
+/**
+ * A pin out of its session's own list, by its memory key (capture.ts capturePin: the session, the kind and its raw text's
+ * hash; the stored text is scrubbed, so it can differ): replaced, or deleted in Account → Memory, it doesn't come back
+ * in a restore, session_state_get or a backfill.
+ */
+export function forget(key: string) {
+  const m = /^pin:([0-9a-f-]{36}):([a-z_]+):([0-9a-f]{40})$/.exec(key)
+  if (!m || !ID_RE.test(m[1]!)) return
+  const s = state(m[1]!)
   const before = s.pins.length
-  s.pins = s.pins.filter((p) => !(p.kind === kind && p.text === text))
-  if (s.pins.length !== before) save(id)
+  s.pins = s.pins.filter((p) => !(p.kind === m[2] && createHash('sha1').update(p.text).digest('hex') === m[3]))
+  if (s.pins.length !== before) save(m[1]!)
+}
+/** Account → Memory's delete: out of the member's store, and a pin out of its session's list too. */
+export function removeMemory(id: number) {
+  const r = recall.byId(id)
+  const deleted = recall.remove(id)
+  if (r?.kind === 'pin') forget(r.key)
+  return deleted
+}
+/** Account → Memory's Delete all: the store, and every pin in every session's list (the compaction counts stay). */
+export function clearMemory() {
+  let files: string[] = []
+  try { files = readdirSync(DIR()).filter((f) => f.endsWith('.memory.json')) } catch { /* none yet */ }
+  for (const f of files) {
+    const id = f.slice(0, -'.memory.json'.length)
+    if (!ID_RE.test(id)) continue
+    const s = state(id)
+    if (s.pins.length) { s.pins = []; save(id) }
+  }
+  return recall.clear()
 }
 
 /** Remembers the latest compaction summary Claude Code wrote (its PostCompact hook): free, and gone from context next time. */
@@ -527,7 +574,9 @@ export function summary(id: string, text: unknown) {
  * memories under, for the MCP tools (claude.ts / harness.ts memoryTarget).
  */
 export type Target = { file: string | null; teammate: boolean; memory: MemorySettings; meta: Meta }
-export const LOCAL_TOOLS = new Set(ALL_TOOLS.map((t) => `mcp.${t}`))
+/** claude-mem's recall on the other agents asks this before each call (claude-mem-recall.mjs): see tool(). */
+export const CLAUDE_MEM_CHECK = 'mcp.claude_mem_recall'
+export const LOCAL_TOOLS = new Set([...ALL_TOOLS.map((t) => `mcp.${t}`), CLAUDE_MEM_CHECK])
 const int = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v))
 const when = (v: unknown, what: string) => {
   if (v === undefined || v === null || v === '') return null
@@ -543,6 +592,12 @@ export async function tool(method: string, sessionId: unknown, args: Record<stri
   if (typeof sessionId !== 'string' || !ID_RE.test(sessionId)) throw new Error('This works only inside a DevDash session.')
   const t = target(sessionId)
   if (!t) throw new Error('This session is not running on this server.')
+  // claude-mem holds the owner's own memory, across projects. Its MCP server stays attached for the session's life, and
+  // a teammate (full access too, which no gate stops) may send in it at any point: so each of its calls asks here first.
+  if (method === CLAUDE_MEM_CHECK) {
+    if (t.teammate) throw new Error("Not in a teammate's turn: claude-mem holds the owner's own memory.")
+    return 'ok'
+  }
   const name = method.replace(/^mcp\./, '')
   if (!allowed(t.memory, name)) throw new Error(`${name} is off: the owner's memory setting (Agent setup → Memory) leaves it out of their sessions.`)
   if (method === 'mcp.memory_pin') {
@@ -553,7 +608,7 @@ export async function tool(method: string, sessionId: unknown, args: Record<stri
     if (replaces !== undefined && (!old || old.superseded_by)) throw new Error(`No current memory #${replaces} to replace (memory_search lists their ids).`)
     const p = pin(sessionId, args, t.teammate)
     const id = capturePin(t.meta, p, replaces)
-    if (old?.kind === 'pin' && old.session_id === sessionId) unpin(sessionId, old.type, old.body.split('\nWhy: ')[0]!)
+    if (old?.kind === 'pin' && old.session_id === sessionId) forget(old.key)
     return `Pinned (${p.kind}) as memory #${id}${replaces ? `, replacing #${replaces}` : ''}. It comes back after a compaction, in session_state_get, and in later sessions here.`
   }
   if (method === 'mcp.session_state_get') return full(sessionId, t.file, !t.teammate)
@@ -565,6 +620,7 @@ export async function tool(method: string, sessionId: unknown, args: Record<stri
     const hits = recall.search(q, {
       project: typeof args.project === 'string' ? args.project : null, kind: typeof args.kind === 'string' ? args.kind : null,
       since: when(args.since, 'since'), until: when(args.until, 'until'), file: typeof args.file === 'string' ? args.file : null, limit: int(args.limit) ?? 8,
+      teammate: args.teammate === true,
     })
     if (!hits.length) return "Nothing found in the owner's earlier sessions. Try other words, or fewer filters."
     return `${hits.length} from the owner's earlier sessions, best first (memory_get reads them in full, memory_timeline shows what came around one):\n${hits.map(recall.indexLine).join('\n')}`

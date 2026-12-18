@@ -89,7 +89,7 @@ export function MemorySettingsCard() {
             <ToggleGroup type="single" spacing={1} aria-labelledby="mem-keep" value={String(s.retentionDays)} disabled={save.isPending} onValueChange={(v) => v && set({ retentionDays: Number(v) })} className={track}>
               {[30, 90, 180, 365].map((d) => <ToggleGroupItem key={d} value={String(d)} className={pill}>{d === 365 ? 'A year' : `${d} days`}</ToggleGroupItem>)}
             </ToggleGroup>
-            <FieldDescription>Pins, commits and imported memories are kept until you delete them.</FieldDescription>
+            <FieldDescription>Your pins, commits and imported memories are kept until you delete them. Pins made in a teammate’s turn go with the turns.</FieldDescription>
           </Field>
         </>}
         <ErrorAlert error={save.error} />

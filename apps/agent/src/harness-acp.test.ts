@@ -75,6 +75,9 @@ test('a Chat turn: the shell call is asked as Bash, "Always allow" keeps the nex
     ['user', 'text'], ['assistant', 'Bash'], ['user', 'tool_result'], ['assistant', 'text'],
     ['user', 'text'], ['assistant', 'Bash'], ['user', 'tool_result'], ['assistant', 'text'],
   ])
+  // Each line says its folder and agent, for a backfill of the member's memory later (capture.ts metaOf).
+  const lines = readFileSync(join(dir, '.local', 'share', 'devdash', 'sessions', `${l.id}.jsonl`), 'utf8').trim().split('\n').map((x) => JSON.parse(x) as { cwd?: string; agent?: string })
+  assert.ok(lines.length >= 8 && lines.every((x) => x.cwd === dir && x.agent === 'OpenCode'))
   await H.stop(l.id)
 })
 
@@ -709,6 +712,10 @@ test("after a compaction the owner's next message carries the session's state, o
   await turn(l, '/compact', owner)
   // A teammate writes first (full access: no guest note, but not the owner): nothing of Ann's goes into their turn.
   await turn(l, 'what next?', { owner: false })
+  // Their turn counts as a teammate's for the owner's memory, claude-mem's recall included (ledger.ts tool).
+  assert.equal(H.memoryTarget(l.id)!.teammate, true)
+  const { tool } = await import('./ledger.ts')
+  await assert.rejects(tool('mcp.claude_mem_recall', l.id, {}, H.memoryTarget), /teammate's turn/)
   await turn(l, 'carry on', owner)
   await turn(l, 'and then?', owner)
   const prompts = received().filter((m) => m.method === 'session/prompt').map((m) => (m.params!.prompt as { text?: string }[]).map((b) => b.text).join('\n'))

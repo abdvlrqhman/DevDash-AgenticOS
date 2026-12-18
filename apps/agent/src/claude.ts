@@ -366,6 +366,14 @@ export function memoryHooks(id: string, file: () => string | null, teammate: () 
   }
 }
 
+/**
+ * A compact_boundary no SessionStart(compact) hook ran near (`hookAt`, `at`: when each was seen): counted here, so the
+ * owner's next message restores. With restore off (the hook doesn't run then) nothing is owed. Tested.
+ */
+export function unhooked(id: string, hookAt: number, at: number, mem: MemorySettings) {
+  if (Math.abs(hookAt - at) > 60_000) ledger.compacted(id, 'claude compact_boundary, no hook ran', restoreOn(mem))
+}
+
 /** The chip on the compaction note: live now, and from the state file on reload (history). */
 function emitChip(id: string, counts: ledger.Counts, at = new Date().toISOString()) {
   emit({ ev: 'claude.msg', id, msg: chipMsg(counts, at) })
@@ -381,6 +389,7 @@ export async function restoreInto(l: Launch, m: SDKUserMessage, owner: boolean):
   const mem = memoryOf(l)
   // A new session's first message: the owner's earlier pins for this project go in front (capture.ts startBrief).
   const brief = startBrief({ id: l.id, fresh: !l.started, owner, command, content, mem, project: l.project ?? null, cwd: l.cwd })
+  if (!restoreOn(mem)) ledger.settle(l.id)
   const r = owner && !command && restoreOn(mem) && ledger.pending(l.id) ? await ledger.restore(l.id, memoryFile(l), true) : null
   if (r) {
     ledger.delivered(l.id, r.n, r.counts, 'claude next message', true)
@@ -558,7 +567,7 @@ async function pump(c: Chat) {
         // The SessionStart(compact) hook counts and restores (ledger.ts). Should it not run, the owner's next message does.
         console.log(`memory [${id.slice(0, 8)}] claude compact_boundary (${(msg as { compact_metadata?: { trigger?: string } }).compact_metadata?.trigger ?? '?'})`)
         const at = Date.now()
-        setTimeout(() => { if (Math.abs((c.hookAt ?? 0) - at) > 60_000) ledger.compacted(id, 'claude compact_boundary, no hook ran') }, 30_000).unref()
+        setTimeout(() => unhooked(id, c.hookAt ?? 0, at, c.mem), 30_000).unref()
       } else if (msg.type === 'system' && msg.subtype === 'init') {
         void c.q.supportedCommands().then((v) => commandCache.set(c.launch.profile, v), () => {})
         void c.q.supportedModels().then((v) => modelCache.set(c.launch.profile, v), () => {})

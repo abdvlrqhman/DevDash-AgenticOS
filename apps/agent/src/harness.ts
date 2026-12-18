@@ -14,7 +14,7 @@ import {
   type From, type Guest, type HistoryMessage, type Launch, type Pending, type Status, type Took,
 } from './claude.ts'
 import * as ledger from './ledger.ts'
-import { afterTurn, startBrief, type Meta } from './capture.ts'
+import { afterTurn, agentName, startBrief, type Meta } from './capture.ts'
 import { claudeMemOn, restoreOn, toolsOf, type MemorySettings } from './memory-mode.ts'
 import { searchServer } from './memory.ts'
 import { guestMay } from './guest.ts'
@@ -194,11 +194,13 @@ function readTranscript(id: string): (HistoryMessage & { timestamp?: string })[]
   }
   return out
 }
-function keep(id: string, msgs: Record<string, unknown>[]) {
+/** Each line says its folder and agent, as Claude Code's say their folder: a backfill reads them (capture.ts metaOf). */
+function keep(l: Pick<Launch, 'id' | 'cwd' | 'harness'>, msgs: Record<string, unknown>[]) {
   if (!msgs.length) return
   mkdirSync(DIR(), { recursive: true, mode: 0o700 })
   const at = new Date().toISOString()
-  appendFileSync(transcriptFile(id), msgs.map((m) => `${JSON.stringify({ ...m, timestamp: m.timestamp ?? at })}\n`).join(''), { mode: 0o600 })
+  const agent = agentName(l.harness)
+  appendFileSync(transcriptFile(l.id), msgs.map((m) => `${JSON.stringify({ ...m, timestamp: m.timestamp ?? at, cwd: m.cwd ?? l.cwd, agent: m.agent ?? agent })}\n`).join(''), { mode: 0o600 })
 }
 
 /** A user message that is the person's own prompt (not a tool result). */
@@ -316,9 +318,10 @@ export function sessionMcp(l: Pick<Launch, 'id' | 'harness' | 'openToOthers'>, m
     devdash: { type: 'local', command: [process.execPath, join(PLUGIN_DIR, 'mcp', 'devdash.mjs')], environment: { DEVDASH_AGENT_SOCKET: process.env.DEVDASH_AGENT_SOCKET ?? '', DEVDASH_SESSION_ID: l.id, DEVDASH_MEMORY: toolsOf(mem) } },
   }
   // Not where a teammate's turn runs past the guest gate (an agent that asks only beyond its mode, opened to them):
-  // claude-mem holds the owner's own memory.
+  // claude-mem holds the owner's own memory. Elsewhere its filter asks the agent before each call, and refuses in a
+  // teammate's turn (ledger.ts tool).
   const cm = claudeMemOn(mem) && !(AGENTS[l.harness ?? '']?.asksBeyondMode && l.openToOthers) ? claudeMem() : null
-  if (cm) mcp['claude-mem'] = { type: 'local', command: cm.command, environment: cm.env }
+  if (cm) mcp['claude-mem'] = { type: 'local', command: cm.command, environment: { ...cm.env, DEVDASH_AGENT_SOCKET: process.env.DEVDASH_AGENT_SOCKET ?? '', DEVDASH_SESSION_ID: l.id } }
   return mcp
 }
 
@@ -378,7 +381,7 @@ async function startChat(l: Launch): Promise<Chat> {
     if (c.replay) return void (!live && c.replay.push(msg))
     if (!parent) watchCompaction(c, msg)
     // Results aren't kept: the server saves each turn's numbers and puts them back in the history itself.
-    if (!live && msg.type !== 'result') keep(l.id, [msg])
+    if (!live && msg.type !== 'result') keep(l, [msg])
     c.lastActive = Date.now()
     emit({ ev: 'claude.msg', id: l.id, msg })
   }, { model: () => c?.model ?? null, mcpServers: Object.keys(mcp), sessionId, explain: (text) => agent.explain?.(text, true) ?? null, ...(parent ? { parent } : {}) })
@@ -408,7 +411,7 @@ async function startChat(l: Launch): Promise<Chat> {
     chat.t.flush()
     const extra = newFromReplay(readTranscript(l.id), chat.replay as HistoryMessage[])
     chat.replay = null
-    keep(l.id, extra as unknown as Record<string, unknown>[])
+    keep(l, extra as unknown as Record<string, unknown>[])
     chat.t = t(l.nativeId) // the live turns start from a clean slate, not the replay's
   } else {
     opened = await rpc.request<{ sessionId: string; configOptions?: Config[]; modes?: Modes }>('session/new', { cwd: l.cwd, ...params }).catch(failed)
@@ -418,7 +421,7 @@ async function startChat(l: Launch): Promise<Chat> {
     if (l.started) {
       // The owner chose a new conversation after the earlier one couldn't be reopened: say so where it continues.
       const text = `${agent.name} starts a new conversation from here, without the earlier messages.`
-      keep(l.id, [{ type: 'user', uuid: randomUUID(), isSynthetic: true, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } }])
+      keep(l, [{ type: 'user', uuid: randomUUID(), isSynthetic: true, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } }])
     }
   }
   chat.config = opened.configOptions ?? []
@@ -704,16 +707,16 @@ function update(c: Chat, p: Record<string, unknown>) {
  * a signal is the same one, and a signal starts the meter afresh. Its note is where the web shows "Memory restored".
  * The restore itself goes in front of the owner's next message (runTurns): ACP has no hook to answer mid-turn.
  */
-export function compacted(c: Pick<Chat, 'launch' | 'ctx' | 'compactedAt' | 'compactedHow' | 't'>, how: 'signal' | 'step' | 'tokens') {
+export function compacted(c: Pick<Chat, 'launch' | 'ctx' | 'compactedAt' | 'compactedHow' | 't' | 'mem'>, how: 'signal' | 'step' | 'tokens') {
   const now = Date.now()
   if (how !== 'tokens') c.ctx = null
   if (now - c.compactedAt < 120_000 && (how === 'tokens' || c.compactedHow === 'tokens')) return false
   c.compactedAt = now
   c.compactedHow = how
-  ledger.compacted(c.launch.id, `${c.launch.harness} ${how}`)
+  ledger.compacted(c.launch.id, `${c.launch.harness} ${how}`, restoreOn(c.mem))
   c.t.flush()
   const note = { type: 'system', subtype: 'compact_boundary', uuid: randomUUID() }
-  keep(c.launch.id, [note])
+  keep(c.launch, [note])
   emit({ ev: 'claude.msg', id: c.launch.id, msg: note })
   return true
 }
@@ -891,6 +894,7 @@ async function runTurns(c: Chat) {
         // After a compaction, the owner's next message carries the session's working state (never a teammate's, nor a
         // command, which must stay first). Only in what the agent gets: DevDash's transcript keeps the message as sent.
         const command = !!commandText(next.content, c.commands) || /^\s*\//.test(String(prompt[0]?.text ?? ''))
+        if (!restoreOn(c.mem)) ledger.settle(c.launch.id)
         const restore = next.owner && !command && restoreOn(c.mem)
           ? await ledger.restore(c.launch.id, transcriptFile(c.launch.id), true, true, next.uuid).catch(() => null) : null
         if (restore) prompt.unshift({ type: 'text', text: restore.text })
@@ -929,7 +933,7 @@ function endGuest(c: Chat) {
 function delivered(c: Chat, r: { n: number; counts: ledger.Counts }) {
   ledger.delivered(c.launch.id, r.n, r.counts, `${c.launch.harness} next message`)
   const chip = { type: 'system', subtype: 'memory_restored', uuid: randomUUID(), counts: r.counts, text: ledger.chipText(r.counts) }
-  keep(c.launch.id, [chip])
+  keep(c.launch, [chip])
   emit({ ev: 'claude.msg', id: c.launch.id, msg: chip })
 }
 
@@ -940,8 +944,7 @@ export function memoryTarget(id: string): ledger.Target | null {
   // Not running: its launch (and so the member's choice) is gone; a transcript of DevDash's own in this home is theirs.
   return { file: transcriptFile(id), teammate: !!c && (c.teammate || !!c.guest), memory: c?.mem ?? memoryOf({}), meta: c ? metaOf(c.launch) : { id, cwd: homedir() } }
 }
-const NAMES: Record<string, string> = { opencode: 'OpenCode', codex: 'Codex', antigravity: 'Antigravity' }
-const metaOf = (l: Launch): Meta => ({ id: l.id, title: titles.get(l.id) ?? l.title ?? null, cwd: l.cwd, project: l.project ?? null, agent: NAMES[l.harness ?? ''] ?? l.harness ?? null })
+const metaOf = (l: Launch): Meta => ({ id: l.id, title: titles.get(l.id) ?? l.title ?? null, cwd: l.cwd, project: l.project ?? null, agent: agentName(l.harness) })
 
 function closed(c: Chat) {
   const id = c.launch.id
@@ -1001,7 +1004,7 @@ export const send = (l: Launch, content: unknown[], uuid: string, guest: Guest |
   else if (!c.turn) endGuest(c)
   // A command is kept as Claude Code keeps one, so the conversation shows it as a command, not as words to the model.
   const command = guest ? null : commandText(content, c.commands)
-  if (!requeue || !readTranscript(l.id).some((m) => m.uuid === uuid)) keep(l.id, [{ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content: command ?? content } }])
+  if (!requeue || !readTranscript(l.id).some((m) => m.uuid === uuid)) keep(l, [{ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content: command ?? content } }])
   const ahead = c.queue.length
   const queued = c.turn || ahead > 0
   const owner = from.owner ?? !guest

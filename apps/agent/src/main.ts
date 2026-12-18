@@ -23,7 +23,7 @@ import * as files from './files.ts'
 import * as memory from './memory.ts'
 import * as ledger from './ledger.ts'
 import * as recall from './recall.ts'
-import { backfill } from './capture.ts'
+import { backfill, type Known } from './capture.ts'
 import { claudeMemDb, importClaudeMem } from './claude-mem-import.ts'
 import { claudeMemEnabled } from './memory-mode.ts'
 import { existsSync } from 'node:fs'
@@ -262,8 +262,8 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
     items: recall.list(typeof r.q === 'string' ? r.q.slice(0, 300) : '', { kind: typeof r.kind === 'string' && r.kind ? r.kind : null, project: typeof r.project === 'string' && r.project ? r.project : null, limit: Number(r.limit) || 50 }),
   }),
   'memory.get': (r) => ({ text: recall.get([Number(r.id)]) }),
-  'memory.delete': (r) => ({ deleted: recall.remove(Number(r.id)) }),
-  'memory.clear': () => ({ deleted: recall.clear() }),
+  'memory.delete': (r) => ({ deleted: ledger.removeMemory(Number(r.id)) }),
+  'memory.clear': () => ({ deleted: ledger.clearMemory() }),
   'memory.import': () => importClaudeMem(),
   'memory.configure': (r) => {
     const days = Number(r.retentionDays)
@@ -278,8 +278,14 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
     for (const o of Array.isArray(r.others) ? r.others as { session?: unknown; uuid?: unknown }[] : []) {
       if (typeof o.session === 'string' && typeof o.uuid === 'string' && ledger.ID_RE.test(o.session)) ledger.sent(o.session, o.uuid, false)
     }
+    // The server's record of the member's sessions (folder, project, agent): what older transcripts don't say.
+    const sessions: Record<string, Known> = {}
+    for (const [id, v] of Object.entries(r.sessions && typeof r.sessions === 'object' ? r.sessions as Record<string, Partial<Known>> : {})) {
+      const s = (k: keyof Known) => (typeof v?.[k] === 'string' && v[k] ? v[k] : null)
+      if (ledger.ID_RE.test(id) && s('cwd')?.startsWith('/')) sessions[id] = { cwd: s('cwd')!, project: s('project'), harness: s('harness'), title: s('title') }
+    }
     backfillJob = { running: true, files: 0, entries: 0, error: null, at: Date.now() }
-    void backfill({ days, onFile: () => backfillJob.files++ })
+    void backfill({ days, sessions, onFile: () => backfillJob.files++ })
       .then((b) => { backfillJob = { ...backfillJob, running: false, entries: b.entries, at: Date.now() } })
       .catch((err: Error) => { backfillJob = { ...backfillJob, running: false, error: err.message.slice(0, 300), at: Date.now() } })
     return { started: true, backfill: backfillJob }

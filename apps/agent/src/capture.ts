@@ -25,6 +25,10 @@ const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim()
 /** The session a memory belongs to: its title, folder, project (the server's slug when known) and agent. */
 export type Meta = { id: string; title?: string | null; cwd: string; project?: string | null; agent?: string | null; /** One of its subagents (Claude Code's agent id). */ sub?: string }
 
+const AGENTS: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex', antigravity: 'Antigravity' }
+/** What memories call a session's agent, from its harness. */
+export const agentName = (harness: string | null | undefined) => AGENTS[harness ?? ''] ?? harness ?? null
+
 /** A project's short name from a folder: /srv/devdash/projects/<slug>, its worktrees, ~/projects/<name>; else the folder's name. */
 export function projectOf(cwd: string, root = process.env.DEVDASH_PROJECTS_ROOT || '/srv/devdash') {
   const m = new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:projects|worktrees)/([a-z0-9][a-z0-9-]*)`).exec(cwd)
@@ -192,9 +196,10 @@ export const commitType = (subject: string) =>
 export function turnEntry(t: Turn, meta: Meta): recall.Entry | null {
   if (!t.reply && !t.edited.length && !t.commands.length && !t.commits.length && !t.subagents.length) return null
   const asked = t.prompt ? `Asked: ${clip(t.prompt, 400)}` : t.by === 'teammate' ? "Asked by a teammate (their words aren't kept here)." : `Started by DevDash: ${t.via}`
+  // A long report kept searchable whole (index lines and snippets clip it again).
   const lines = [
     asked,
-    t.reply && `Answer: ${clip(t.reply, 600)}`,
+    t.reply && `Answer: ${clip(t.reply, 3000)}`,
     t.edited.length && `Changed: ${t.edited.slice(0, 12).join(', ')}${t.edited.length > 12 ? ` (+${t.edited.length - 12})` : ''}`,
     t.commands.length && `Ran: ${t.commands.slice(-8).map((c) => `${c.ok ? '✓' : '✗'} ${c.cmd}${c.code ? ` (exit ${c.code})` : ''}`).join('; ')}`,
     t.tests.length && `Tests: ${t.tests.map((x) => `${x.ok ? 'passed' : 'failed'} ${x.cmd}${x.summary ? ` (${x.summary})` : ''}`).join('; ')}`,
@@ -202,11 +207,12 @@ export function turnEntry(t: Turn, meta: Meta): recall.Entry | null {
     t.commits.length && `Commits: ${t.commits.map((c) => `${c.sha ?? ''} ${c.subject}`.trim()).join('; ')}`,
     t.devdash.length && `DevDash: ${t.devdash.join('; ')}`,
     t.subagents.length && `Subagents reported: ${t.subagents.map((x) => clip(x, 1500)).join('\n')}`,
-    meta.sub ? `(subagent ${meta.sub} of session ${meta.id})` : `(transcript #${t.n}: transcript_expand with session_id ${meta.id} reads it)`,
   ].filter(Boolean) as string[]
+  // Where it is, last and never clipped away (recall.put keeps 8,000 characters; its dedupe reads this line).
+  const where = meta.sub ? `(subagent ${meta.sub} of session ${meta.id})` : `(transcript #${t.n}: transcript_expand with session_id ${meta.id} reads it)`
   const title = t.prompt ? oneLine(t.prompt) : t.reply ? oneLine(t.reply) : t.via ?? 'Turn'
   return {
-    kind: 'turn', type: typeOf(t), title: clip(title, 140), body: lines.join('\n'), files: t.edited, teammate: t.by === 'teammate',
+    kind: 'turn', type: typeOf(t), title: clip(title, 140), body: `${clip(lines.join('\n'), 7000)}\n${where}`, files: t.edited, teammate: t.by === 'teammate',
     sessionId: meta.id, sessionTitle: meta.title, project: meta.project ?? projectOf(meta.cwd), cwd: meta.cwd, agent: meta.agent, at: t.at || undefined, key: `turn:${meta.id}${meta.sub ? `:${meta.sub}` : ''}:${t.n}`,
   }
 }
@@ -389,32 +395,52 @@ export function transcripts(home = homedir()): string[] {
   return files
 }
 
-/** The session behind a transcript: its id (the file's name), folder and title, from its own lines. */
-async function metaOf(file: string): Promise<Meta | null> {
+/** What the server knows of one of the member's sessions (memory/routes.ts backfill), by its id. */
+export type Known = { cwd: string; project: string | null; harness: string | null; title: string | null }
+
+/**
+ * The session behind a transcript: its id (the file's name), folder, title and agent. From the server's record when it
+ * has one (DevDash's ACP transcripts said no folder before keep() wrote it on each line), else from its own lines; read
+ * only as far as needed.
+ */
+async function metaOf(file: string, known?: Known): Promise<Meta | null> {
   const id = basename(file, '.jsonl')
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null
-  let cwd = '', title: string | null = null, first: string | null = null, k = 0
+  const acp = file.includes('/.local/share/devdash/')
+  let cwd = known?.cwd ?? '', title: string | null = null, first: string | null = null, agent: string | null = null, k = 0
   for await (const { line } of linesFrom(file)) {
     if (!line) continue
     if (!cwd && typeof line.cwd === 'string') cwd = line.cwd
+    if (!agent && typeof line.agent === 'string') agent = line.agent
     if (line.type === 'custom-title' && typeof line.customTitle === 'string') title = line.customTitle
     if (line.type === 'summary' && typeof line.summary === 'string' && !title) title = line.summary
     if (!first && line.type === 'user') first = ownerWords(line.message?.content, line)
-    if (++k > 400 && cwd && (title || first)) break
+    // Claude Code may write its title lines later on; DevDash's own transcripts have none.
+    if (cwd && (known?.title || ((title || first) && (acp || ++k > 400)))) break
   }
   try { title = String((JSON.parse(readFileSync(join(file.replace(/\.jsonl$/, ''), 'custom-title.json'), 'utf8')) as { customTitle?: unknown }).customTitle ?? '') || title } catch { /* none */ }
-  return { id, cwd: cwd || '/', title: title ? clip(oneLine(title), 120) : first ? clip(oneLine(first), 80) : null, agent: file.includes('/.local/share/devdash/') ? 'other agent' : 'claude' }
+  title = known?.title || title
+  return {
+    id, cwd: cwd || '/', title: title ? clip(oneLine(title), 120) : first ? clip(oneLine(first), 80) : null, project: known?.project ?? null,
+    agent: (known?.harness && agentName(known.harness)) || agent || (acp ? 'other agent' : 'Claude Code'),
+  }
 }
 
-/** Records the member's transcripts changed in the last `days` days. Idempotent: entries are keyed, passes resume. */
-export async function backfill(o: { days: number; files?: string[]; git?: boolean; onFile?: (f: string) => void }) {
+/**
+ * Records the member's transcripts changed in the last `days` days. Idempotent: entries are keyed, passes resume.
+ * `sessions`: the server's record of the member's sessions; entries of one recorded before it was known get its folder,
+ * project and agent.
+ */
+export async function backfill(o: { days: number; files?: string[]; git?: boolean; onFile?: (f: string) => void; sessions?: Record<string, Known> }) {
   const since = Date.now() - o.days * 86_400_000
   let files = 0, entries = 0
   for (const f of o.files ?? transcripts()) {
     try { if (statSync(f).mtimeMs < since) continue } catch { continue }
-    const meta = await metaOf(f)
+    const known = o.sessions && Object.hasOwn(o.sessions, basename(f, '.jsonl')) ? o.sessions[basename(f, '.jsonl')] : undefined
+    const meta = await metaOf(f, known)
     if (!meta) continue
     o.onFile?.(f)
+    if (known) recall.relabel(meta.id, meta.cwd, meta.project ?? projectOf(meta.cwd), meta.agent ?? null)
     const state = ledger.state(meta.id) // its pins and teammates' messages, kept next to DevDash's transcripts
     entries += await captureTurns(meta, f, ledger.live(meta.id), { git: o.git })
     entries += await captureSubagents(meta, f, { git: o.git, since })

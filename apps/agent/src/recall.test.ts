@@ -41,6 +41,45 @@ test('the store is one 0600 file in the home, scrubbed on the way in, searched b
   assert.match(R.indexLine(R.search('chroma')[0]!), /^#\d+ \d{4}-\d\d-\d\d decision\/pin · devdash · Chroma stays off.*\(~\d+ tok\)$/)
 })
 
+test('Arabic is found with or without its article and prefixes, tashkeel or alef forms; Arabic briefs keep to ~300 tokens', () => {
+  assert.equal(R.arabic('الميموري والميموري بالميموري للميموري وميموري'), 'ميموري ميموري ميموري ميموري ميموري')
+  assert.equal(R.arabic('كتاب ولد'), 'كتاب ولد', 'not when fewer than four letters would be left')
+  assert.equal(R.arabic('مُدَرِّسـة أحمد إلى'), 'مدرسه احمد الي')
+  assert.equal(R.arabic('Fix the export, naïve café'), 'Fix the export, naïve café', 'other text as it is')
+  const n = put({ kind: 'pin', type: 'decision', title: 'قرار', body: 'قرأت الميموري اليوم وقررنا إبقاء المكتبة القديمة', project: 'ar', key: 'ar-1' })
+  for (const q of ['ميموري', 'الميموري', 'والميموري', 'المكتبه', 'ابقاء']) assert.deepEqual(R.search(q, { project: 'ar' }).map((h) => h.id), [n], q)
+  assert.match(R.search('ميموري', { project: 'ar' })[0]!.snippet, /الميموري/, 'the snippet shows the stored words')
+  for (let i = 0; i < 20; i++) put({ kind: 'pin', type: 'fact', title: `f${i}`, body: `حقيقة ${i} ${'كلمات عربية طويلة '.repeat(15)}`, project: 'ar2', key: `ar2-${i}` })
+  const b = R.brief('ar2', '/srv/ar')!
+  assert.ok(R.tokens(b) < 400, `~${R.tokens(b)} tokens`)
+})
+
+test('an older store is indexed again once, Arabic normalized, and its own triggers give way', () => {
+  const path = join(home, 'old-memory.db')
+  const old = new DatabaseSync(path)
+  old.exec(`create table memories (id integer primary key, kind text not null, type text not null, title text not null, body text not null,
+      session_id text, session_title text, project text, cwd text, agent text, files text not null default '', teammate integer not null default 0,
+      created_at integer not null, valid_until integer, superseded_by integer, key text not null unique, hash text not null);
+    create virtual table memories_fts using fts5(title, body, files, session_title, project, content='memories', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2');
+    create trigger memories_ai after insert on memories begin
+      insert into memories_fts(rowid, title, body, files, session_title, project) values (new.id, new.title, new.body, new.files, new.session_title, new.project);
+    end;
+    insert into memories (kind, type, title, body, created_at, key, hash) values ('turn', 'change', 'الميموري', 'نقلنا الميموري إلى قاعدة البيانات', 1, 'old-1', 'h');`)
+  old.close()
+  R.close()
+  process.env.DEVDASH_MEMORY_DB = path
+  try {
+    assert.equal(R.search('ميموري').length, 1)
+    R.put({ kind: 'turn', type: 'change', title: 'جديد', body: 'والميموري يعمل', key: 'old-2' })
+    assert.equal(R.search('الميموري').length, 2)
+    R.close()
+    const d = new DatabaseSync(path)
+    assert.deepEqual(d.prepare("select name from sqlite_master where type = 'trigger'").all(), [], 'none left in the file')
+    assert.equal((d.prepare("select v from meta where k = 'fts'").get() as { v: string }).v, '2')
+    d.close()
+  } finally { R.close(); delete process.env.DEVDASH_MEMORY_DB }
+})
+
 test('replacing supersedes: searches show the current one, the old one stays readable', () => {
   const old = put({ kind: 'pin', type: 'constraint', title: 'Port 3000', body: 'The API listens on port 3000', project: 'p1', key: 'old' })
   const now = put({ kind: 'pin', type: 'constraint', title: 'Port 4000', body: 'The API listens on port 4000', project: 'p1', key: 'new' })
@@ -116,6 +155,23 @@ test('turns are read deterministically: owner words only, steps, tests, fixed er
   assert.deepEqual(C.commitOf('git commit -m "Fix \\"quoted\\" thing" -m "Body line"', '[main 1a2b3c4] Fix "quoted" thing'), { sha: '1a2b3c4', subject: 'Fix "quoted" thing', message: 'Fix "quoted" thing\n\nBody line' })
 })
 
+test("a long reply is kept to about 3,000 characters, scrubbed and searchable; titles and index lines stay short", () => {
+  const TOKEN = ['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_')
+  const reply = `Report. ${'The migration plan covers every table. '.repeat(60)}The quokka column moves last. Token ${TOKEN}. ${'Tail. '.repeat(600)}`
+  const [t] = C.turns([prompt('r1', 'Write up the migration plan'), say(reply), ...Array.from({ length: 3 }, (_, i) => res(`x${i}`, 'ok'))].map((line, i) => ({ n: i + 1, line })))
+  t!.subagents = Array.from({ length: 8 }, (_, i) => `agent ${i}: ${'long output '.repeat(200)}`)
+  const id = randomUUID()
+  const e = C.turnEntry(t!, { id, cwd: '/srv/devdash/projects/rep' })!
+  assert.ok(e.body.includes('The quokka column moves last'), 'well past the old 600')
+  assert.ok(!e.body.includes('Tail. '.repeat(500)), 'clipped near 3,000')
+  assert.match(e.body, new RegExp(`\\n\\(transcript #1: transcript_expand with session_id ${id} reads it\\)$`), 'where it is: never clipped away')
+  const n = R.put(e)
+  assert.ok(!R.get([n]).includes(TOKEN) && R.get([n]).includes('quokka'), 'scrubbed, and read back in full')
+  const hit = R.search('quokka column')[0]!
+  assert.equal(hit.id, n)
+  assert.ok(e.title.length <= 140 && R.indexLine(hit).length < 400, 'the index line stays short')
+})
+
 test('capture writes each turn once, resumes where it stopped, and files commits; the session card is deterministic', async () => {
   const id = randomUUID()
   const file = join(home, `${id}.jsonl`)
@@ -183,6 +239,80 @@ test('the tools: own sessions only, refused in a teammate\'s turn, replaces only
   await assert.rejects(L.tool('mcp.memory_pin', id, { kind: 'fact', text: 'x' }, as(false, M.effective({ mode: 'claude-mem', restore: true }))), /off/)
 })
 
+test('deleting a pin in Account → Memory takes it out of its session too; Delete all empties every session\'s pins, counts kept', async () => {
+  const a = randomUUID(), b = randomUUID()
+  const memory = M.effective({ mode: 'devdash' })
+  const as = (sid: string) => () => ({ file: null, teammate: false, memory, meta: { id: sid, cwd: '/srv/devdash/projects/del' } })
+  // A pin holding a secret: the store keeps it scrubbed, so only the key finds it in the session's list.
+  const AWS = ['AKIA', 'IOSFODNN7', 'EXAMPLE'].join('')
+  const n = Number(/memory #(\d+)/.exec(await L.tool('mcp.memory_pin', a, { kind: 'fact', text: `The deploy key is ${AWS}` }, as(a)))![1])
+  await L.tool('mcp.memory_pin', a, { kind: 'decision', text: 'Keep the old CSV order' }, as(a))
+  await L.tool('mcp.memory_pin', b, { kind: 'constraint', text: 'Never touch migrations' }, as(b))
+  L.compacted(b, 'test')
+  assert.equal(L.removeMemory(n), true)
+  assert.deepEqual(L.state(a).pins.map((p) => p.text), ['Keep the old CSV order'], 'gone from the session, the rest kept')
+  L.reset()
+  assert.deepEqual(L.state(a).pins.map((p) => p.text), ['Keep the old CSV order'], 'and from its file')
+  const restored = await L.restore(b, null, true)
+  assert.match(restored!.text, /Never touch migrations/)
+  L.clearMemory()
+  L.reset()
+  assert.deepEqual([L.state(a).pins, L.state(b).pins], [[], []], 'every session\'s pins')
+  assert.equal(R.stats().total, 0)
+  assert.equal(L.pending(b), true, 'the compaction counts stay')
+  assert.ok(!(await L.restore(b, null, true))!.text.includes('Never touch migrations'), 'a restore brings nothing back')
+})
+
+test("backfilling another agent's sessions: the folder, project and agent from the lines, or from the server for older ones", async () => {
+  const dir = join(home, '.local', 'share', 'devdash', 'sessions')
+  mkdirSync(dir, { recursive: true })
+  const old = randomUUID(), now = randomUUID()
+  const turn = (extra: Record<string, unknown>, what = 'invoice') => [prompt('o1', `Make the ${what} export faster`), say('Batched the queries: the export takes 2 seconds now.')]
+    .map((l) => `${JSON.stringify({ ...l, ...extra })}\n`).join('')
+  writeFileSync(join(dir, `${old}.jsonl`), turn({})) // before keep() wrote the folder on each line
+  writeFileSync(join(dir, `${now}.jsonl`), turn({ cwd: '/srv/devdash/projects/billing', agent: 'Codex' }, 'receipt'))
+  const rows = (sid: string) => R.search('', { sessionId: sid, superseded: true }).map((r) => [r.cwd, r.project, r.agent])
+  await C.backfill({ days: 30, files: [join(dir, `${old}.jsonl`), join(dir, `${now}.jsonl`)], git: false })
+  assert.deepEqual(rows(now), [['/srv/devdash/projects/billing', 'billing', 'Codex']], 'from its own lines')
+  assert.deepEqual(rows(old), [['/', null, 'other agent']], 'nothing to go by')
+  const sessions = { [old]: { cwd: '/srv/devdash/projects/shop', project: 'shop', harness: 'opencode', title: 'Invoice export' } }
+  await C.backfill({ days: 30, files: [join(dir, `${old}.jsonl`)], git: false, sessions })
+  assert.deepEqual(rows(old), [['/srv/devdash/projects/shop', 'shop', 'OpenCode']], "the server's record mends what was recorded before")
+  assert.equal(R.search('invoice export', { sessionId: old })[0]!.session_title, 'Invoice export')
+})
+
+test("pins made in a teammate's turn: ten of their own that never evict the owner's, out of searches unless asked, pruned like turns", async () => {
+  const id = randomUUID()
+  for (let i = 0; i < 40; i++) L.pin(id, { kind: i % 2 ? 'fact' : 'constraint', text: `owner ${i}` }, false)
+  for (let i = 0; i < 15; i++) L.pin(id, { kind: 'fact', text: `mate ${i}` }, true)
+  const pins = L.state(id).pins
+  assert.equal(pins.filter((p) => !p.teammate).length, 40, "the owner's all kept")
+  assert.deepEqual(pins.filter((p) => p.teammate).map((p) => p.text), Array.from({ length: 10 }, (_, i) => `mate ${i + 5}`), "the teammate's newest ten")
+  L.pin(id, { kind: 'fact', text: 'owner 1' }, true)
+  assert.equal(L.state(id).pins.find((p) => p.text === 'owner 1')!.teammate, undefined, "pinned again in a teammate's turn: still the owner's")
+  L.pin(id, { kind: 'fact', text: 'owner 41' }, false)
+  assert.equal(L.state(id).pins.filter((p) => !p.teammate).length, 40)
+  assert.ok(L.state(id).pins.some((p) => p.text === 'owner 0'), 'a constraint outlasts the facts')
+
+  const memory = M.effective({ mode: 'devdash' })
+  const as = (teammate: boolean) => () => ({ file: null, teammate, memory, meta: { id, cwd: '/srv/devdash/projects/tm' } })
+  await L.tool('mcp.memory_pin', id, { kind: 'decision', text: 'Ship the zebra importer on Friday' }, as(true))
+  await L.tool('mcp.memory_pin', id, { kind: 'decision', text: 'The zebra importer reads CSV only' }, as(false))
+  const found = await L.tool('mcp.memory_search', id, { query: 'zebra importer' }, as(false))
+  assert.match(found, /reads CSV only/)
+  assert.ok(!found.includes('Friday'), "a teammate's pin is not the owner's word: left out")
+  assert.match(await L.tool('mcp.memory_search', id, { query: 'zebra importer', teammate: true }, as(false)), /Friday/, 'unless asked for')
+  assert.ok(R.list('zebra', {}).some((m) => m.teammate && m.title.includes('Friday')), 'Account → Memory shows it, to delete')
+  await L.tool('mcp.memory_pin', id, { kind: 'decision', text: 'Ship the zebra importer on Friday' }, as(false))
+  assert.match(await L.tool('mcp.memory_search', id, { query: 'zebra importer' }, as(false)), /Friday/, 'the owner pinned it too: theirs now')
+  assert.equal(L.state(id).pins.find((p) => p.text.includes('Friday'))!.teammate, undefined)
+  await L.tool('mcp.memory_pin', id, { kind: 'decision', text: 'Zebra imports run at night' }, as(true))
+
+  const day = 86_400_000, now = Date.now() + 200 * day
+  R.prune(180, now)
+  assert.deepEqual(R.list('zebra', {}).map((m) => m.title).sort(), ['Ship the zebra importer on Friday', 'The zebra importer reads CSV only'], "the teammate's goes with the turns, the owner's stay")
+})
+
 test('the default: both for a member who had claude-mem on, DevDash memory otherwise', () => {
   const h = mkdtempSync(join(tmpdir(), 'dd-cm-'))
   assert.equal(M.effective(null, () => M.claudeMemEnabled(h)).mode, 'devdash')
@@ -234,6 +364,48 @@ test('enforcement matrix: per mode, Claude Code and the ACP agents get the same 
   assert.equal(M.restoreOn(M.effective({ mode: 'claude-mem', restore: false })), false, 'the restore option holds in claude-mem mode')
   assert.equal(M.toolsOf(M.effective({ mode: 'claude-mem', restore: false })), 'none')
   assert.deepEqual(await listedTools(''), await listedTools('all'), 'no variable (an older agent): all, as before')
+})
+
+test("claude-mem's recall on the other agents asks the agent before each call, and is refused in a teammate's turn", async () => {
+  const { createServer } = await import('node:net')
+  const { createInterface } = await import('node:readline')
+  // A stand-in for claude-mem's MCP server: lists a read and a write tool, answers every call.
+  const fake = join(home, 'cm-server.cjs')
+  writeFileSync(fake, `require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => { const m = JSON.parse(l)
+    const result = m.method === 'tools/list' ? { tools: [{ name: 'search' }, { name: 'add_observation' }] } : { content: [{ type: 'text', text: 'from claude-mem' }] }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n') })`)
+  // The member's agent socket, answering as main.ts does (ledger.tool), for a session whose turn is the owner's or a teammate's.
+  const id = randomUUID()
+  let teammate = false
+  const sock = join(home, 'agent.sock')
+  const agent = createServer((c) => createInterface({ input: c }).once('line', async (l) => {
+    const r = JSON.parse(l) as { method: string; params: { sessionId: string; args: Record<string, unknown> } }
+    const target = () => ({ file: null, teammate, memory: M.effective({ mode: 'claude-mem', restore: false }), meta: { id, cwd: '/x' } })
+    try { c.end(`${JSON.stringify({ ok: true, result: await L.tool(r.method, r.params.sessionId, r.params.args, target) })}\n`) } catch (err) { c.end(`${JSON.stringify({ error: (err as Error).message })}\n`) }
+  }))
+  await new Promise<void>((r) => agent.listen(sock, r))
+  const start = (env: Record<string, string>) => {
+    const p = spawn(process.execPath, [join(import.meta.dirname, '../../../packages/claude-plugin/mcp/claude-mem-recall.mjs'), fake], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'inherit'] })
+    const waiting = new Map<number, (m: { result?: { content?: unknown[]; tools?: { name: string }[] }; error?: { message: string } }) => void>()
+    createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l); waiting.get(m.id)?.(m); waiting.delete(m.id) })
+    let n = 0
+    const ask = (method: string, params: unknown = {}) => new Promise<Parameters<NonNullable<ReturnType<typeof waiting.get>>>[0]>((r) => { waiting.set(++n, r); p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: n, method, params })}\n`) })
+    return { p, ask }
+  }
+  try {
+    const { p, ask } = start({ DEVDASH_AGENT_SOCKET: sock, DEVDASH_SESSION_ID: id })
+    assert.deepEqual((await ask('tools/list')).result!.tools!.map((t) => t.name), ['search'], 'read-only tools listed')
+    assert.ok((await ask('tools/call', { name: 'search', arguments: { query: 'x' } })).result, "the owner's turn: it runs")
+    teammate = true
+    assert.match((await ask('tools/call', { name: 'search', arguments: { query: 'x' } })).error!.message, /teammate's turn/)
+    teammate = false
+    assert.ok((await ask('tools/call', { name: 'search', arguments: { query: 'x' } })).result, "the owner's again")
+    p.kill()
+    const blind = start({})
+    assert.match((await blind.ask('tools/call', { name: 'search', arguments: {} })).error!.message, /cannot check/, 'no way to ask: refused')
+    blind.p.kill()
+  } finally { agent.close() }
+  assert.deepEqual((sessionMcp({ id, harness: 'opencode' }, M.effective({ mode: 'both' }), () => ({ command: ['node'], env: {} }))['claude-mem'] as { environment: Record<string, string> }).environment.DEVDASH_SESSION_ID, id)
 })
 
 test('switching modes never deletes stored memory', () => {

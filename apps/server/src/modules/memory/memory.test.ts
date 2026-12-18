@@ -77,4 +77,6 @@ test("memory settings: the default follows the member's claude-mem; saving never
   }
   assert.equal((await req(ann.app, '/api/memory/backfill', 'POST', { days: 90 })).status, 200)
   assert.deepEqual(JSON.parse(JSON.stringify(ann.asked.at(-1)!.msg.others)), [{ session: 's1', uuid: 'from-bob' }])
+  // And what the server knows of her own sessions (older ACP transcripts say no folder), never another member's.
+  assert.deepEqual(ann.asked.at(-1)!.msg.sessions, { s1: { cwd: '/x', harness: 'claude', title: 't', project: null } })
 })

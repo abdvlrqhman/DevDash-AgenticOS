@@ -56,6 +56,9 @@ export function memoryRoutes(db: Db, agents: Pick<AgentsService, 'request'>, mw:
   const repo = memoryRepo(db)
   const othersIn = db.prepare(`select m.session_id as session, m.message_uuid as uuid from claude_message_senders m
     join claude_sessions s on s.id = m.session_id where s.owner_id = ? and m.user_id <> ?`)
+  // The member's own sessions, as the server knows them: what their older transcripts don't say (folder, project, agent).
+  const sessionsOf = db.prepare(`select s.id, s.cwd, s.harness, s.title, p.slug as project from claude_sessions s
+    left join projects p on p.id = s.project_id where s.owner_id = ?`)
   const me = (c: { get: (k: 'user') => { id: number; username: string } }) => c.get('user')
   const ask = <T>(username: string, msg: object, timeoutMs = 30_000) => agents.request<T & { ok?: true }>(username, msg, timeoutMs)
   const id = (v: string) => {
@@ -95,6 +98,8 @@ export function memoryRoutes(db: Db, agents: Pick<AgentsService, 'request'>, mw:
     .post('/backfill', json(z.object({ days: z.number().int().min(1).max(3650) })), async (c) => {
       const u = me(c)
       const others = othersIn.all(u.id, u.id) as { session: string; uuid: string }[]
-      return c.json(await ask<{ started: boolean; backfill: Status['backfill'] }>(u.username, { op: 'memory.backfill', days: c.req.valid('json').days, others }))
+      const rows = sessionsOf.all(u.id) as { id: string; cwd: string; harness: string; title: string; project: string | null }[]
+      const sessions = Object.fromEntries(rows.map(({ id, ...s }) => [id, s]))
+      return c.json(await ask<{ started: boolean; backfill: Status['backfill'] }>(u.username, { op: 'memory.backfill', days: c.req.valid('json').days, others, sessions }))
     })
 }
