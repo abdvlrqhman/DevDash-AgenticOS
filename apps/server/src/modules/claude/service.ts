@@ -951,7 +951,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
   /** `id`: the sender's own id for the message; sent again with it (its answer was lost), the agent takes it once. */
   /** `hand`: the owner's own word through their agent (Hamasa on what they typed): it may start a stopped session. */
   // The messages teammates sent in a session, told to its agent once per server run, so a compaction restore never quotes
-  // them as the owner's words (apps/agent ledger.ts; it learns of new ones as they're sent).
+  // them as the owner's words (apps/agent ledger.ts and compacks.ts; it learns of new ones as they're sent).
   const toldOthers = new Set<string>()
   const othersOnce = (s: SessionRow) => {
     if (toldOthers.has(s.id)) return undefined
@@ -995,7 +995,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     try {
       sent = await agents.request(s.owner_username, {
         // No native id: the agent starts a new conversation, and the claude.native it reports replaces the saved one.
-        // owner: whether these are the owner's words, for what the agent hands back after a compaction (apps/agent ledger.ts).
+        // owner: whether these are the owner's words, for what Compacks hands back after a compaction (apps/agent compacks.ts).
         op: 'claude.send', launch: newConversation ? { ...launch(s), nativeId: null } : launch(s), uuid, guest, content: sending,
         owner: user.id === s.owner_id, others: othersOnce(s),
       })

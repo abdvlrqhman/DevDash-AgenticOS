@@ -32,6 +32,10 @@ export function statusRoutes(status: StatusService, deploys: ReturnType<typeof d
       await status.updateAntigravity()
       return c.json({ ok: true })
     })
+    .post('/compacks-update', mw.requireAdmin, async (c) => {
+      await status.updateCompacks()
+      return c.json({ ok: true })
+    })
     .post('/browser-update', mw.requireAdmin, async (c) => {
       await status.updateBrowser()
       return c.json({ ok: true })

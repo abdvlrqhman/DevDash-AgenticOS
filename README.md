@@ -120,30 +120,30 @@ gets with its rules ("Reviews go to Codex; UI work to Claude Code"), is under *D
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/memory-dark.png">
-  <img alt="Account → Memory with DevDash memory chosen, its options, and the search list with a pinned constraint opened and a replaced decision struck through; beside it, a phone session after a compaction, with the Memory restored chip and the agent keeping to the member's earlier rule" src=".github/assets/memory-light.png">
+  <img alt="Account → Memory with DevDash's memory before Compacks chosen, its options, and the search list with a pinned constraint opened; beside it, a phone session after a compaction, with the Memory restored chip and the agent keeping to the member's earlier rule" src=".github/assets/memory-light.png">
 </picture>
 
 Agents forget. When a session's context fills up, the agent compacts it into a summary and most of the detail goes:
-your exact constraints, the files in flight, the plan, what already failed. DevDash keeps it for every agent, with no
-extra model calls and nothing heavy running on the server:
+your exact constraints, the files in flight, the plan, what already failed. DevDash's memory is
+[Compacks](https://github.com/abdvlrqhman/compacks) (by Acme), on every agent, with no model calls and nothing running
+in the background: one small binary, installed and updated for everyone from the Server page.
 
-- **After a compaction, the session gets its working state back**: your own messages word for word, the files it
-  touched, its latest plan, what failed, and anything it pinned. Claude Code gets it the moment it compacts, even in
-  the middle of a long run; Codex, Antigravity and OpenCode with your next message.
-- **Memory across sessions.** Each turn's closing reply, the files changed, commands and tests with their results,
-  errors and whether they were fixed, commits, pins and the agents' own compaction summaries go into a private store in
-  your home folder (SQLite with full-text search). Any of your agents can search it (`memory_search`,
-  `memory_timeline`, `memory_get`), pin a decision (`memory_pin`, which can replace an older one), and read back any of
-  your sessions word for word (`transcript_search`, `transcript_expand`). A new session starts with a short brief of
-  what you decided before in that project.
-- **Private and clean.** Secrets are stripped before anything is saved, nothing is shared with teammates, and none of
-  it works in a teammate's turn. *Account → Memory* lets you search it, delete one entry or everything, read in your
-  last 90 days of sessions, and import what claude-mem had kept.
-- **Your choice, enforced everywhere.** DevDash memory, claude-mem, both, or off, under *Agent setup* or *Account →
-  Memory*. The choice applies to every session on every agent; a memory system you turned off costs no tokens.
+- **After a compaction, the session gets back what its summary lost**: your rules word for word, the goal, decisions
+  and dead ends, delegated work, the plan, files changed, open errors and exact ids, read from the full transcript.
+  Claude Code gets it the moment it compacts, even in the middle of a long run (only what its own summary left out);
+  Codex, Antigravity and OpenCode with your next message. On 45 real compactions here, Claude Code's summary plus
+  Compacks kept 100% of the facts that mattered, against 70% for DevDash's memory before it.
+- **Memory across sessions.** Agents pin rules, decisions and dead ends (`compacks_pin`); a project's pins, and what
+  its last session left open, start every new session there, in every worktree. Any agent can search everything
+  compaction removed, in this session or every earlier one of the project (`compacks_search`), read any of it word for
+  word (`compacks_expand`), and hand a delegated task a brief of your rules (`compacks_handoff`).
+- **Private and clean.** Secrets are stripped before anything is kept, nothing is shared with teammates, and in a
+  teammate's turn nothing of yours is handed back or searchable. *Account → Memory* shows your pins and deletes any.
+  What DevDash kept before Compacks stays searchable, read-only.
+- **Your choice, enforced everywhere.** Compacks, claude-mem, both, or off, under *Agent setup* or *Account → Memory*.
+  The choice applies to every session on every agent; a memory system you turned off costs no tokens.
 
-On one member's real history, DevDash memory found the right answer in its top five for 15 of 20 recall questions,
-against 4 for claude-mem, which records only in Claude Code and uses your plan in the background to summarize.
+Compacks itself, its benchmarks and how it reads each agent's transcripts: [github.com/abdvlrqhman/compacks](https://github.com/abdvlrqhman/compacks).
 
 More agents that speak ACP (Gemini CLI, Goose and others) can follow: each one is an entry in
 [`apps/agent/src/harness.ts`](apps/agent/src/harness.ts).

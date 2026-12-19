@@ -139,6 +139,18 @@ test('antigravity-update starts its own update unit without waiting, whatever it
   assert.deepEqual(s.planned, [])
 })
 
+test('compacks-update starts its own update unit without waiting, whatever it is sent; its status is read-only', () => {
+  for (const args of [undefined, { version: '9.9.9; touch /tmp/x' }]) {
+    const r = call({ cmd: 'compacks-update', args })
+    assert.equal(r.ok, true)
+    assert.deepEqual(r.planned, ['systemctl start --no-block devdash-compacks-update.service'])
+  }
+  const s = call({ cmd: 'compacks-update-status' }) as unknown as { ok: boolean; state: string; planned: string[] }
+  assert.equal(s.ok, true)
+  assert.equal(s.state, 'inactive')
+  assert.deepEqual(s.planned, [])
+})
+
 test("browser-update downloads the release the server picked, only of neko's major version DevDash speaks", () => {
   const r = call({ cmd: 'browser-update', args: { version: '3.2.0' } })
   assert.equal(r.ok, true)

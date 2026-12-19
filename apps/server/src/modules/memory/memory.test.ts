@@ -17,8 +17,8 @@ function setup(signedIn: { id: number; username: string } | null) {
     request: async <T>(username: string, msg: object) => {
       asked.push({ username, msg: msg as Record<string, unknown> })
       const op = (msg as { op: string }).op
-      return (op === 'memory.status' ? { stats: { total: 0, kinds: {} }, backfill: { running: false, files: 0, entries: 0, error: null, at: null }, claudeMem: { enabled: username === 'bob', data: true } }
-        : op === 'memory.list' ? { items: [] } : { deleted: 1 }) as T
+      return (op === 'memory.status' ? { stats: { total: 0, kinds: {} }, compacks: { installed: true, version: '0.1.5', pins: 0, migrated: null }, claudeMem: { enabled: username === 'bob' } }
+        : op === 'memory.list' ? { items: [] } : op === 'memory.pins' ? { pins: [] } : { deleted: 1 }) as T
     },
   }
   const mw = {
@@ -37,10 +37,13 @@ const req = (app: Hono, path: string, method = 'GET', body?: unknown) =>
 
 test('memory routes: only the signed-in member, through their own agent; nobody else can be named', async () => {
   const { app, asked } = setup({ id: 1, username: 'ann' })
-  for (const [path, method] of [['/api/memory?q=x&user=bob', 'GET'], ['/api/memory/3?username=bob', 'DELETE'], ['/api/memory', 'DELETE'], ['/api/memory/import', 'POST'], ['/api/memory/settings', 'GET']] as const) {
+  for (const [path, method] of [['/api/memory?q=x&user=bob', 'GET'], ['/api/memory/3?username=bob', 'DELETE'], ['/api/memory', 'DELETE'], ['/api/memory/pins?username=bob', 'GET'], ['/api/memory/settings', 'GET']] as const) {
     assert.equal((await req(app, path, method)).status, 200, path)
   }
-  assert.ok(asked.length >= 5 && asked.every((a) => a.username === 'ann'), 'every request went to the member\'s own agent')
+  assert.equal((await req(app, '/api/memory/pins/retire', 'POST', { id: 'note-1', file: '/home/ann/.compacks/projects/x/pins.jsonl', username: 'bob' })).status, 200)
+  assert.deepEqual(asked.at(-1)!.msg, { op: 'memory.pin.delete', id: 'note-1', file: '/home/ann/.compacks/projects/x/pins.jsonl' }, 'only what it validated reaches the agent')
+  assert.equal((await req(app, '/api/memory/pins/retire', 'POST', { id: '' })).status, 400)
+  assert.ok(asked.length >= 6 && asked.every((a) => a.username === 'ann'), 'every request went to the member\'s own agent')
   assert.equal((await req(app, '/api/memory/abc', 'DELETE')).status, 400)
   assert.equal((await req(setup(null).app, '/api/memory')).status, 401, 'signed out: nothing')
 })
@@ -69,14 +72,4 @@ test("memory settings: the default follows the member's claude-mem; saving never
   assert.deepEqual(launchMemory(row.owner_memory, false), { mode: 'devdash', brief: false, cards: false, restore: true, retentionDays: 90 })
   assert.equal(launchMemory(null, true), null, 'never chosen: the agent picks the default')
   assert.deepEqual(launchMemory(null, false), { brief: false, cards: false })
-
-  // Reading earlier sessions in: the messages others sent in the member's own sessions go along, never anyone else's.
-  ann.db.prepare("insert into claude_sessions (id, owner_id, harness, profile, title, cwd, mode, permission_mode) values ('s2', 2, 'claude', 'default', 't', '/x', 'chat', 'default')").run()
-  for (const [sid, uuid, by] of [['s1', 'from-bob', 2], ['s1', 'from-ann', 1], ['s2', 'in-bobs', 1]] as const) {
-    ann.db.prepare('insert into claude_message_senders (session_id, message_uuid, user_id) values (?, ?, ?)').run(sid, uuid, by)
-  }
-  assert.equal((await req(ann.app, '/api/memory/backfill', 'POST', { days: 90 })).status, 200)
-  assert.deepEqual(JSON.parse(JSON.stringify(ann.asked.at(-1)!.msg.others)), [{ session: 's1', uuid: 'from-bob' }])
-  // And what the server knows of her own sessions (older ACP transcripts say no folder), never another member's.
-  assert.deepEqual(ann.asked.at(-1)!.msg.sessions, { s1: { cwd: '/x', harness: 'claude', title: 't', project: null } })
 })

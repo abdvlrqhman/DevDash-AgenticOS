@@ -18,8 +18,8 @@ import { guestMay } from './guest.ts'
 import { sharedRoot } from './shared-tools.ts'
 import { sessionSkills, type SessionSkills } from './skill-scope.ts'
 import * as ledger from './ledger.ts'
-import { afterTurn, startBrief, type Meta } from './capture.ts'
-import { allowed, claudeMemOn, CLAUDE_MEM, effective, restoreOn, rulesLine, toolsOf, type MemorySettings } from './memory-mode.ts'
+import * as compacks from './compacks.ts'
+import { ALL_TOOLS, allowed, claudeMemOn, CLAUDE_MEM, devdashOn, effective, restoreOn, rulesLine, toolsOf, type MemorySettings } from './memory-mode.ts'
 
 export const PLUGIN_DIR = fileURLToPath(new URL('../../../packages/claude-plugin', import.meta.url))
 export const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,20}$/
@@ -112,7 +112,7 @@ type Chat = {
   ctxAt?: number
   /** Closed by a Stop that holds its queued messages (interrupt): what it hadn't taken stays queued, not lost. */
   holding?: boolean
-  /** Someone other than the owner wrote in the turn running now: the owner's own words stay out of it (ledger.ts). */
+  /** Someone other than the owner wrote in the turn running now: none of the owner's memory goes into it (compacks.ts). */
   teammate: boolean
   /** When the SessionStart(compact) hook last ran. */
   hookAt?: number
@@ -195,7 +195,7 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   private closed = false
   /** When Claude Code last took a message: a guest turn ends only well after that (endGuest). */
   lastTaken = 0
-  /** What a message becomes as Claude Code takes it (a restore after a compaction goes in front, ledger.ts). */
+  /** What a message becomes as Claude Code takes it (a restore after a compaction goes in front, compacks.ts). */
   onTake?: (m: SDKUserMessage, owner: boolean) => Promise<SDKUserMessage>
   get waiting() { return this.items.length }
   /** `owner`: the session's owner sent it (not a teammate, whatever their access). */
@@ -262,9 +262,8 @@ function setStatus(c: Chat | undefined, id: string, status: Status, detail?: str
 // Added to Claude's system prompt in Chat and CLI: how to run things that must outlive a turn on a shared server.
 /** DevDash's notify tool runs without asking: a permission prompt would itself ping the person it's meant to spare. */
 const NOTIFY = 'mcp__plugin_devdash_devdash__notify'
-/** The session's own memory (ledger.ts): only this session's state and transcript, so they run without asking too. */
-const memoryTools = (mem: MemorySettings) => ['memory_pin', 'memory_search', 'memory_timeline', 'memory_get', 'session_state_get', 'transcript_search', 'transcript_expand']
-  .filter((t) => allowed(mem, t)).map((t) => `mcp__plugin_devdash_devdash__${t}`)
+/** Compacks' tools, as the member chose (compacks.ts): the member's own memory, so they run without asking too. */
+const memoryTools = (mem: MemorySettings) => ALL_TOOLS.filter((t) => allowed(mem, t)).map((t) => `mcp__plugin_devdash_devdash__${t}`)
 const RULES = `You are running on a DevDash server that a team shares and that stays on 24/7.
 New apps, sites and experiments each get their own folder under ~/projects/<short-name> (work in the current folder when it is already a project's own folder, which is the usual case). Never create a project directly in the home folder.
 Long-running processes (web servers, dev servers, APIs, workers, containers) go in the DevDash services center, never in a foreground or background Bash command:
@@ -327,42 +326,40 @@ const WEEK_S = 7 * 86_400
 export type From = { owner?: boolean }
 
 /**
- * The hooks that hand a compacted session its working state back (ledger.ts). SessionStart runs with source "compact"
- * right after Claude Code compacts, mid-turn too, and what it returns as additionalContext reaches the model at once. In
- * a teammate's turn only what isn't the owner's own words goes in; the rest waits for the owner's next message
- * (restoreInto). PostCompact hands over the summary Claude Code just wrote, kept for session_state_get. Subagents'
- * compactions aren't the session's. Exported for tests.
+ * Compacks' hooks for a Chat session (compacks.ts). SessionStart with source "compact" runs right after Claude Code
+ * compacts, mid-turn too, and what it returns reaches the model at once: what Claude Code's fresh summary left out, read
+ * from the transcript. Only in the owner's turn: a teammate's turn gets none of the owner's memory, and the restore stays
+ * owed for the owner's next message (restoreInto). SubagentStart gives a subagent the owner's rules, decisions and dead
+ * ends (also only in the owner's turn). Subagents' own compactions aren't the session's. Exported for tests.
  */
-export function memoryHooks(id: string, file: () => string | null, teammate: () => boolean, chip: (c: ledger.Counts) => void, ran: () => void = () => {},
-  o: { restore?: boolean; summary?: (text: string) => void } = {}) {
+export function memoryHooks(id: string, target: () => compacks.HookTarget, teammate: () => boolean, chip: (c: ledger.Counts) => void, ran: () => void = () => {},
+  o: { restore?: boolean; handoff?: boolean } = {}) {
+  const fail = (what: string) => (err: Error) => { console.error(`compacks [${id.slice(0, 8)}] ${what} failed:`, err.message); return {} }
   return {
     SessionStart: [{
       timeout: 30,
       hooks: [async (h: { source?: string; agent_id?: string }) => {
         if (h.source !== 'compact' || h.agent_id || o.restore === false) return {}
         ran()
-        try {
-          ledger.compacted(id, 'claude SessionStart(compact)')
-          const owner = !teammate()
-          const r = await ledger.restore(id, file(), owner, false)
+        ledger.compacted(id, 'claude SessionStart(compact)')
+        if (teammate()) return {}
+        return compacks.restore(id, target(), false).then((r) => {
           if (!r) return {}
-          if (owner) {
-            ledger.delivered(id, r.n, r.counts, 'claude hook', true)
-            chip(r.counts)
-          } else ledger.partial(id, r.counts)
+          ledger.delivered(id, r.n, r.counts, 'claude hook', true)
+          chip(r.counts)
           return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: r.text } }
-        } catch (err) {
-          console.error(`memory [${id.slice(0, 8)}] restore failed:`, (err as Error).message)
-          return {}
-        }
+        }, fail('restore'))
       }],
     }],
-    PostCompact: [{
-      hooks: [async (h: { compact_summary?: string; agent_id?: string }) => {
-        if (!h.agent_id) try { ledger.summary(id, h.compact_summary); if (typeof h.compact_summary === 'string') o.summary?.(h.compact_summary) } catch { /* kept next time */ }
-        return {}
+    ...(o.handoff ? {
+      SubagentStart: [{
+        timeout: 30,
+        hooks: [async (h: Record<string, unknown>) => {
+          if (teammate()) return {}
+          return compacks.handoff(target(), h).then((text) => (text ? { hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: text } } : {}), fail('handoff'))
+        }],
       }],
-    }],
+    } : {}),
   }
 }
 
@@ -378,7 +375,7 @@ export function unhooked(id: string, hookAt: number, at: number, mem: MemorySett
 function emitChip(id: string, counts: ledger.Counts, at = new Date().toISOString()) {
   emit({ ev: 'claude.msg', id, msg: chipMsg(counts, at) })
 }
-const chipMsg = (counts: ledger.Counts, at: string) => ({ type: 'system', subtype: 'memory_restored', uuid: `memory-${at}`, timestamp: at, counts, text: ledger.chipText(counts) })
+const chipMsg = (counts: ledger.Counts, at: string) => ({ type: 'system', subtype: 'memory_restored', uuid: `memory-${at}`, timestamp: at, counts, text: compacks.chipText(counts) })
 
 /** A restore still pending (a teammate's turn had the compaction) goes in front of the owner's next message, once. Tested. */
 export async function restoreInto(l: Launch, m: SDKUserMessage, owner: boolean): Promise<SDKUserMessage> {
@@ -387,10 +384,11 @@ export async function restoreInto(l: Launch, m: SDKUserMessage, owner: boolean):
   const first = Array.isArray(content) ? (content as { type?: string; text?: string }[]).find((b) => b.type === 'text')?.text : content
   const command = typeof first === 'string' && /^\s*\//.test(first)
   const mem = memoryOf(l)
-  // A new session's first message: the owner's earlier pins for this project go in front (capture.ts startBrief).
-  const brief = startBrief({ id: l.id, fresh: !l.started, owner, command, content, mem, project: l.project ?? null, cwd: l.cwd })
+  // A new session's first message: Compacks' memory of this project goes in front (compacks.ts brief).
+  const brief = await compacks.brief({ id: l.id, fresh: !l.started, owner, command, content, mem, cwd: l.cwd })
   if (!restoreOn(mem)) ledger.settle(l.id)
-  const r = owner && !command && restoreOn(mem) && ledger.pending(l.id) ? await ledger.restore(l.id, memoryFile(l), true) : null
+  const r = owner && !command && restoreOn(mem) && ledger.pending(l.id)
+    ? await compacks.restore(l.id, hookTarget(l)).catch((err: Error) => { console.error(`compacks [${l.id.slice(0, 8)}] restore failed:`, err.message); return null }) : null
   if (r) {
     ledger.delivered(l.id, r.n, r.counts, 'claude next message', true)
     emitChip(l.id, r.counts)
@@ -400,8 +398,8 @@ export async function restoreInto(l: Launch, m: SDKUserMessage, owner: boolean):
   return { ...m, message: { ...m.message, content: [...extra.map((text) => ({ type: 'text', text })), ...(Array.isArray(content) ? content : [{ type: 'text', text: String(content) }])] } }
 }
 
-/** What a session's memories are filed under. */
-const metaOf = (l: Launch): Meta => ({ id: l.id, title: titles.get(l.id) ?? l.title ?? null, cwd: l.cwd, project: l.project ?? null, agent: 'Claude Code' })
+/** The session as Compacks' hooks see it. */
+const hookTarget = (l: Launch): compacks.HookTarget => ({ id: l.id, cwd: l.cwd, file: memoryFile(l) })
 
 /** The session's own transcript file, or null before it has one. */
 function memoryFile(l: Launch) {
@@ -412,15 +410,15 @@ function memoryFile(l: Launch) {
  * For the memory tools (main.ts): a Claude session of this member's, its transcript, and whether a teammate's turn is
  * running. A CLI session after an agent restart is in no map: its file is looked for under every profile.
  */
-export function memoryTarget(id: string): ledger.Target | null {
+export function memoryTarget(id: string): compacks.Target | null {
   const c = chats.get(id)
   const l = c?.launch ?? cliLaunches.get(id)
-  if (l) return { file: memoryFile(l), teammate: !!c && (c.teammate || !!c.guest), memory: c?.mem ?? memoryOf(l), meta: metaOf(l) }
+  if (l) return { file: memoryFile(l), cwd: l.cwd, teammate: !!c && (c.teammate || !!c.guest), memory: c?.mem ?? memoryOf(l) }
   for (const p of profileNames()) {
     const root = join(profileDir(p), 'projects')
     const dir = existsSync(root) ? readdirSync(root).find((d) => existsSync(join(root, d, `${id}.jsonl`))) : undefined
     // The CLI after an agent restart: only the owner types there. Its launch (and so the member's choice) is gone: the default.
-    if (dir) return { file: join(root, dir, `${id}.jsonl`), teammate: false, memory: memoryOf({}), meta: { id, cwd: homedir(), agent: 'Claude Code' } }
+    if (dir) return { file: join(root, dir, `${id}.jsonl`), cwd: homedir(), teammate: false, memory: memoryOf({}) }
   }
   return null
 }
@@ -460,7 +458,7 @@ async function startChat(l: Launch): Promise<Chat> {
     prompt: inbox,
     options: {
       cwd: l.cwd,
-      env: { ...process.env, ...profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, DEVDASH_MEMORY: toolsOf(mem), ...(tn?.env ?? {}) },
+      env: { ...process.env, ...profileEnv(l.profile), DEVDASH_SESSION_ID: l.id, DEVDASH_MEMORY: toolsOf(mem), COMPACKS_NO_UPDATE: '1', ...(tn?.env ?? {}) },
       ...(tn?.mcpServers ? { mcpServers: tn.mcpServers } : {}),
       pathToClaudeCodeExecutable: CLAUDE_BIN,
       ...(l.started ? { resume: l.id } : { sessionId: l.id }),
@@ -479,9 +477,9 @@ async function startChat(l: Launch): Promise<Chat> {
       canUseTool: async (toolName: string, input: Record<string, unknown>, o: AskOptions) =>
         INTERACTIVE.has(toolName) ? { behavior: 'allow', updatedInput: input } : ask(toolName, input, o.suggestions, o.signal, undefined, askInfo(o)),
       hooks: {
-        // A compaction hands the session its working state back at once, mid-turn too (ledger.ts).
-        ...memoryHooks(l.id, () => memoryFile(l), () => !!chat && (chat.teammate || !!chat.guest), (counts) => emitChip(l.id, counts), () => { if (chat) chat.hookAt = Date.now() },
-          { restore: restoreOn(mem), summary: (text) => afterTurn(metaOf(l), null, mem, { summary: text }) }),
+        // Compacks hands a compacted session back what its summary left out, at once, mid-turn too (compacks.ts).
+        ...memoryHooks(l.id, () => hookTarget(l), () => !!chat && (chat.teammate || !!chat.guest), (counts) => emitChip(l.id, counts), () => { if (chat) chat.hookAt = Date.now() },
+          { restore: restoreOn(mem) && compacks.installed(), handoff: devdashOn(mem) && compacks.installed() }),
         // Each turn's end says which wakeups and loops are still scheduled (Claude Code's session_crons).
         Stop: [{
           hooks: [async (h: { session_crons?: { recurring?: boolean }[] }) => {
@@ -550,7 +548,7 @@ async function pump(c: Chat) {
       } else if (msg.type === 'result' && !c.pending.size) {
         setStatus(c, id, 'idle')
         refreshTitle(c.launch)
-        afterTurn(metaOf(c.launch), memoryFile(c.launch), c.mem) // the member's memory: this turn, its commits, the session card
+        compacks.afterTurn(hookTarget(c.launch), c.mem) // Compacks keeps the session's pack for the next session's start
       } else if (msg.type === 'system' && msg.subtype === 'background_tasks_changed') {
         const since = new Map(c.tasks.map((t) => [t.id, t.startedAt]))
         c.tasks = (msg.tasks as { task_id: string; task_type: string; description: string; subagent_type?: string; ambient?: boolean }[])
@@ -564,7 +562,7 @@ async function pump(c: Chat) {
         if (c.status === 'idle') endGuest(c)
         emit({ ev: 'claude.tasks', id, tasks: c.tasks })
       } else if (msg.type === 'system' && msg.subtype === 'compact_boundary' && !msg.parent_tool_use_id) {
-        // The SessionStart(compact) hook counts and restores (ledger.ts). Should it not run, the owner's next message does.
+        // The SessionStart(compact) hook counts and restores (compacks.ts). Should it not run, the owner's next message does.
         console.log(`memory [${id.slice(0, 8)}] claude compact_boundary (${(msg as { compact_metadata?: { trigger?: string } }).compact_metadata?.trigger ?? '?'})`)
         const at = Date.now()
         setTimeout(() => unhooked(id, c.hookAt ?? 0, at, c.mem), 30_000).unref()
@@ -1429,7 +1427,7 @@ export function hook(p: { session_id?: string; hook_event_name?: string; notific
   const l = cliLaunches.get(id)
   if (l && (status === 'idle' || status === 'stopped')) {
     refreshTitle(l)
-    afterTurn(metaOf(l), memoryFile(l), memoryOf(l)) // the CLI's turns go into the member's memory too
+    compacks.afterTurn(hookTarget(l), memoryOf(l)) // the CLI's sessions too
   }
 }
 

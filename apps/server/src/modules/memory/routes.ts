@@ -5,9 +5,10 @@ import type { Db } from '../../core/db.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { AuthEnv, authMiddleware } from '../auth/routes.ts'
 
-// The memory a member's sessions get, and their own memory store. The choice is kept here and sent with every session
-// launch (claude/service.ts); the memories themselves live only in the member's home, read and changed through their
-// own agent (apps/agent/src/recall.ts). Every route acts for the signed-in member alone: there is no way to name another.
+// The memory a member's sessions get, and what it keeps. The choice is kept here and sent with every session launch
+// (claude/service.ts): Compacks (stored as 'devdash', its name from before), claude-mem, both, or none. What it keeps
+// lives only in the member's home, read and changed through their own agent: Compacks' pins (apps/agent/src/compacks.ts)
+// and the memory before Compacks, read-only (recall.ts). Every route acts for the signed-in member alone.
 
 export const MEMORY_MODES = ['devdash', 'claude-mem', 'both', 'off'] as const
 export type MemoryMode = (typeof MEMORY_MODES)[number]
@@ -46,7 +47,12 @@ const Settings = z.object({
 })
 const List = z.object({ q: z.string().max(300).optional(), kind: z.string().regex(/^[a-z_-]{1,20}$/).optional(), project: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(100).optional() })
 const Id = z.coerce.number().int().positive()
-type Status = { stats: { total: number; kinds: Record<string, number> }; backfill: { running: boolean; files: number; entries: number; error: string | null; at: number | null }; claudeMem: { enabled: boolean; data: boolean } }
+type Status = {
+  stats: { total: number; kinds: Record<string, number> }
+  compacks: { installed: boolean; version: string | null; pins: number; migrated: { project: number; session: number; skipped: number; failed: number } | null }
+  claudeMem: { enabled: boolean }
+}
+export type CompacksPin = { id: string; kind: string; text: string; detail: string | null; project: string; scope: 'project' | 'session'; file: string }
 export type MemoryItem = {
   id: number; kind: string; type: string; title: string; snippet: string; sessionId: string | null; sessionTitle: string | null; project: string | null
   agent: string | null; at: number; superseded: boolean; teammate: boolean
@@ -54,11 +60,6 @@ export type MemoryItem = {
 
 export function memoryRoutes(db: Db, agents: Pick<AgentsService, 'request'>, mw: Pick<ReturnType<typeof authMiddleware>, 'requireUser'>) {
   const repo = memoryRepo(db)
-  const othersIn = db.prepare(`select m.session_id as session, m.message_uuid as uuid from claude_message_senders m
-    join claude_sessions s on s.id = m.session_id where s.owner_id = ? and m.user_id <> ?`)
-  // The member's own sessions, as the server knows them: what their older transcripts don't say (folder, project, agent).
-  const sessionsOf = db.prepare(`select s.id, s.cwd, s.harness, s.title, p.slug as project from claude_sessions s
-    left join projects p on p.id = s.project_id where s.owner_id = ?`)
   const me = (c: { get: (k: 'user') => { id: number; username: string } }) => c.get('user')
   const ask = <T>(username: string, msg: object, timeoutMs = 30_000) => agents.request<T & { ok?: true }>(username, msg, timeoutMs)
   const id = (v: string) => {
@@ -86,6 +87,11 @@ export function memoryRoutes(db: Db, agents: Pick<AgentsService, 'request'>, mw:
       if (s.retentionDays !== (before?.retentionDays ?? MEMORY_DEFAULTS.retentionDays)) await ask(u.username, { op: 'memory.configure', retentionDays: s.retentionDays }).catch(() => {})
       return c.json({ saved: s })
     })
+    // Compacks' pins, every project's and session's; retiring one keeps its history (Compacks' own way).
+    .get('/pins', async (c) => c.json(await ask<{ pins: CompacksPin[] }>(me(c).username, { op: 'memory.pins' })))
+    .post('/pins/retire', json(z.object({ id: z.string().min(1).max(200), file: z.string().min(1).max(1000) })), async (c) =>
+      c.json(await ask<{ deleted: boolean }>(me(c).username, { op: 'memory.pin.delete', ...c.req.valid('json') })))
+    // The memory before Compacks: searched, read and deleted, never added to.
     .get('/', query(List), async (c) => {
       const { q, kind, project, limit } = c.req.valid('query')
       return c.json(await ask<{ items: MemoryItem[] }>(me(c).username, { op: 'memory.list', q: q ?? '', kind, project, limit }))
@@ -93,13 +99,4 @@ export function memoryRoutes(db: Db, agents: Pick<AgentsService, 'request'>, mw:
     .get('/:id', async (c) => c.json(await ask<{ text: string }>(me(c).username, { op: 'memory.get', id: id(c.req.param('id')) })))
     .delete('/:id', async (c) => c.json(await ask<{ deleted: boolean }>(me(c).username, { op: 'memory.delete', id: id(c.req.param('id')) })))
     .delete('/', async (c) => c.json(await ask<{ deleted: number }>(me(c).username, { op: 'memory.clear' })))
-    .post('/import', async (c) => c.json(await ask<{ observations: number; summaries: number; prompts: number; skipped: number }>(me(c).username, { op: 'memory.import' }, 120_000)))
-    // With the messages others sent in the member's sessions (full-access teammates' carry no note): never kept as theirs.
-    .post('/backfill', json(z.object({ days: z.number().int().min(1).max(3650) })), async (c) => {
-      const u = me(c)
-      const others = othersIn.all(u.id, u.id) as { session: string; uuid: string }[]
-      const rows = sessionsOf.all(u.id) as { id: string; cwd: string; harness: string; title: string; project: string | null }[]
-      const sessions = Object.fromEntries(rows.map(({ id, ...s }) => [id, s]))
-      return c.json(await ask<{ started: boolean; backfill: Status['backfill'] }>(u.username, { op: 'memory.backfill', days: c.req.valid('json').days, others, sessions }))
-    })
 }

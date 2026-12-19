@@ -15,6 +15,8 @@ const run = promisify(execFile)
 /** Google's release manifests for Antigravity's CLI, as its own installer reads them (antigravity.google/cli/install.sh). */
 const AGY_MANIFESTS = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
 const read = (path: string) => { try { return readFileSync(path, 'utf8') } catch { return null } }
+/** The Compacks DevDash is built for: the same as apps/agent compacks.ts VERSION and deploy/compacks-update.sh's default. */
+export const COMPACKS_VERSION = '0.1.5'
 /** The release this server runs (/opt/devdash/releases/<id>, the real path it started from): agents should run it too. */
 export const RELEASE = basename(resolve(import.meta.dirname, '../../../../..'))
 
@@ -161,6 +163,12 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
     newest: () => fetch(`${AGY_MANIFESTS}/linux_${process.arch === 'arm64' ? 'arm64' : 'amd64'}.json`, { signal: AbortSignal.timeout(5000) })
       .then((r) => r.json() as Promise<{ version?: string }>).then((j) => (/^\d+\.\d+\.\d+$/.test(j.version ?? '') ? j.version! : null)),
   })
+  // Compacks, every member's memory (deploy/compacks-update.sh): its newest is the version this DevDash is built and
+  // tested against (apps/agent compacks.ts VERSION), which the update installs; a later release comes with DevDash's own
+  // update. Sessions run it fresh for each step, so a new version applies at once.
+  const compacks = agentInstall({
+    name: 'compacks', read: ran('/opt/devdash/compacks/current/bin/compacks'), installed: linked('compacks'), newest: async () => COMPACKS_VERSION,
+  })
   // The team browser: neko's image. An update downloads its newest release of the major version the root helper speaks
   // (its settings and API), which the browser runs from its next start.
   let neko: { image: string; major: number } | null = null
@@ -194,6 +202,7 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
           opencode: { version: await opencode.version(), ...(await opencode.state()) },
           codex: { version: await codex.version(), ...(await codex.state()) },
           antigravity: { version: await antigravity.version(), ...(await antigravity.state()) },
+          compacks: { version: await compacks.version(), ...(await compacks.state()) },
           browser: await teamBrowser.state(),
         },
         backup: backup ? JSON.parse(backup) as { at: number; ok: boolean; snapshot: string; bytes: number; offsite: boolean; note: string } : null,
@@ -226,6 +235,8 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
     updateCodex: () => codex.update(),
     /** Admins: install Antigravity's CLI, or update it to its latest release, for everyone. */
     updateAntigravity: () => antigravity.update(),
+    /** Admins: install Compacks, or update it to the version this DevDash is built for, for everyone. */
+    updateCompacks: () => compacks.update(),
     /** Admins: the team browser to the newest release of its version line. */
     updateBrowser: () => teamBrowser.update(),
 

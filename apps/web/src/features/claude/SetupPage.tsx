@@ -96,7 +96,7 @@ export function SetupPage() {
             Signing in opens a terminal running Claude's own sign-in. Open the link it prints, approve, then paste the code back. DevDash never sees your Claude credentials.
           </p>
         </Group>
-        <Group title="Memory" description="What all your sessions remember from earlier ones, on every agent: DevDash's own memory, claude-mem, both, or none. Your memories are in Account → Memory.">
+        <Group title="Memory" description="What all your sessions remember from earlier ones, on every agent: Compacks, claude-mem, both, or none. Your pins are in Account → Memory.">
           <MemorySettingsCard />
         </Group>
         {!q.isPending && profiles.length > 0 && <MemorySection profiles={profiles} />}
@@ -435,7 +435,7 @@ const pill = 'rounded-xl'
 /** Per profile: Claude Code's own memory (the default) or claude-mem on top of it. */
 function MemorySection({ profiles }: { profiles: Profile[] }) {
   return (
-    <Group title="claude-mem install" description="Installs claude-mem in a Claude Code profile (Claude Code's own CLAUDE.md and auto memory stay either way). Whether sessions use it follows Memory above: with DevDash or Off chosen there, it stays installed but isn't loaded. It summarizes in the background with your Claude plan.">
+    <Group title="claude-mem install" description="Installs claude-mem in a Claude Code profile (Claude Code's own CLAUDE.md and auto memory stay either way). Whether sessions use it follows Memory above: with Compacks or Off chosen there, it stays installed but isn't loaded. It summarizes in the background with your Claude plan.">
       <ul className="flex flex-col gap-0.5 rounded-2xl bg-surface p-1.5">
         {profiles.map((p) => <MemoryRow key={p.name} profile={p} />)}
       </ul>

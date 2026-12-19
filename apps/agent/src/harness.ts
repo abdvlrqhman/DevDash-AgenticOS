@@ -14,7 +14,7 @@ import {
   type From, type Guest, type HistoryMessage, type Launch, type Pending, type Status, type Took,
 } from './claude.ts'
 import * as ledger from './ledger.ts'
-import { afterTurn, agentName, startBrief, type Meta } from './capture.ts'
+import * as compacks from './compacks.ts'
 import { claudeMemOn, restoreOn, toolsOf, type MemorySettings } from './memory-mode.ts'
 import { searchServer } from './memory.ts'
 import { guestMay } from './guest.ts'
@@ -194,13 +194,21 @@ function readTranscript(id: string): (HistoryMessage & { timestamp?: string })[]
   }
   return out
 }
-/** Each line says its folder and agent, as Claude Code's say their folder: a backfill reads them (capture.ts metaOf). */
+const AGENT_NAMES: Record<string, string> = { opencode: 'OpenCode', codex: 'Codex', antigravity: 'Antigravity' }
+/**
+ * Each line says its folder, agent and session, as Claude Code's say theirs: Compacks reads them (the project its pins
+ * belong to, the session its pack and pins are kept under).
+ */
 function keep(l: Pick<Launch, 'id' | 'cwd' | 'harness'>, msgs: Record<string, unknown>[]) {
   if (!msgs.length) return
   mkdirSync(DIR(), { recursive: true, mode: 0o700 })
   const at = new Date().toISOString()
-  const agent = agentName(l.harness)
-  appendFileSync(transcriptFile(l.id), msgs.map((m) => `${JSON.stringify({ ...m, timestamp: m.timestamp ?? at, cwd: m.cwd ?? l.cwd, agent: m.agent ?? agent })}\n`).join(''), { mode: 0o600 })
+  const agent = AGENT_NAMES[l.harness ?? ''] ?? l.harness ?? null
+  // The folder first: Compacks' search across sessions finds a transcript by its folder in the file's first 16 KB.
+  appendFileSync(transcriptFile(l.id), msgs.map((m) => {
+    const where = { cwd: m.cwd ?? l.cwd, sessionId: m.sessionId ?? l.id }
+    return `${JSON.stringify({ ...where, ...m, ...where, timestamp: m.timestamp ?? at, agent: m.agent ?? agent })}\n`
+  }).join(''), { mode: 0o600 })
 }
 
 /** A user message that is the person's own prompt (not a tool result). */
@@ -319,7 +327,7 @@ export function sessionMcp(l: Pick<Launch, 'id' | 'harness' | 'openToOthers'>, m
   }
   // Not where a teammate's turn runs past the guest gate (an agent that asks only beyond its mode, opened to them):
   // claude-mem holds the owner's own memory. Elsewhere its filter asks the agent before each call, and refuses in a
-  // teammate's turn (ledger.ts tool).
+  // teammate's turn (compacks.ts tool).
   const cm = claudeMemOn(mem) && !(AGENTS[l.harness ?? '']?.asksBeyondMode && l.openToOthers) ? claudeMem() : null
   if (cm) mcp['claude-mem'] = { type: 'local', command: cm.command, environment: { ...cm.env, DEVDASH_AGENT_SOCKET: process.env.DEVDASH_AGENT_SOCKET ?? '', DEVDASH_SESSION_ID: l.id } }
   return mcp
@@ -896,16 +904,16 @@ async function runTurns(c: Chat) {
         const command = !!commandText(next.content, c.commands) || /^\s*\//.test(String(prompt[0]?.text ?? ''))
         if (!restoreOn(c.mem)) ledger.settle(c.launch.id)
         const restore = next.owner && !command && restoreOn(c.mem)
-          ? await ledger.restore(c.launch.id, transcriptFile(c.launch.id), true, true, next.uuid).catch(() => null) : null
+          ? await compacks.restore(c.launch.id, hookTarget(c.launch)).catch((err: Error) => { console.error(`compacks [${c.launch.id.slice(0, 8)}] restore failed:`, err.message); return null }) : null
         if (restore) prompt.unshift({ type: 'text', text: restore.text })
-        // A new session's first message: the owner's earlier pins for this project go in front (capture.ts startBrief).
-        const brief = startBrief({ id: c.launch.id, fresh: c.fresh, owner: next.owner, command, content: next.content, mem: c.mem, project: c.launch.project ?? null, cwd: c.launch.cwd })
+        // A new session's first message: Compacks' memory of this project goes in front (compacks.ts brief).
+        const brief = await compacks.brief({ id: c.launch.id, fresh: c.fresh, owner: next.owner, command, content: next.content, mem: c.mem, cwd: c.launch.cwd })
         if (brief) prompt.unshift({ type: 'text', text: brief })
         const r = await c.rpc.request<{ stopReason: string; usage?: Usage }>('session/prompt', { sessionId: c.sessionId, prompt })
         if (restore) delivered(c, restore)
         for (const t of c.children.values()) t.flush()
         c.t.end({ stopReason: r.stopReason, durationMs: Date.now() - started, costUsd: c.cost, usage: r.usage, fresh: c.fresh })
-        afterTurn(metaOf(c.launch), transcriptFile(c.launch.id), c.mem) // the member's memory: this turn, its commits, the session card
+        compacks.afterTurn(hookTarget(c.launch), c.mem) // Compacks keeps the session's pack for the next session's start
       } catch (err) {
         if (c.stopping) return void c.t.end({ stopReason: 'cancelled', durationMs: Date.now() - started, costUsd: c.cost, fresh: c.fresh })
         const msg = (err as Error).message
@@ -932,19 +940,19 @@ function endGuest(c: Chat) {
 /** A restore the agent took (its prompt went through): counted, and its chip kept after the message in our transcript. */
 function delivered(c: Chat, r: { n: number; counts: ledger.Counts }) {
   ledger.delivered(c.launch.id, r.n, r.counts, `${c.launch.harness} next message`)
-  const chip = { type: 'system', subtype: 'memory_restored', uuid: randomUUID(), counts: r.counts, text: ledger.chipText(r.counts) }
+  const chip = { type: 'system', subtype: 'memory_restored', uuid: randomUUID(), counts: r.counts, text: compacks.chipText(r.counts) }
   keep(c.launch, [chip])
   emit({ ev: 'claude.msg', id: c.launch.id, msg: chip })
 }
 
 /** For the memory tools (main.ts): an ACP session's transcript (DevDash's own), and whether a teammate's turn is running. */
-export function memoryTarget(id: string): ledger.Target | null {
+export function memoryTarget(id: string): compacks.Target | null {
   if (!existsSync(transcriptFile(id))) return null
   const c = chats.get(id)
   // Not running: its launch (and so the member's choice) is gone; a transcript of DevDash's own in this home is theirs.
-  return { file: transcriptFile(id), teammate: !!c && (c.teammate || !!c.guest), memory: c?.mem ?? memoryOf({}), meta: c ? metaOf(c.launch) : { id, cwd: homedir() } }
+  return { file: transcriptFile(id), cwd: c?.launch.cwd ?? homedir(), teammate: !!c && (c.teammate || !!c.guest), memory: c?.mem ?? memoryOf({}) }
 }
-const metaOf = (l: Launch): Meta => ({ id: l.id, title: titles.get(l.id) ?? l.title ?? null, cwd: l.cwd, project: l.project ?? null, agent: agentName(l.harness) })
+const hookTarget = (l: Launch): compacks.HookTarget => ({ id: l.id, cwd: l.cwd, file: transcriptFile(l.id) })
 
 function closed(c: Chat) {
   const id = c.launch.id

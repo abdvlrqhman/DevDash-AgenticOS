@@ -33,10 +33,9 @@ const HARMLESS = new Set([
   'SlashCommand', 'TaskOutput', 'TaskStop', 'SendMessage', 'ListAgents', 'EnterWorktree', 'ExitWorktree', 'ScheduleWakeup',
   'CronCreate', 'CronDelete', 'CronList', 'PushNotification', 'LSP',
   'mcp__plugin_devdash_devdash__notify', // tells people something; uses none of the owner's accounts
-  // The session's own memory: in a teammate's turn it leaves the owner's words out, or refuses (ledger.ts tool).
-  'mcp__plugin_devdash_devdash__memory_pin', 'mcp__plugin_devdash_devdash__session_state_get',
-  'mcp__plugin_devdash_devdash__transcript_search', 'mcp__plugin_devdash_devdash__transcript_expand',
-  'mcp__plugin_devdash_devdash__memory_search', 'mcp__plugin_devdash_devdash__memory_timeline', 'mcp__plugin_devdash_devdash__memory_get',
+  // Compacks, the member's memory: in a teammate's turn it keeps a pin to that session or refuses (compacks.ts tool).
+  ...['compacks_pack', 'compacks_search', 'compacks_expand', 'compacks_pin', 'compacks_handoff', 'compacks_verify', 'memory_pin', 'session_state_get',
+    'transcript_search', 'transcript_expand', 'memory_search', 'memory_timeline', 'memory_get'].map((t) => `mcp__plugin_devdash_devdash__${t}`),
 ])
 /** File tools, and which of their inputs is a path. */
 const PATHS: Record<string, string[]> = {

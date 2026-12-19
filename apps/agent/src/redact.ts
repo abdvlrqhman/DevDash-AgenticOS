@@ -1,5 +1,7 @@
-// Secrets out of text before it goes into the member's memory store (recall.ts). Patterns, no model: keys and tokens
-// with a known shape, private key blocks, JWTs, passwords in URLs, and env-style assignments to secret-looking names.
+// Secrets out of text before it goes on a command line, which everyone on the server can read (ps): the earlier pins
+// compacks.ts migrate hands to `compacks pin` (Compacks redacts what it keeps, with the same patterns). Patterns, no
+// model: keys and tokens with a known shape, private key blocks, JWTs, passwords in URLs, and env-style assignments to
+// secret-looking names.
 
 const R = '[redacted]'
 const RULES: [RegExp, string | ((...m: string[]) => string)][] = [

@@ -1,0 +1,9 @@
+[Unit]
+Description=DevDash: install Compacks, every member's memory, at the version this release is built for
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/local/libexec/devdash-compacks-update.sh
+Nice=10

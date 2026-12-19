@@ -1,34 +1,15 @@
-// The member's own memory across sessions: one SQLite file in their home (~/.local/share/devdash/memory.db, mode 0600),
-// opened by their agent only. No server copy, no daemon, no model: what goes in is what the sessions already wrote
-// (pins, compaction summaries, each turn's reply and steps, commits, a session card), scrubbed of secrets on the way in.
-// Searched with FTS5 (bm25). Private to the member: nothing here is shared with teammates, and the tools refuse in
-// a teammate's turn (ledger.ts tool).
+// The memory before Compacks, read-only: one SQLite file in the member's home (~/.local/share/devdash/memory.db, mode
+// 0600) that DevDash wrote until Compacks took over (pins, compaction summaries, each turn's reply and steps, commits,
+// session cards, claude-mem imports), scrubbed on the way in. Nothing is added any more; it stays searchable (FTS5,
+// bm25) for what Compacks' search doesn't read (commits, session cards, imports, sessions of removed worktrees and
+// DevDash transcripts too old to name their folder), and the member can still delete from it (Account → Memory), as retention does. Its pins went to
+// Compacks once (compacks.ts migrate); switching back to the memory before Compacks finds it as it was. Private to the member, and
+// never read in a teammate's turn (compacks.ts tool).
 import { closeSync, mkdirSync, openSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { redact } from './redact.ts'
 
-export type Entry = {
-  /** Where it came from: pin, summary (a compaction's), turn, commit, digest (the session card), import (claude-mem). */
-  kind: string
-  /** What it is: a pin's kind, or decision, bugfix, feature, discovery, change, failure, session, summary, prompt. */
-  type: string
-  title: string
-  body: string
-  sessionId?: string | null
-  sessionTitle?: string | null
-  project?: string | null
-  cwd?: string | null
-  agent?: string | null
-  files?: string[]
-  /** Written in a teammate's turn: never the owner's word, and never in a session-start brief. */
-  teammate?: boolean
-  at?: number
-  /** One per thing it records (a pin, a turn, a commit, a session card): written again, it updates in place. */
-  key: string
-}
 export type Row = {
   id: number; kind: string; type: string; title: string; body: string; session_id: string | null; session_title: string | null
   project: string | null; cwd: string | null; agent: string | null; files: string; teammate: number; created_at: number
@@ -115,48 +96,9 @@ const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trim
 const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim()
 /** About what a text costs in tokens: four characters to one in English, about two in Arabic (and other scripts). */
 export const tokens = (t: string) => Math.ceil((t.length + t.replace(/[\x00-\x7f]/g, '').length) / 4)
-
-/** Writes one entry (scrubbed here: the one way in), updating the one with the same key. Returns its id. */
-export function put(e: Entry): number {
-  const d = open()
-  const title = clip(oneLine(redact(e.title)), 200)
-  const body = clip(redact(e.body).trim(), 8000)
-  const files = (e.files ?? []).slice(0, 40).join('\n')
-  const hash = hashOf(e.type, title, body)
-  // A resumed or forked Claude Code session copies its history into a new transcript: the same turn twice is kept once.
-  const twin = e.kind === 'turn' ? d.prepare("select id from memories where hash = ? and key <> ? and kind = 'turn'").get(hash, e.key) as { id: number } | undefined : undefined
-  if (twin && !d.prepare('select 1 from memories where key = ?').get(e.key)) return twin.id
-  d.prepare(`insert into memories (kind, type, title, body, session_id, session_title, project, cwd, agent, files, teammate, created_at, key, hash)
-    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    on conflict(key) do update set type = excluded.type, title = excluded.title, body = excluded.body, session_title = excluded.session_title,
-      project = coalesce(excluded.project, project), files = excluded.files, teammate = excluded.teammate, hash = excluded.hash`)
-    .run(e.kind, e.type, title, body, e.sessionId ?? null, e.sessionTitle ? clip(oneLine(redact(e.sessionTitle)), 160) : null, e.project ?? null,
-      e.cwd ?? null, e.agent ?? null, files, e.teammate ? 1 : 0, e.at ?? Date.now(), e.key, hash)
-  return (d.prepare('select id from memories where key = ?').get(e.key) as { id: number }).id
-}
-/** What makes two entries the same: their words, not which transcript (the line pointing at it) they were read from. */
-const hashOf = (type: string, title: string, body: string) =>
-  createHash('sha1').update(`${type}\n${title}\n${body.replace(/\n\((transcript #|subagent )[^\n]*\)$/, '')}`).digest('hex')
-/** Whether the same content is stored already (imports skip it). */
-export const has = (type: string, title: string, body: string) => {
-  const hash = hashOf(type, clip(oneLine(redact(title)), 200), clip(redact(body).trim(), 8000))
-  return !!open().prepare('select 1 from memories where hash = ?').get(hash)
-}
-
-/** A session's folder, project and agent on every entry of it (a backfill learned them from the server). */
-export const relabel = (sessionId: string, cwd: string, project: string | null, agent: string | null) =>
-  void open().prepare('update memories set cwd = ?, project = coalesce(?, project), agent = coalesce(?, agent) where session_id = ?').run(cwd, project, agent, sessionId)
-
-/** How many turns a session has recorded (its card says). */
-export const turnCount = (sessionId: string) => (open().prepare("select count(*) as n from memories where session_id = ? and kind = 'turn'").get(sessionId) as { n: number }).n
 export const byId = (id: number) => (open().prepare('select * from memories where id = ?').get(id) as Row | undefined) ?? null
-
-/** `old` no longer holds: `by` replaced it. Searches leave it out from now on. */
-export function supersede(old: number, by: number) {
-  if (old === by) throw new Error('A memory cannot replace itself.')
-  const r = open().prepare('update memories set valid_until = ?, superseded_by = ? where id = ? and superseded_by is null').run(Date.now(), by, old)
-  if (!r.changes) throw new Error(`No current memory #${old} to replace (memory_search lists their ids).`)
-}
+/** Every pin, the owner's and teammates', replaced ones too, oldest first (compacks.ts migrate). */
+export const pins = () => open().prepare("select * from memories where kind = 'pin' order by created_at, id").all() as Row[]
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Search
@@ -271,28 +213,7 @@ export function get(ids: number[]): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The session-start brief, the web's list, deleting, retention
-
-const BRIEF_TYPES = ['constraint', 'decision', 'dead_end', 'fact']
-/**
- * The owner's current pins for this project (or folder), newest first, within ~300 tokens; null when there are none.
- * Never pins made in a teammate's turn.
- */
-export function brief(project: string | null, cwd: string, max = 300): string | null {
-  const rows = open().prepare(`select * from memories where kind = 'pin' and teammate = 0 and superseded_by is null
-    and type in (${BRIEF_TYPES.map(() => '?').join(',')}) and (project = ? or cwd = ?) order by created_at desc limit 12`)
-    .all(...BRIEF_TYPES, project ?? '', cwd) as Row[]
-  const lines: string[] = []
-  let used = 0
-  for (const r of rows) {
-    const line = `- ${r.type} (#${r.id}, ${day(r.created_at)}): ${clip(r.body.split('\n')[0]!, 260)}`
-    if (used + tokens(line) > max) break
-    lines.push(line)
-    used += tokens(line)
-  }
-  if (!lines.length) return null
-  return `<system-reminder>From your earlier sessions here (DevDash memory, private to the owner):\n${lines.join('\n')}\nmemory_search finds more from earlier sessions; memory_pin with replaces updates one that no longer holds.\n</system-reminder>`
-}
+// The web's list, deleting, retention
 
 /** For Account → Memory: newest first, or best matches. */
 export function list(q: string, f: Filters & { offset?: number }) {

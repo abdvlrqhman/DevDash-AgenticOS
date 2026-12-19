@@ -23,8 +23,7 @@ import * as files from './files.ts'
 import * as memory from './memory.ts'
 import * as ledger from './ledger.ts'
 import * as recall from './recall.ts'
-import { backfill, type Known } from './capture.ts'
-import { claudeMemDb, importClaudeMem } from './claude-mem-import.ts'
+import * as compacks from './compacks.ts'
 import { claudeMemEnabled } from './memory-mode.ts'
 import { existsSync } from 'node:fs'
 import * as mentions from './mentions.ts'
@@ -45,6 +44,14 @@ process.env.DEVDASH_AGENT_SOCKET ??= `/run/devdash/agent-${process.env.USER}.soc
 process.env.DISABLE_AUTOUPDATER = '1'
 // The team's shared SDKs and package caches (shared-tools.ts), before any session, terminal or service starts.
 startSharedTools()
+// The memory before Compacks, brought over once (each pin once, whenever this agent starts; compacks.ts migrate).
+let migrated: Awaited<ReturnType<typeof compacks.migrate>> | null = null
+setTimeout(() => void compacks.migrate().then((r) => {
+  migrated = r
+  if (r.project || r.session || r.failed) console.log(`compacks: brought over ${r.project} project pins and ${r.session} session pins${r.failed ? `, ${r.failed} failed` : ''}`)
+}, (err: Error) => console.error('compacks migrate:', err.message)), 5000).unref()
+// Each session's list of teammates' messages, where Compacks reads it when another session searches (ledger.othersFile).
+try { ledger.othersFiles() } catch (err) { console.error('compacks not-owner lists:', (err as Error).message) }
 
 async function ensureTerminal(name: string, cols: number, rows: number) {
   if (await hasSession(term(name))) return
@@ -256,51 +263,35 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'tailscale.up': (r) => tailscale.up(r),
   'tailscale.status': () => tailscale.status(),
   'tailscale.down': () => tailscale.down(),
-  // The member's own memory across sessions (recall.ts), for Account → Memory. The server asks only for the member themself.
-  'memory.status': () => ({ stats: recall.stats(), backfill: backfillJob, claudeMem: { enabled: claudeMemEnabled(), data: existsSync(claudeMemDb()) } }),
+  // Account → Memory, for the member themself (the server asks for no one else): Compacks' pins, and the memory before
+  // Compacks (recall.ts), read-only but still theirs to delete.
+  'memory.status': async () => ({
+    stats: existsSync(recall.dbPath()) ? recall.stats() : { total: 0, kinds: {} },
+    compacks: { installed: compacks.installed(), version: await compacks.version(), pins: compacks.listPins().length, migrated },
+    claudeMem: { enabled: claudeMemEnabled() },
+  }),
+  'memory.pins': () => ({ pins: compacks.listPins() }),
+  'memory.pin.delete': (r) => ({ deleted: compacks.retirePin(str(r.id, 'id'), str(r.file, 'file')) }),
   'memory.list': (r) => ({
-    items: recall.list(typeof r.q === 'string' ? r.q.slice(0, 300) : '', { kind: typeof r.kind === 'string' && r.kind ? r.kind : null, project: typeof r.project === 'string' && r.project ? r.project : null, limit: Number(r.limit) || 50 }),
+    items: existsSync(recall.dbPath()) ? recall.list(typeof r.q === 'string' ? r.q.slice(0, 300) : '', { kind: typeof r.kind === 'string' && r.kind ? r.kind : null, project: typeof r.project === 'string' && r.project ? r.project : null, limit: Number(r.limit) || 50 }) : [],
   }),
   'memory.get': (r) => ({ text: recall.get([Number(r.id)]) }),
-  'memory.delete': (r) => ({ deleted: ledger.removeMemory(Number(r.id)) }),
-  'memory.clear': () => ({ deleted: ledger.clearMemory() }),
-  'memory.import': () => importClaudeMem(),
+  'memory.delete': (r) => ({ deleted: recall.remove(Number(r.id)) }),
+  'memory.clear': () => ({ deleted: existsSync(recall.dbPath()) ? recall.clear() : 0 }),
   'memory.configure': (r) => {
     const days = Number(r.retentionDays)
     if (!Number.isInteger(days) || days < 7 || days > 3650) throw new Error('Retention is 7 to 3650 days.')
-    return { pruned: recall.prune(days) }
-  },
-  // Once, in the background, one transcript at a time: the agent keeps answering its sessions meanwhile.
-  'memory.backfill': (r) => {
-    if (backfillJob.running) return { started: false, backfill: backfillJob }
-    const days = Math.min(Math.max(Number(r.days) || 90, 1), 3650)
-    // Messages others sent in the member's sessions (the server knows): never read as the owner's words.
-    for (const o of Array.isArray(r.others) ? r.others as { session?: unknown; uuid?: unknown }[] : []) {
-      if (typeof o.session === 'string' && typeof o.uuid === 'string' && ledger.ID_RE.test(o.session)) ledger.sent(o.session, o.uuid, false)
-    }
-    // The server's record of the member's sessions (folder, project, agent): what older transcripts don't say.
-    const sessions: Record<string, Known> = {}
-    for (const [id, v] of Object.entries(r.sessions && typeof r.sessions === 'object' ? r.sessions as Record<string, Partial<Known>> : {})) {
-      const s = (k: keyof Known) => (typeof v?.[k] === 'string' && v[k] ? v[k] : null)
-      if (ledger.ID_RE.test(id) && s('cwd')?.startsWith('/')) sessions[id] = { cwd: s('cwd')!, project: s('project'), harness: s('harness'), title: s('title') }
-    }
-    backfillJob = { running: true, files: 0, entries: 0, error: null, at: Date.now() }
-    void backfill({ days, sessions, onFile: () => backfillJob.files++ })
-      .then((b) => { backfillJob = { ...backfillJob, running: false, entries: b.entries, at: Date.now() } })
-      .catch((err: Error) => { backfillJob = { ...backfillJob, running: false, error: err.message.slice(0, 300), at: Date.now() } })
-    return { started: true, backfill: backfillJob }
+    return { pruned: existsSync(recall.dbPath()) ? recall.prune(days) : 0 }
   },
   // From the member's own processes (the `devdash` command): relayed to the server, which knows who this agent is.
-  // The session's own memory (ledger.ts) is answered here: its transcript never leaves this agent.
+  // Compacks' tools are answered here: the session's transcript and the member's memory never leave this agent.
   rpc: async (r) => {
     const method = str(r.method, 'method')
-    if (!ledger.LOCAL_TOOLS.has(method)) return { result: await rpc(method, r.params) }
+    if (!compacks.LOCAL_TOOLS.has(method)) return { result: await rpc(method, r.params) }
     const p = (r.params ?? {}) as { sessionId?: unknown; args?: Record<string, unknown> }
-    return { result: await ledger.tool(method, p.sessionId, p.args ?? {}, (id) => harness.memoryTarget(id) ?? claude.memoryTarget(id)) }
+    return { result: await compacks.tool(method, p.sessionId, p.args ?? {}, (id) => harness.memoryTarget(id) ?? claude.memoryTarget(id)) }
   },
 }
-
-let backfillJob: { running: boolean; files: number; entries: number; error: string | null; at: number | null } = { running: false, files: 0, entries: 0, error: null, at: null }
 
 // Requests to the server over the event connection: {ev:'rpc', rpc, method, params} up, {rpc, result|error} back.
 const calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()

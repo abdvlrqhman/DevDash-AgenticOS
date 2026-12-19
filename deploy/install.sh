@@ -122,11 +122,16 @@ install -m 755 -o root -g root "$REL/deploy/claude-update.sh" /usr/local/libexec
 install -m 755 -o root -g root "$REL/deploy/opencode-update.sh" /usr/local/libexec/devdash-opencode-update.sh
 install -m 755 -o root -g root "$REL/deploy/codex-update.sh" /usr/local/libexec/devdash-codex-update.sh
 install -m 755 -o root -g root "$REL/deploy/antigravity-update.sh" /usr/local/libexec/devdash-antigravity-update.sh
+install -m 755 -o root -g root "$REL/deploy/compacks-update.sh" /usr/local/libexec/devdash-compacks-update.sh
 install -m 755 -o root -g root "$REL/deploy/self-deploy.sh" /usr/local/libexec/devdash-deploy.sh
-for unit in system-devdash-agent.slice devdash-server.service devdash-helper.socket devdash-helper@.service devdash-agent@.socket devdash-agent@.service devdash-backup.service devdash-backup.timer devdash-claude-update.service devdash-opencode-update.service devdash-codex-update.service devdash-antigravity-update.service devdash-deploy@.service; do
+for unit in system-devdash-agent.slice devdash-server.service devdash-helper.socket devdash-helper@.service devdash-agent@.socket devdash-agent@.service devdash-backup.service devdash-backup.timer devdash-claude-update.service devdash-opencode-update.service devdash-codex-update.service devdash-antigravity-update.service devdash-compacks-update.service devdash-deploy@.service; do
   install -m 644 "$REL/deploy/systemd/$unit" "/etc/systemd/system/$unit"
 done
 install -m 755 "$REL/deploy/devdash-cli" /usr/local/bin/devdash
+# Compacks is every member's memory (apps/agent/src/compacks.ts): the version this release is built for, installed or
+# switched to on every deploy (one already there: no download). Offline, DevDash runs without it (no restore, no memory
+# tools; also with an older one, which it refuses) until an admin installs it from the Server page.
+/usr/local/libexec/devdash-compacks-update.sh || echo "could not install Compacks now: install it from the Server page" >&2
 
 # Codex's sandbox: where AppArmor restricts user namespaces (Ubuntu 24.04), only the bubblewrap Codex ships may make
 # them, by this profile. Checked before it's installed, and a load that fails only warns: Codex then asks to run

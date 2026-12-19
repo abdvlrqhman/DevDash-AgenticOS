@@ -51,24 +51,26 @@ const TOOLS = [
     inputSchema: obj({ id: { type: 'string', description: 'The session id.' } }, ['id']),
   },
   { name: 'services_list', description: "The long-running services on this server you can see (yours, and those in projects shared with you that their owner didn't make private), with ports and state. Start new ones with `devdash service add` in Bash.", inputSchema: obj({}) },
-  // Memory, answered by the member's agent (apps/agent/src/ledger.ts, recall.ts): this session's state and transcript,
-  // and the member's own earlier sessions. Listed as the member chose (DEVDASH_MEMORY, below).
-  { name: 'memory_pin', description: "Pin what must survive compaction and reach later sessions here: a hard constraint, a decision and why, a dead end, a fact, the plan. replaces: id of a memory it supersedes.", inputSchema: obj({ kind: { type: 'string', enum: ['constraint', 'decision', 'dead_end', 'fact', 'plan'] }, text: { type: 'string' }, why: { type: 'string' }, replaces: { type: 'integer' } }, ['kind', 'text']) },
-  { name: 'memory_search', description: "Search the owner's earlier sessions on any agent (pins, what was done and why, commits). Gives short index lines with ids, best first; then memory_get.", inputSchema: obj({ query: { type: 'string' }, project: { type: 'string' }, kind: { type: 'string', description: 'pin, turn, commit, digest, import, or a type: decision, bugfix, feature…' }, since: { type: 'string', description: 'YYYY-MM-DD' }, until: { type: 'string' }, file: { type: 'string' }, limit: { type: 'integer' }, teammate: { type: 'boolean', description: "Also pins made in a teammate's turn (not the owner's word, so left out by default)." } }, ['query']) },
-  { name: 'memory_timeline', description: 'What came before and after one memory (memory_search id) in its session.', inputSchema: obj({ id: { type: 'integer' }, before: { type: 'integer' }, after: { type: 'integer' } }, ['id']) },
-  { name: 'memory_get', description: 'Memories in full, by the ids memory_search gave.', inputSchema: obj({ ids: { type: 'array', items: { type: 'integer' } } }, ['ids']) },
-  { name: 'session_state_get', description: "This session's working state from its full transcript: the owner's messages, pins, plan, files touched, recent failures.", inputSchema: obj({}) },
-  { name: 'transcript_search', description: "Search this session's full transcript, compacted turns included: text or /regex/. Gives line refs (#N) and snippets.", inputSchema: obj({ query: { type: 'string' } }, ['query']) },
-  { name: 'transcript_expand', description: "Lines of a transcript verbatim (clipped), by ref: from #N to #M. This session's, or another of the owner's (session_id, as memory_get shows).", inputSchema: obj({ from: { type: 'integer' }, to: { type: 'integer' }, session_id: { type: 'string' } }, ['from']) },
+  // Memory is Compacks (github.com/abdvlrqhman/compacks), answered by the member's agent (apps/agent/src/compacks.ts) for
+  // this session's transcript and folder. Listed as the member chose (DEVDASH_MEMORY, below).
+  { name: 'compacks_pack', description: "Compacks: your working state from this session's full transcript: the owner's rules (verbatim), goal, decisions, dead ends, delegated work, plan, files, open errors, exact ids. Call it after a compaction, or whenever you are unsure what was already decided or tried.", inputSchema: obj({ budget: { type: 'integer', description: 'Max tokens (default 4000)' } }) },
+  { name: 'compacks_search', description: "Compacks: search this session's full transcript, including everything compaction removed (all words must match). all: true searches every earlier session of this project too, and what DevDash's memory before Compacks kept. Returns event numbers ‹n› with snippets.", inputSchema: obj({ query: { type: 'string' }, limit: { type: 'integer' }, all: { type: 'boolean', description: 'Every earlier session of this project too' } }, ['query']) },
+  { name: 'compacks_expand', description: 'Compacks: the exact original text of transcript event ‹n› (from a pack or a search), optionally with neighbours.', inputSchema: obj({ n: { type: 'integer' }, around: { type: 'integer', description: 'Events on each side (default 0)' } }, ['n']) },
+  { name: 'compacks_pin', description: "Compacks: pin what must survive every compaction: a rule the owner set, a decision and why, a dead end and why it failed, a fact. Scope 'project' (default) reaches every later session in this project and its worktrees; 'session' only this one.", inputSchema: obj({ kind: { type: 'string', enum: ['constraint', 'decision', 'dead_end', 'note', 'task', 'id'] }, text: { type: 'string' }, why: { type: 'string' }, scope: { type: 'string', enum: ['project', 'session'] }, replaces: { type: 'string', description: 'id or exact text of an earlier pin this one replaces' } }, ['kind', 'text']) },
+  { name: 'compacks_handoff', description: "Compacks: a brief to paste into a task you delegate to another agent (delegate_task included): the owner's rules, pins, decisions, dead ends, and the files, errors and ids related to the task.", inputSchema: obj({ task: { type: 'string' }, budget: { type: 'integer' } }, ['task']) },
+  { name: 'compacks_verify', description: 'Compacks: check a summary or handoff you wrote: which required facts (rules, goal, changed files, open errors, running delegations, plan) it is missing, and any file paths it invented.', inputSchema: obj({ text: { type: 'string' } }, ['text']) },
   { name: 'review_card_update', description: 'After you merge a dd/* branch into the default branch (or abandon it), close its "Ready to review" card so the founder doesn\'t see a card for work that already landed: status "merged" (pass merged_commit when you have it) or "dismissed" (give a short reason). Call this in the same step you merge a dd/* branch.', inputSchema: obj({ branch: { type: 'string', description: 'The dd/* branch of the card.' }, status: { type: 'string', enum: ['merged', 'dismissed'] }, reason: { type: 'string', description: 'For "dismissed": why, in a few words.' }, merged_commit: { type: 'string', description: 'The merge commit sha, if you have it.' } }, ['branch', 'status']) },
 ]
 
-// The member's memory choice for this session (apps/agent/src/memory-mode.ts toolsOf): all memory tools, only the
+// The member's memory choice for this session (apps/agent/src/memory-mode.ts toolsOf): all Compacks tools, only the
 // session's own state (what a compaction restore points to), or none. No tokens on a memory they turned off.
-const MEMORY_TOOLS = { all: ['memory_pin', 'memory_search', 'memory_timeline', 'memory_get', 'session_state_get', 'transcript_search', 'transcript_expand'], state: ['session_state_get', 'transcript_search', 'transcript_expand'], none: [] }
+const MEMORY_TOOLS = { all: ['compacks_pack', 'compacks_search', 'compacks_expand', 'compacks_pin', 'compacks_handoff', 'compacks_verify'], state: ['compacks_pack', 'compacks_search', 'compacks_expand'], none: [] }
 const ALL_MEMORY = new Set(MEMORY_TOOLS.all)
 const memoryOn = new Set(MEMORY_TOOLS[process.env.DEVDASH_MEMORY] ?? MEMORY_TOOLS.all)
 const listed = (tools) => tools.filter((t) => !ALL_MEMORY.has(t.name) || memoryOn.has(t.name))
+// The memory before Compacks named its tools otherwise: a session that still knows them is answered as Compacks (the
+// agent checks the member's choice for each, as for the tool it became). Not listed.
+const OLD_MEMORY = new Set(['memory_pin', 'memory_search', 'memory_timeline', 'memory_get', 'session_state_get', 'transcript_search', 'transcript_expand'])
 
 function call(method, params) {
   return new Promise((resolve, reject) => {
@@ -121,7 +123,7 @@ async function handle(m) {
       return { tools: await tools() }
     case 'tools/call': {
       const name = m.params?.name
-      if (!(await tools()).some((t) => t.name === name)) throw Object.assign(new Error(`Unknown tool ${name}`), { code: -32602 })
+      if (!OLD_MEMORY.has(name) && !(await tools()).some((t) => t.name === name)) throw Object.assign(new Error(`Unknown tool ${name}`), { code: -32602 })
       try {
         const result = await call(`mcp.${name}`, { ...context, args: m.params?.arguments ?? {} })
         return { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result, null, 2) }] }

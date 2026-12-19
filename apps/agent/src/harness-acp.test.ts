@@ -20,7 +20,8 @@ const codexDir = join(dir, 'codex')
 mkdirSync(join(codexDir, 'bin'), { recursive: true })
 symlinkSync(fileURLToPath(new URL('./testdata/fake-acp-agent.mjs', import.meta.url)), join(codexDir, 'bin', 'codex-acp'))
 // TMUX_TMPDIR: CLI mode's tmux server is this test's own.
-Object.assign(process.env, { TMUX_TMPDIR: dir, HOME: dir, DEVDASH_OPENCODE_HOME: dir, DEVDASH_ANTIGRAVITY_HOME: dir, DEVDASH_CODEX_HOME: codexDir, FAKE_ACP_LOG: logFile })
+Object.assign(process.env, { TMUX_TMPDIR: dir, HOME: dir, DEVDASH_OPENCODE_HOME: dir, DEVDASH_ANTIGRAVITY_HOME: dir, DEVDASH_CODEX_HOME: codexDir, FAKE_ACP_LOG: logFile,
+  COMPACKS_BIN: fileURLToPath(new URL('./testdata/fake-compacks.mjs', import.meta.url)) })
 const H = await import('./harness.ts')
 const received = () => readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as {
   method?: string; params?: Record<string, unknown>; config?: { permissions: unknown[] }; edit?: { optionId?: string }
@@ -712,25 +713,25 @@ test("after a compaction the owner's next message carries the session's state, o
   await turn(l, '/compact', owner)
   // A teammate writes first (full access: no guest note, but not the owner): nothing of Ann's goes into their turn.
   await turn(l, 'what next?', { owner: false })
-  // Their turn counts as a teammate's for the owner's memory, claude-mem's recall included (ledger.ts tool).
+  // Their turn counts as a teammate's for the owner's memory, claude-mem's recall included (compacks.ts tool).
   assert.equal(H.memoryTarget(l.id)!.teammate, true)
-  const { tool } = await import('./ledger.ts')
+  const { tool } = await import('./compacks.ts')
   await assert.rejects(tool('mcp.claude_mem_recall', l.id, {}, H.memoryTarget), /teammate's turn/)
   await turn(l, 'carry on', owner)
   await turn(l, 'and then?', owner)
   const prompts = received().filter((m) => m.method === 'session/prompt').map((m) => (m.params!.prompt as { text?: string }[]).map((b) => b.text).join('\n'))
   assert.equal(prompts.length, 6)
-  assert.ok(!prompts[3]!.includes('DevDash restored'), "not in a teammate's turn")
-  assert.match(prompts[4]!, /^<system-reminder>DevDash restored this session's working state/)
-  assert.match(prompts[4]!, /"Keep the API stable: no renames\."/, "the owner's words, verbatim")
+  assert.ok(!prompts[3]!.includes('compact-pack'), "not in a teammate's turn")
+  assert.match(prompts[4]!, /^<system-reminder><compact-pack/, "Compacks' restore, from DevDash's own transcript")
+  assert.match(prompts[4]!, /Keep the API stable: no renames\./, "the owner's words, verbatim")
   assert.ok(!prompts[4]!.includes('Rename it all') && !prompts[4]!.includes('what next?'), "teammates' messages aren't quoted as the owner's")
   assert.match(prompts[4]!, /carry on$/, 'the message itself follows')
-  assert.ok(!prompts[5]!.includes('DevDash restored'), 'once')
+  assert.ok(!prompts[5]!.includes('compact-pack'), 'once')
   // The chip, after the compaction note; and DevDash's transcript keeps the message as sent.
   const chip = events.find((e) => e.ev === 'claude.msg' && (e.msg as { subtype?: string }).subtype === 'memory_restored')?.msg as { text: string }
-  assert.match(chip.text, /^Memory restored: 1 of your messages/)
+  assert.match(chip.text, /^Compacks restored: \d+ of your messages/)
   const kept = H.history(l, {}).messages as { subtype?: string; message?: { content?: { text?: string }[] } }[]
-  assert.ok(!kept.some((m) => m.message?.content?.[0]?.text?.includes('DevDash restored')))
+  assert.ok(!kept.some((m) => m.message?.content?.[0]?.text?.includes('compact-pack')))
   assert.ok(kept.some((m) => m.subtype === 'memory_restored'))
   await H.stop(l.id)
 })
@@ -752,7 +753,7 @@ test("Codex's finished compaction step and Antigravity's falling context each co
     assert.equal(notes(l.id), 1, `${harness}: one compaction, noted once`)
     await turn('go on')
     const last = received().filter((m) => m.method === 'session/prompt').at(-1)!.params!.prompt as { text?: string }[]
-    assert.match(last[0]!.text!, /DevDash restored/, `${harness}: restored on the next message`)
+    assert.match(last[0]!.text!, /<compact-pack/, `${harness}: restored on the next message`)
     await H.stop(l.id)
   }
 })
@@ -769,8 +770,8 @@ test('a prompt that fails leaves the restore pending: the next message carries i
   assert.equal(L.pending(l.id), true, 'not delivered')
   await turn('try again')
   const prompts = received().filter((m) => m.method === 'session/prompt').map((m) => (m.params!.prompt as { text?: string }[])[0]!.text!)
-  assert.match(prompts[1]!, /DevDash restored/)
-  assert.match(prompts[2]!, /DevDash restored/, 'sent again')
+  assert.match(prompts[1]!, /<compact-pack/)
+  assert.match(prompts[2]!, /<compact-pack/, 'sent again')
   assert.equal(L.pending(l.id), false)
   await H.stop(l.id)
 })
