@@ -22,10 +22,8 @@ import { startSharedTools } from './shared-tools.ts'
 import * as files from './files.ts'
 import * as memory from './memory.ts'
 import * as ledger from './ledger.ts'
-import * as recall from './recall.ts'
 import * as compacks from './compacks.ts'
 import { claudeMemEnabled } from './memory-mode.ts'
-import { existsSync } from 'node:fs'
 import * as mentions from './mentions.ts'
 import { busy as projectBusy, ops as project } from './project.ts'
 import * as sqlite from './sqlite.ts'
@@ -44,12 +42,19 @@ process.env.DEVDASH_AGENT_SOCKET ??= `/run/devdash/agent-${process.env.USER}.soc
 process.env.DISABLE_AUTOUPDATER = '1'
 // The team's shared SDKs and package caches (shared-tools.ts), before any session, terminal or service starts.
 startSharedTools()
-// The memory before Compacks, brought over once (each pin once, whenever this agent starts; compacks.ts migrate).
+// The memory before Compacks, brought over once, whenever this agent starts: its pins as Compacks pins (each pin once;
+// compacks.ts migrate), everything else to Compacks' archive (compacks.ts archive). memory.db itself stays as it was.
+// And ~/.compacks made private, as Compacks 0.2.1 keeps it (files of older versions were written open to others).
 let migrated: Awaited<ReturnType<typeof compacks.migrate>> | null = null
-setTimeout(() => void compacks.migrate().then((r) => {
+setTimeout(() => void Promise.resolve().then(() => {
+  const n = compacks.tighten()
+  if (n) console.log(`compacks: made ${n} files and folders in ${compacks.home()} private to the member`)
+}).catch((err: Error) => console.error('compacks modes:', err.message)).then(() => compacks.migrate()).then((r) => {
   migrated = r
   if (r.project || r.session || r.failed) console.log(`compacks: brought over ${r.project} project pins and ${r.session} session pins${r.failed ? `, ${r.failed} failed` : ''}`)
-}, (err: Error) => console.error('compacks migrate:', err.message)), 5000).unref()
+}, (err: Error) => console.error('compacks migrate:', err.message)).then(() => compacks.archive()).then((r) => {
+  if (r && (r.moved || r.failed)) console.log(`compacks: archive holds ${r.moved} entries of the memory before Compacks in ${Object.keys(r.projects).length} projects${r.failed ? `; ${r.failed} failed, tried again at the next start` : ''}`)
+}, (err: Error) => console.error('compacks archive:', err.message)), 5000).unref()
 // Each session's list of teammates' messages, where Compacks reads it when another session searches (ledger.othersFile).
 try { ledger.othersFiles() } catch (err) { console.error('compacks not-owner lists:', (err as Error).message) }
 
@@ -263,26 +268,16 @@ const ops: Record<string, (r: Req) => Promise<unknown> | unknown> = {
   'tailscale.up': (r) => tailscale.up(r),
   'tailscale.status': () => tailscale.status(),
   'tailscale.down': () => tailscale.down(),
-  // Account → Memory, for the member themself (the server asks for no one else): Compacks' pins, and the memory before
-  // Compacks (recall.ts), read-only but still theirs to delete.
+  // Account → Memory, for the member themself (the server asks for no one else): their one memory, Compacks' pins and
+  // archive (compacks.ts).
   'memory.status': async () => ({
-    stats: existsSync(recall.dbPath()) ? recall.stats() : { total: 0, kinds: {} },
-    compacks: { installed: compacks.installed(), version: await compacks.version(), pins: compacks.listPins().length, migrated },
+    compacks: { installed: compacks.installed(), version: await compacks.version(), ...compacks.memoryCounts(), migrated, archived: compacks.archivedSoFar() },
     claudeMem: { enabled: claudeMemEnabled() },
   }),
-  'memory.pins': () => ({ pins: compacks.listPins() }),
-  'memory.pin.delete': (r) => ({ deleted: compacks.retirePin(str(r.id, 'id'), str(r.file, 'file')) }),
-  'memory.list': (r) => ({
-    items: existsSync(recall.dbPath()) ? recall.list(typeof r.q === 'string' ? r.q.slice(0, 300) : '', { kind: typeof r.kind === 'string' && r.kind ? r.kind : null, project: typeof r.project === 'string' && r.project ? r.project : null, limit: Number(r.limit) || 50 }) : [],
-  }),
-  'memory.get': (r) => ({ text: recall.get([Number(r.id)]) }),
-  'memory.delete': (r) => ({ deleted: recall.remove(Number(r.id)) }),
-  'memory.clear': () => ({ deleted: existsSync(recall.dbPath()) ? recall.clear() : 0 }),
-  'memory.configure': (r) => {
-    const days = Number(r.retentionDays)
-    if (!Number.isInteger(days) || days < 7 || days > 3650) throw new Error('Retention is 7 to 3650 days.')
-    return { pruned: existsSync(recall.dbPath()) ? recall.prune(days) : 0 }
-  },
+  'memory.list': (r) => compacks.memoryList(typeof r.q === 'string' ? r.q.slice(0, 300) : '', typeof r.kind === 'string' && r.kind ? r.kind : null, Number(r.limit) || 50),
+  'memory.get': (r) => ({ text: compacks.memoryText(str(r.id, 'id'), str(r.file, 'file')) }),
+  'memory.delete': async (r) => ({ deleted: await compacks.forget(str(r.id, 'id'), str(r.file, 'file')) }),
+  'memory.clear': async () => ({ deleted: await compacks.forgetAll() }),
   // From the member's own processes (the `devdash` command): relayed to the server, which knows who this agent is.
   // Compacks' tools are answered here: the session's transcript and the member's memory never leave this agent.
   rpc: async (r) => {

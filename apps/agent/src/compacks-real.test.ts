@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -8,8 +8,13 @@ import { execFileSync } from 'node:child_process'
 
 // compacks.ts against the real compacks binary: COMPACKS_TEST_BIN, else the server's install. Skipped where neither is
 // (CI): compacks.test.ts covers the same paths with a stand-in. Everything in a home of this test's own.
-const real = [process.env.COMPACKS_TEST_BIN, '/opt/devdash/compacks/current/bin/compacks'].find((p) => p && existsSync(p))
-const skip = real ? false : 'no compacks binary here (set COMPACKS_TEST_BIN)'
+const found = [process.env.COMPACKS_TEST_BIN, '/opt/devdash/compacks/current/bin/compacks'].find((p) => p && existsSync(p))
+// The server's install can lag the version this code is built for (until its deploy installs it): skipped then, not failed.
+const VERSION = /export const VERSION = '([\d.]+)'/.exec(readFileSync(new URL('./compacks.ts', import.meta.url), 'utf8'))![1]!
+const at = (v: string) => v.split('.').map(Number).reduce((n, x) => n * 1000 + x, 0)
+const foundVersion = found ? /\d+\.\d+\.\d+/.exec(execFileSync(found, ['--version'], { encoding: 'utf8' }))?.[0] ?? '0.0.0' : null
+const real = found && foundVersion && at(foundVersion) >= at(VERSION) ? found : undefined
+const skip = real ? false : found ? `compacks ${foundVersion} here, older than ${VERSION} (set COMPACKS_TEST_BIN)` : 'no compacks binary here (set COMPACKS_TEST_BIN)'
 const home = mkdtempSync(join(tmpdir(), 'dd-compacks-real-'))
 Object.assign(process.env, { HOME: home, COMPACKS_HOME: join(home, '.compacks'), DEVDASH_MEMORY_DB: join(home, 'memory.db'), ...(real ? { COMPACKS_BIN: real } : {}) })
 const L = await import('./ledger.ts')
@@ -144,4 +149,49 @@ test('the real search across sessions: one of a worktree removed since is found,
     assert.ok(hits.some((l) => l.includes('discounts') && /teammate/.test(l)), `A's teammate, as a teammate's:\n${out}`)
     assert.ok(!hits.some((l) => l.includes('discounts') && !/teammate/.test(l)), out)
   } finally { delete process.env.DEVDASH_PROJECTS_ROOT }
+})
+
+test("the real archive: memory.db's entries come over once, found by search across sessions, read by id, redacted, removable; never in a teammate's turn", { skip }, async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const d = new DatabaseSync(process.env.DEVDASH_MEMORY_DB!)
+  d.exec(`create table if not exists memories (id integer primary key, kind text not null, type text not null, title text not null, body text not null,
+      session_id text, session_title text, project text, cwd text, agent text, files text not null default '', teammate integer not null default 0,
+      created_at integer not null, valid_until integer, superseded_by integer, key text not null unique, hash text not null);`)
+  const key = ['sk', 'live', 'abcdefghijklmnopqrstuvwx'].join('_')
+  const ins = d.prepare('insert into memories (kind, type, title, body, cwd, project, files, teammate, created_at, key, hash) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  ins.run('commit', 'fix', 'Checkout retries the webhook', `Stripe webhook retried with ${key} rotated; قررنا إبقاء المكتبة القديمة`, repo, 'shop', 'api/webhook.ts', 0, Date.parse('2026-10-01'), 'w1', 'w1')
+  ins.run('turn', 'discovery', 'Ship on Fridays', 'a teammate said so', repo, 'shop', '', 1, Date.parse('2026-10-02'), 'w2', 'w2')
+  d.close()
+  const r = await C.archive()
+  assert.equal(r?.failed, 0)
+  assert.equal(r?.moved, 2)
+  const sid = randomUUID()
+  let teammate = false
+  const target = () => ({ file: null, cwd: repo, teammate, memory: M.effective({ mode: 'devdash' }) })
+  const found = await C.tool('mcp.compacks_search', sid, { query: 'webhook retried', all: true }, target)
+  assert.match(found, /archive:commit devdash:\d+ · 2026-10-01: /, found)
+  assert.match(await C.tool('mcp.compacks_search', sid, { query: 'المكتبه', all: true }, target), /archive:commit/, 'Arabic normalized')
+  assert.match(await C.tool('mcp.compacks_search', sid, { query: 'Fridays', all: true }, target), /teammate's turn, not the owner's word/)
+  const id = /archive:commit devdash:(\d+)/.exec(found)![1]!
+  const full = await C.tool('mcp.memory_get', sid, { ids: [Number(id)] }, target)
+  assert.match(full, /Checkout retries the webhook[\s\S]*api\/webhook\.ts/)
+  assert.ok(!full.includes(key), 'redacted on import')
+  teammate = true
+  await assert.rejects(C.tool('mcp.compacks_expand', sid, { id: `devdash:${id}` }, target), /teammate's turn/)
+  teammate = false
+  // Many newer transcript lines match too: the archive entry still shows (Compacks 0.2.1 keeps up to half the limit for it).
+  const cc = join(home, '.claude', 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'))
+  mkdirSync(cc, { recursive: true })
+  const busy = randomUUID()
+  writeFileSync(join(cc, `${busy}.jsonl`), `${Array.from({ length: 40 }, (_, i) => JSON.stringify({ ...prompt(`b${i}`, `the webhook retried again, take ${i}`), sessionId: busy })).join('\n')}\n`)
+  assert.match(await C.tool('mcp.compacks_search', sid, { query: 'webhook retried', all: true }, target), /take \d+[\s\S]*archive:commit devdash:|archive:commit devdash:[\s\S]*take \d+/)
+  // Fewer full matches than fit: entries with most of the words fill in, marked.
+  assert.match(await C.tool('mcp.compacks_search', sid, { query: 'stripe webhook rotated nowhere', all: true }, target), /archive:commit devdash:\d+ .*\(partial: 3\/4 words\)/)
+  // What Compacks 0.2.1 writes is the member's alone.
+  for (const f of C.listArchive().map((a) => a.file)) assert.equal(statSync(f).mode & 0o077, 0, f)
+  const row = C.listArchive().find((a) => a.id === `devdash:${id}`)!
+  assert.equal(await C.forget(row.id, row.file), true)
+  assert.ok(!C.listArchive().some((a) => a.id === row.id))
+  assert.equal((await C.archive())?.moved, 2, 'once: a run again sends nothing back')
+  assert.ok(!C.listArchive().some((a) => a.id === row.id))
 })

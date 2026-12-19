@@ -17,8 +17,8 @@ function setup(signedIn: { id: number; username: string } | null) {
     request: async <T>(username: string, msg: object) => {
       asked.push({ username, msg: msg as Record<string, unknown> })
       const op = (msg as { op: string }).op
-      return (op === 'memory.status' ? { stats: { total: 0, kinds: {} }, compacks: { installed: true, version: '0.1.5', pins: 0, migrated: null }, claudeMem: { enabled: username === 'bob' } }
-        : op === 'memory.list' ? { items: [] } : op === 'memory.pins' ? { pins: [] } : { deleted: 1 }) as T
+      return (op === 'memory.status' ? { compacks: { installed: true, version: '0.2.1', pins: 0, archive: 0, kinds: {}, migrated: null, archived: null }, claudeMem: { enabled: username === 'bob' } }
+        : op === 'memory.list' ? { items: [], total: 0 } : op === 'memory.get' ? { text: 'x' } : { deleted: 1 }) as T
     },
   }
   const mw = {
@@ -37,14 +37,16 @@ const req = (app: Hono, path: string, method = 'GET', body?: unknown) =>
 
 test('memory routes: only the signed-in member, through their own agent; nobody else can be named', async () => {
   const { app, asked } = setup({ id: 1, username: 'ann' })
-  for (const [path, method] of [['/api/memory?q=x&user=bob', 'GET'], ['/api/memory/3?username=bob', 'DELETE'], ['/api/memory', 'DELETE'], ['/api/memory/pins?username=bob', 'GET'], ['/api/memory/settings', 'GET']] as const) {
+  const file = '/home/ann/.compacks/projects/x-0a1b2c3d/archive.jsonl'
+  for (const [path, method] of [['/api/memory?q=x&kind=commit&user=bob', 'GET'], [`/api/memory/entry?id=devdash:3&file=${file}&username=bob`, 'GET'], ['/api/memory', 'DELETE'], ['/api/memory/settings', 'GET']] as const) {
     assert.equal((await req(app, path, method)).status, 200, path)
   }
-  assert.equal((await req(app, '/api/memory/pins/retire', 'POST', { id: 'note-1', file: '/home/ann/.compacks/projects/x/pins.jsonl', username: 'bob' })).status, 200)
-  assert.deepEqual(asked.at(-1)!.msg, { op: 'memory.pin.delete', id: 'note-1', file: '/home/ann/.compacks/projects/x/pins.jsonl' }, 'only what it validated reaches the agent')
-  assert.equal((await req(app, '/api/memory/pins/retire', 'POST', { id: '' })).status, 400)
-  assert.ok(asked.length >= 6 && asked.every((a) => a.username === 'ann'), 'every request went to the member\'s own agent')
-  assert.equal((await req(app, '/api/memory/abc', 'DELETE')).status, 400)
+  assert.deepEqual(asked.find((a) => a.msg.op === 'memory.get')!.msg, { op: 'memory.get', id: 'devdash:3', file })
+  assert.equal((await req(app, '/api/memory/delete', 'POST', { id: 'devdash:3', file, username: 'bob' })).status, 200)
+  assert.deepEqual(asked.at(-1)!.msg, { op: 'memory.delete', id: 'devdash:3', file }, 'only what it validated reaches the agent')
+  assert.equal((await req(app, '/api/memory/delete', 'POST', { id: '' })).status, 400)
+  assert.equal((await req(app, '/api/memory?kind=Not%20a%20kind')).status, 400)
+  assert.ok(asked.length >= 5 && asked.every((a) => a.username === 'ann'), 'every request went to the member\'s own agent')
   assert.equal((await req(setup(null).app, '/api/memory')).status, 401, 'signed out: nothing')
 })
 
@@ -59,10 +61,9 @@ test("memory settings: the default follows the member's claude-mem; saving never
     assert.equal((await req(ann.app, '/api/memory/settings', 'PUT', { mode, brief: false, cards: true, restore: true, retentionDays: 90 })).status, 200)
   }
   assert.ok(!ann.asked.some((a) => a.msg.op === 'memory.clear' || a.msg.op === 'memory.delete'), 'switching never deletes')
-  assert.deepEqual(ann.asked.filter((a) => a.msg.op === 'memory.configure').map((a) => a.msg.retentionDays), [90], 'only a retention change reaches the agent')
   const n = ann.asked.length
   await req(ann.app, '/api/memory/settings', 'PUT', { mode: 'off', brief: false, cards: true, restore: true, retentionDays: 90 })
-  assert.equal(ann.asked.length, n, 'a mode switch asks nothing of the agent')
+  assert.equal(ann.asked.length, n, 'saving asks nothing of the agent (nothing prunes any more)')
   await req(ann.app, '/api/memory/settings', 'PUT', { mode: 'devdash', brief: false, cards: true, restore: true, retentionDays: 90 })
 
   // The launch carries the owner's choice; unlisted sessions (Hamasa's, delegated) get no brief or card.

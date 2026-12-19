@@ -16,7 +16,7 @@ const run = promisify(execFile)
 const AGY_MANIFESTS = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
 const read = (path: string) => { try { return readFileSync(path, 'utf8') } catch { return null } }
 /** The Compacks DevDash is built for: the same as apps/agent compacks.ts VERSION and deploy/compacks-update.sh's default. */
-export const COMPACKS_VERSION = '0.1.5'
+export const COMPACKS_VERSION = '0.2.1'
 /** The release this server runs (/opt/devdash/releases/<id>, the real path it started from): agents should run it too. */
 export const RELEASE = basename(resolve(import.meta.dirname, '../../../../..'))
 

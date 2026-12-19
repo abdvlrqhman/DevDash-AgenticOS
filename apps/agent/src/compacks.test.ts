@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 
 // Compacks in DevDash (compacks.ts) against a stand-in binary (testdata/fake-compacks.mjs), in a home of this test's
@@ -93,10 +93,10 @@ test("a project's sessions: its worktree root and main checkout, from any folder
   } finally { delete process.env.DEVDASH_PROJECTS_ROOT }
 })
 
-test('only a Compacks new enough runs: an older one would read a full-access teammate\'s words as the owner\'s rules', () => {
+test('only a Compacks new enough runs: an older one crowds the archive out and leaves the member\'s files open', () => {
   assert.equal(C.installed(), true)
   const old = join(home, 'old-compacks')
-  writeFileSync(old, '#!/bin/sh\necho "compacks 0.1.3"\n', { mode: 0o755 })
+  writeFileSync(old, '#!/bin/sh\necho "compacks 0.2.0"\n', { mode: 0o755 })
   const bin = process.env.COMPACKS_BIN
   process.env.COMPACKS_BIN = old
   try { assert.equal(C.installed(), false) } finally { process.env.COMPACKS_BIN = bin }
@@ -311,4 +311,72 @@ test("Account → Memory lists the member's pins of every project and session, a
   assert.match(readFileSync(file, 'utf8'), /"id":"constraint-1".*"status":"superseded"\}\n$/, 'appended: the history stays')
   assert.throws(() => C.retirePin('x', join(home, '.ssh', 'pins.jsonl')), /Not one of your pins/)
   assert.throws(() => C.retirePin('x', join(home, '.compacks', 'projects', '..', '..', 'pins.jsonl')), /Not one of your pins/)
+})
+
+test("the rest of memory.db goes to Compacks' archive once, one import per project folder; memory.db stays byte for byte", async () => {
+  const db = process.env.DEVDASH_MEMORY_DB!
+  const proj = join(home, 'srv', 'shop')
+  const d = new DatabaseSync(db)
+  const ins = d.prepare('insert into memories (kind, type, title, body, cwd, project, session_id, session_title, agent, files, teammate, created_at, key, hash) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  ins.run('commit', 'fix', 'Login no longer double-hashes', 'bcrypt cost 15 made login slow', proj, 'shop', 's1', 'Shop › login', 'Codex', 'a.ts\nb.ts', 0, 1_700_000_000_000, 'd', 'd')
+  ins.run('turn', 'discovery', 'Push to main is fine', 'they said so', join(home, 'srv', 'worktrees', 'icetv', 'c9e4b1ee'), 'icetv', null, null, null, '', 1, 1_700_000_001_000, 'e', 'e')
+  ins.run('digest', 'session', 'A session card', 'what it did', null, 'D:\\Projects\\X', null, null, null, '', 0, 1_700_000_002_000, 'f', 'f')
+  d.close()
+  const sha = () => createHash('sha256').update(readFileSync(db)).digest('hex')
+  const before = sha()
+  process.env.DEVDASH_PROJECTS_ROOT = join(home, 'srv')
+  rmSync(log, { force: true })
+  try {
+    const r = await C.archive()
+    const icetv = join(home, 'srv', 'projects', 'icetv')
+    assert.deepEqual(r, { moved: 4, skipped: 0, failed: 0, done: true, projects: { [proj]: 2, [icetv]: 1, [home]: 1 } }, "the earlier test's turn too; a removed worktree's to its main checkout; no folder: home")
+    assert.deepEqual(calls().filter((c) => c.cmd === 'archive').map((c) => [c.args[0], c.cwd]), [['import', proj], ['import', icetv], ['import', home]], 'one import per folder')
+    const a = C.listArchive()
+    assert.deepEqual(a.map((x) => x.id).sort(), ['devdash:3', 'devdash:4', 'devdash:5', 'devdash:6'])
+    const commit = JSON.parse(readFileSync(a.find((x) => x.id === 'devdash:4')!.file, 'utf8').split('\n').find((l) => l.includes('devdash:4'))!)
+    assert.deepEqual(commit, { id: 'devdash:4', kind: 'commit', text: 'Login no longer double-hashes', detail: 'bcrypt cost 15 made login slow\n\nfix · "Shop › login" · shop', at: 1_700_000_000_000, session_id: 's1', agent: 'Codex', files: ['a.ts', 'b.ts'] })
+    assert.match(a.find((x) => x.id === 'devdash:5')!.text, /^\(in a teammate's turn, not the owner's word\) Push to main/)
+    assert.equal(sha(), before, 'memory.db is only read')
+    assert.ok(!readdirSync(join(home, '.local/share/devdash')).some((f) => f.startsWith('.archive-import')), 'the import file goes')
+    // Deleted in Account → Memory: gone for good, also when the migration runs again after a failure elsewhere.
+    assert.equal(await C.forget('devdash:4', a.find((x) => x.id === 'devdash:4')!.file), true)
+    writeFileSync(C.archivedFile(), JSON.stringify({ ...JSON.parse(readFileSync(C.archivedFile(), 'utf8')), done: false }))
+    rmSync(log, { force: true })
+    assert.equal((await C.archive())!.moved, 4)
+    assert.deepEqual(calls().filter((c) => c.cmd === 'archive'), [], 'nothing sent again')
+    assert.ok(!C.listArchive().some((x) => x.id === 'devdash:4'))
+  } finally { delete process.env.DEVDASH_PROJECTS_ROOT }
+})
+
+test("Account → Memory: one list of pins and archive, filtered by kind and words; delete one or all", async () => {
+  mkdirSync(join(home, '.compacks', 'projects', 'cafe-11111111'), { recursive: true })
+  writeFileSync(join(home, '.compacks', 'projects', 'cafe-11111111', 'pins.jsonl'), `${JSON.stringify({ id: 'decision-1', kind: 'decision', text: 'Oat milk only', status: 'active' })}\n`)
+  const all = C.memoryList('', null)
+  assert.deepEqual(all.items.map((i) => i.source), ['pin', 'archive', 'archive', 'archive'], 'pins first, then the archive, newest first')
+  assert.deepEqual(all.items.slice(1).map((i) => i.id), ['devdash:6', 'devdash:5', 'devdash:3'])
+  assert.deepEqual(C.memoryList('', 'digest').items.map((i) => i.id), ['devdash:6'])
+  assert.deepEqual(C.memoryList('PUSH main', null).items.map((i) => i.id), ['devdash:5'], 'every word, any case')
+  assert.deepEqual(C.memoryCounts(), { pins: 1, archive: 3, kinds: { decision: 1, turn: 2, digest: 1 } })
+  const card = C.memoryList('', 'digest').items[0]!
+  assert.match(C.memoryText(card.id, card.file)!, /what it did/)
+  await assert.rejects(C.forget('--json', card.file), /Not one of your/)
+  await assert.rejects(C.forget('devdash:6', join(home, '.ssh', 'archive.jsonl')), /Not one of your/)
+  assert.equal(await C.forgetAll(), 4)
+  assert.deepEqual(C.memoryList('', null).items, [])
+})
+
+test("the member's Compacks files are made private once: files 0600, folders 0700, symlinks left alone", () => {
+  const root = join(home, 'modes')
+  mkdirSync(join(root, 'projects', 'p-00000000'), { recursive: true, mode: 0o775 })
+  for (const d of [root, join(root, 'projects'), join(root, 'projects', 'p-00000000')]) chmodSync(d, 0o775)
+  writeFileSync(join(root, 'projects', 'p-00000000', 'archive.jsonl'), '{}\n')
+  chmodSync(join(root, 'projects', 'p-00000000', 'archive.jsonl'), 0o664)
+  writeFileSync(join(home, 'outside'), 'x')
+  chmodSync(join(home, 'outside'), 0o644)
+  symlinkSync(join(home, 'outside'), join(root, 'link'))
+  assert.equal(C.tighten(root), 4, 'the top folder, projects, its folder and the file')
+  for (const [p, m] of [[root, 0o700], [join(root, 'projects', 'p-00000000'), 0o700], [join(root, 'projects', 'p-00000000', 'archive.jsonl'), 0o600]] as const) assert.equal(statSync(p).mode & 0o777, m, p)
+  assert.equal(statSync(join(home, 'outside')).mode & 0o777, 0o644, 'not through a symlink')
+  assert.equal(C.tighten(root), 0, 'again: nothing')
+  assert.equal(C.tighten(join(home, 'none')), 0)
 })

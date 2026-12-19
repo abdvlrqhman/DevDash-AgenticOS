@@ -9,7 +9,7 @@ export const MODES = ['devdash', 'claude-mem', 'both', 'off'] as const
 export type Mode = (typeof MODES)[number]
 /**
  * `restore`: Compacks' restore after a compaction, in every mode but off. `brief`: Compacks' session-start memory.
- * `cards` and `retentionDays` belong to the memory before Compacks (retention still prunes what it kept).
+ * `cards` and `retentionDays` were the memory before Compacks' options: still carried as stored, read by nothing.
  */
 export type MemorySettings = { mode: Mode; brief: boolean; cards: boolean; restore: boolean; retentionDays: number }
 export const DEFAULTS: Omit<MemorySettings, 'mode'> = { brief: true, cards: true, restore: true, retentionDays: 180 }

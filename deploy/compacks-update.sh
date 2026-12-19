@@ -22,7 +22,7 @@ ROOT_TMP=$(mktemp -d)
 trap 'rm -rf "$TMP" "$ROOT_TMP"' EXIT
 build() { runuser -u devdash-build -- "$@"; }
 get() { build curl -fsSL --max-time "$1" -H 'User-Agent: devdash-compacks-update' "${@:2}"; }
-VER=${1:-0.1.5}
+VER=${1:-0.2.1}
 VER=${VER#v}
 [[ $VER =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $1" >&2; exit 1; }
 TAG=v$VER

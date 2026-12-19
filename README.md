@@ -120,7 +120,7 @@ gets with its rules ("Reviews go to Codex; UI work to Claude Code"), is under *D
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/memory-dark.png">
-  <img alt="Account → Memory with DevDash's memory before Compacks chosen, its options, and the search list with a pinned constraint opened; beside it, a phone session after a compaction, with the Memory restored chip and the agent keeping to the member's earlier rule" src=".github/assets/memory-light.png">
+  <img alt="Account → Memory with the memory choice, its options, and the search list with a pinned constraint opened; beside it, a phone session after a compaction, with the Memory restored chip and the agent keeping to the member's earlier rule" src=".github/assets/memory-light.png">
 </picture>
 
 Agents forget. When a session's context fills up, the agent compacts it into a summary and most of the detail goes:
@@ -138,8 +138,8 @@ in the background: one small binary, installed and updated for everyone from the
   compaction removed, in this session or every earlier one of the project (`compacks_search`), read any of it word for
   word (`compacks_expand`), and hand a delegated task a brief of your rules (`compacks_handoff`).
 - **Private and clean.** Secrets are stripped before anything is kept, nothing is shared with teammates, and in a
-  teammate's turn nothing of yours is handed back or searchable. *Account → Memory* shows your pins and deletes any.
-  What DevDash kept before Compacks stays searchable, read-only.
+  teammate's turn nothing of yours is handed back or searchable. *Account → Memory* is your one memory: pins and
+  Compacks' archive (where everything DevDash kept before Compacks went) in one list to search, open and delete.
 - **Your choice, enforced everywhere.** Compacks, claude-mem, both, or off, under *Agent setup* or *Account → Memory*.
   The choice applies to every session on every agent; a memory system you turned off costs no tokens.
 

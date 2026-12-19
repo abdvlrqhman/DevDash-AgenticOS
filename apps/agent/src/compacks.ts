@@ -2,7 +2,8 @@
 // server (deploy/compacks-update.sh), run here as the member, with their own state in ~/.compacks: packs, checkpoints,
 // project pins (shared by a repository's worktrees) and session pins. No model call, no service, no self-update.
 // Two entry points only, both upstream's: `compacks hook` (what to hand back after a compaction, at a session's start,
-// to a subagent; and keeping a session's pack warm) and `compacks mcp` (the six tools). What DevDash adds around them:
+// to a subagent; and keeping a session's pack warm) and `compacks mcp` (the six tools); and its archive, where the
+// memory before Compacks went (archive()). What DevDash adds around them:
 // - the gate: the member's memory choice, and never the owner's memory in a teammate's turn (tool()),
 // - which transcript and folder each call is about (no guessing the newest file in a shared folder),
 // - who said what: the messages DevDash knows someone else sent go to every Compacks process (notOwnerEnv()) and into
@@ -10,7 +11,7 @@
 // - which sessions are the project's: its worktree root and main checkout (projectDirs()), worktrees removed since too.
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import * as ledger from './ledger.ts'
@@ -21,11 +22,13 @@ import { redact } from './redact.ts'
 export const bin = () => process.env.COMPACKS_BIN || '/opt/devdash/compacks/current/bin/compacks'
 export const home = () => process.env.COMPACKS_HOME || join(homedir(), '.compacks')
 /** The version DevDash is built and tested against (deploy/compacks-update.sh installs it). */
-export const VERSION = '0.1.5'
+export const VERSION = '0.2.1'
 let checked: { path: string; ok: boolean } | null = null
 /**
- * The binary is there and at least VERSION: an older one reads a full-access teammate's queued or merged message as
- * the owner's rule, and another session's teammates as the owner, so DevDash runs without it instead. Asked once per install.
+ * The binary is there and at least VERSION: an older one has no archive (where the memory before Compacks went), or
+ * (0.2.0) crowds it out of search across sessions and writes the member's files readable by others; before 0.1.4 it
+ * reads a full-access teammate's queued or merged message as the owner's rule. DevDash runs without it instead. Asked
+ * once per install.
  */
 export function installed() {
   let path: string
@@ -78,7 +81,7 @@ export function run(args: string[], o: { cwd?: string; input?: string; env?: Rec
   })
 }
 
-/** The installed version, e.g. "0.1.5", or null. */
+/** The installed version, e.g. "0.2.1", or null. */
 export const version = () => run(['--version'], { timeoutMs: 5000 }).then((v) => /\d+\.\d+\.\d+/.exec(v)?.[0] ?? null, () => null)
 
 const hooksLog = () => join(home(), 'hooks.log')
@@ -224,11 +227,10 @@ export const WARM_EVERY_MS = 10 * 60_000
 /**
  * After a turn: the session's pack saved (where the next session's brief finds what this one left open), at most every
  * ten minutes per session and one session at a time: it reads the whole transcript (up to ~1 s and ~200 MB on the
- * biggest), and a member runs many sessions. The earlier memory's retention keeps applying meanwhile.
+ * biggest), and a member runs many sessions.
  */
 export function afterTurn(t: HookTarget, mem: MemorySettings) {
   if (!devdashOn(mem)) return
-  try { if (existsSync(recall.dbPath())) recall.pruneDaily(mem.retentionDays) } catch { /* the earlier memory is optional */ }
   if (!installed() || Date.now() - (warmAt.get(t.id) ?? 0) < WARM_EVERY_MS) return
   warmAt.set(t.id, Date.now())
   warming = warming.then(() => hook('Stop', t)).catch((err: Error) => console.error(`compacks [${t.id.slice(0, 8)}] save:`, err.message))
@@ -236,12 +238,13 @@ export function afterTurn(t: HookTarget, mem: MemorySettings) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The tools. Listed by the DevDash MCP server (packages/claude-plugin/mcp/devdash.mjs) as the member chose, answered here
-// for the calling session. The tools of the memory before Compacks still answer, as Compacks' (or its read-only store).
+// for the calling session. The tools of the memory before Compacks still answer, as the Compacks tool they became.
 
 export const TOOLS = ['compacks_pack', 'compacks_search', 'compacks_expand', 'compacks_pin', 'compacks_handoff', 'compacks_verify'] as const
 const ALIAS: Record<string, string> = {
   memory_pin: 'compacks_pin', session_state_get: 'compacks_pack', transcript_search: 'compacks_search', transcript_expand: 'compacks_expand',
-  memory_search: 'compacks_search', memory_get: 'compacks_search', memory_timeline: 'compacks_search',
+  // An entry of the memory before Compacks is in the archive now, as devdash:<its #id>.
+  memory_search: 'compacks_search', memory_get: 'compacks_expand', memory_timeline: 'compacks_expand',
 }
 export const toolName = (name: string) => ALIAS[name] ?? name
 export const LEGACY_TOOLS = Object.keys(ALIAS)
@@ -257,18 +260,16 @@ const TEAMMATE_PIN = "pinned in a teammate's turn, not the owner's word"
 /** The memory before Compacks named two kinds otherwise. */
 const KIND: Record<string, string> = { fact: 'note', plan: 'task' }
 const oneLine = (t: string) => t.replace(/\s+/g, ' ').trim()
-const legacy = () => existsSync(recall.dbPath())
 
-/** compacks_pin's arguments, checked at the boundary the model's input crosses (Compacks redacts what it keeps). Pure apart from `old`. */
-export function pinArgs(args: Record<string, unknown>, teammate: boolean, old: (id: number) => string | null = (id) => (legacy() ? recall.byId(id)?.title ?? null : null)) {
+/** compacks_pin's arguments, checked at the boundary the model's input crosses (Compacks redacts what it keeps). Pure. */
+export function pinArgs(args: Record<string, unknown>, teammate: boolean) {
   const kind = KIND[String(args.kind)] ?? String(args.kind ?? '')
   if (!PIN_KINDS.includes(kind)) throw new Error(`kind is one of ${PIN_KINDS.join(', ')}.`)
   const text = typeof args.text === 'string' ? oneLine(args.text) : ''
   let why = typeof args.why === 'string' ? oneLine(args.why) : ''
   if (!text) throw new Error('Give the text to pin.')
   if (text.length > 500 || why.length > 300) throw new Error('Keep it short: text under 500 characters, why under 300.')
-  // An earlier memory's number (the memory before Compacks): its text, which its migrated pin carries.
-  let replaces = typeof args.replaces === 'number' ? old(args.replaces) ?? '' : typeof args.replaces === 'string' ? args.replaces.trim() : ''
+  let replaces = typeof args.replaces === 'string' || typeof args.replaces === 'number' ? String(args.replaces).trim() : ''
   if (args.replaces !== undefined && args.replaces !== '' && !replaces) throw new Error('replaces: the id or exact text of an earlier pin.')
   if (teammate && replaces) throw new Error("Not in a teammate's turn: replacing a pin changes the owner's own memory. Pin it without replaces.")
   // A teammate's turn: this session only, and never as the owner's word.
@@ -294,7 +295,8 @@ export async function tool(method: string, sessionId: unknown, args: Record<stri
   const asked = method.replace(/^mcp\./, '')
   const name = toolName(asked)
   if (!allowed(t.memory, asked)) throw new Error(`${asked} is off: the owner's memory setting (Agent setup → Memory) leaves it out of their sessions.`)
-  if (args.all === true && !devdashOn(t.memory)) throw new Error("Searching every earlier session is off: the owner's memory setting keeps Compacks to this session's own state.")
+  // An archive entry (compacks_expand by id) is memory across sessions too.
+  if ((args.all === true || (name === 'compacks_expand' && args.id !== undefined)) && !devdashOn(t.memory)) throw new Error("Searching every earlier session is off: the owner's memory setting keeps Compacks to this session's own state.")
   if (name === 'compacks_pin') {
     // Without its transcript Compacks can't name the session, and would keep the pin for the whole project.
     if (t.teammate && !(t.file && existsSync(t.file))) throw new Error('This session has no transcript yet, so a pin from a teammate\'s turn has nowhere of its own to go.')
@@ -302,9 +304,16 @@ export async function tool(method: string, sessionId: unknown, args: Record<stri
   }
   // Everything else reads the owner's own words: their transcripts, rules, pins and earlier sessions.
   if (t.teammate) throw new Error(`Not in a teammate's turn: ${asked} reads the owner's own conversations and memory.`)
-  // The store before Compacks, read-only: what memory_search listed by #id.
-  if (asked === 'memory_get') return legacy() ? recall.get((Array.isArray(args.ids) ? args.ids : [args.ids ?? args.id]).map(Number).filter((n) => Number.isInteger(n) && n > 0)) : 'No earlier memory here.'
-  if (asked === 'memory_timeline') return legacy() ? recall.timeline(Number(args.id), Number(args.before ?? 3), Number(args.after ?? 3)).map((r) => recall.indexLine(r)).join('\n') : 'No earlier memory here.'
+  // What memory_search listed by #id (memory_timeline's neighbours are gone: the entry itself), from the archive.
+  if (asked === 'memory_get' || asked === 'memory_timeline') {
+    const ids = [...new Set((asked === 'memory_get' && Array.isArray(args.ids) ? args.ids : [args.ids ?? args.id]).map((n) => String(n).replace(/^#|^devdash:/, '')))]
+      .filter((n) => /^\d+$/.test(n)).slice(0, 20)
+    if (!ids.length) throw new Error('Give the id of an entry.')
+    const one = (id: string) => mcp('compacks_expand', { id: `devdash:${id}` }, { ...t, id: sessionId }).catch((err: Error) => err.message)
+    const out: string[] = []
+    for (const id of ids) out.push(await one(id))
+    return out.join('\n\n')
+  }
   const a: Record<string, unknown> =
     asked === 'session_state_get' ? {}
       : asked === 'transcript_search' ? { query: args.query }
@@ -314,19 +323,11 @@ export async function tool(method: string, sessionId: unknown, args: Record<stri
   // Across every session it can take long on a big history: Compacks answers with what it found within the budget, well
   // inside the 60 s a call may run.
   if (name === 'compacks_search' && a.all === true) a.max_ms = Math.min(Number(a.max_ms) || 20_000, 30_000)
-  if (name !== 'compacks_search' || a.all !== true) {
+  // Every session of the project and its archive (search --all), or an archive entry: no transcript of this session's needed.
+  if (!(name === 'compacks_search' && a.all === true) && !(name === 'compacks_expand' && typeof a.id === 'string')) {
     if (!t.file || !existsSync(t.file)) throw new Error('This session has no transcript yet.')
   }
-  let text = await mcp(name, a, { ...t, id: sessionId })
-  // Every session of the project: Compacks reads Claude Code's, Codex's, Antigravity's and DevDash's own transcripts of
-  // its folders (worktrees removed since too); what the memory before it kept (commits, session cards, claude-mem
-  // imports, older sessions) is searched read-only too.
-  if (name === 'compacks_search' && a.all === true && legacy()) {
-    const q = String(a.query ?? '').trim().slice(0, 300)
-    const hits = q ? recall.search(q, { limit: 6 }) : []
-    if (hits.length) text += `\n\nFrom the memory before Compacks (read-only; memory_get reads one in full):\n${hits.map(recall.indexLine).join('\n')}`
-  }
-  return text
+  return mcp(name, a, { ...t, id: sessionId })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -383,14 +384,12 @@ export function sources(): Src[] {
   const key = (kind: string, text: string) => createHash('sha1').update(`${kind}\n${text}`).digest('hex')
   // A pin replaced in Account → Memory or from another session can still be in its own session's ledger: it stays gone.
   const replaced = new Set<string>()
-  if (legacy()) {
-    for (const r of recall.pins()) {
-      // Its text in full is the body's first line (the title is clipped); its reason, the "Why:" line.
-      const text = r.body.split('\n')[0] || r.title
-      if (r.superseded_by) { replaced.add(`${r.type}\n${oneLine(text)}`); continue }
-      const why = /\nWhy: ([^\n]*)/.exec(r.body)?.[1] ?? ''
-      out.push({ key: `db:${r.id}`, kind: r.type, text, why, cwd: r.cwd, session: r.session_id, teammate: !!r.teammate })
-    }
+  for (const r of recall.rows(true)) {
+    // Its text in full is the body's first line (the title is clipped); its reason, the "Why:" line.
+    const text = r.body.split('\n')[0] || r.title
+    if (r.superseded_by) { replaced.add(`${r.type}\n${oneLine(text)}`); continue }
+    const why = /\nWhy: ([^\n]*)/.exec(r.body)?.[1] ?? ''
+    out.push({ key: `db:${r.id}`, kind: r.type, text, why, cwd: r.cwd, session: r.session_id, teammate: !!r.teammate })
   }
   let files: string[] = []
   try { files = readdirSync(join(DEVDASH(), 'sessions')).filter((f) => f.endsWith('.memory.json')) } catch { /* none */ }
@@ -443,31 +442,132 @@ export async function migrate(): Promise<{ project: number; session: number; ski
   return r
 }
 
+/**
+ * The member's Compacks files private: 0600 files in 0700 folders, as Compacks 0.2.1 creates them; files from before
+ * keep their modes until Compacks next writes them. Runs while the top folder is open to others (so once, in effect),
+ * symlinks left alone. Returns how many it changed.
+ */
+export function tighten(root = home()): number {
+  let n = 0
+  const walk = (p: string) => {
+    const st = lstatSync(p, { throwIfNoEntry: false })
+    if (!st || st.isSymbolicLink()) return
+    if (st.mode & 0o077) { chmodSync(p, st.isDirectory() ? 0o700 : st.mode & 0o700 | 0o600); n++ }
+    if (st.isDirectory()) for (const e of readdirSync(p)) walk(join(p, e))
+  }
+  const top = lstatSync(root, { throwIfNoEntry: false })
+  if (top?.isDirectory() && top.mode & 0o077) walk(root)
+  return n
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
-// Account → Memory: the member's pins, every project's and every session's, and retiring one (Compacks' own way: a copy
-// marked superseded, so the history stays and nothing reads it as current).
+// Everything else the memory before Compacks kept (turns, commits, session cards, compaction summaries, claude-mem
+// imports) goes to Compacks' archive, once per member: searchable with the project's sessions (search --all), read in
+// full by id (devdash:<its #id>), never handed back unasked. One import per project folder. The ids that went are
+// remembered: a run after a failure sends only the rest, and an entry the member deleted since stays gone. Once all went,
+// memory.db is never opened again; it stays as it was (rollback).
+
+export const archivedFile = () => join(DEVDASH(), 'compacks-archived.json')
+type Archived = { done: boolean; at: number | null; moved: Record<string, number[]>; files: Record<string, string>; skipped: number; failed: number }
+export type ArchiveResult = { moved: number; skipped: number; failed: number; done: boolean; projects: Record<string, number> }
+const archived = (): Archived => {
+  const empty: Archived = { done: false, at: null, moved: {}, files: {}, skipped: 0, failed: 0 }
+  try { return { ...empty, ...(JSON.parse(readFileSync(archivedFile(), 'utf8')) as Partial<Archived>) } } catch { return empty }
+}
+const archiveResult = (m: Archived): ArchiveResult => ({
+  moved: Object.values(m.moved).reduce((n, ids) => n + ids.length, 0), skipped: m.skipped, failed: m.failed, done: m.done,
+  projects: Object.fromEntries(Object.entries(m.moved).map(([f, ids]) => [f, ids.length])),
+})
+/** What came over to the archive so far (Account → Memory), or null before any. */
+export const archivedSoFar = () => (existsSync(archivedFile()) ? archiveResult(archived()) : null)
+
+/**
+ * Where an entry goes: its folder (a removed worktree's: its project's main checkout), else its project's main
+ * checkout, else the member's home (Compacks' project of the home folder, where a session started at home searches).
+ */
+export function archiveFolder(r: Pick<recall.Row, 'cwd' | 'project'>, root = process.env.DEVDASH_PROJECTS_ROOT || '/srv/devdash', home = homedir()): string {
+  const main = r.project && /^[a-z0-9][a-z0-9-]*$/.test(r.project) ? join(root, 'projects', r.project) : null
+  return folder(r.cwd, root) ?? (main && existsSync(main) ? main : home)
+}
+
+/** One entry as `compacks archive import` takes it (Compacks redacts text and detail as it imports). Pure. */
+export function archiveEntry(r: recall.Row) {
+  const about = [r.type !== r.kind ? r.type : '', r.session_title ? `"${r.session_title}"` : '', r.project ?? ''].filter(Boolean).join(' · ')
+  return {
+    id: `devdash:${r.id}`, kind: r.kind,
+    // Said in a teammate's turn: theirs, never the owner's word, in every search that finds it.
+    text: `${r.teammate ? "(in a teammate's turn, not the owner's word) " : ''}${oneLine(r.title || r.body.split('\n')[0] || '')}`,
+    detail: `${r.body}${about ? `\n\n${about}` : ''}`,
+    at: r.created_at,
+    ...(r.session_id ? { session_id: r.session_id } : {}), ...(r.agent ? { agent: r.agent } : {}),
+    ...(r.files ? { files: r.files.split('\n').filter(Boolean) } : {}),
+  }
+}
+
+/** Brings memory.db's entries other than pins to the archive (once; again only what didn't go). Never throws for one project. */
+export async function archive(): Promise<ArchiveResult | null> {
+  if (!installed()) return null
+  const m = archived()
+  if (m.done) return archiveResult(m)
+  const moved = new Set(Object.values(m.moved).flat())
+  const by = new Map<string, recall.Row[]>()
+  for (const r of recall.rows(false)) {
+    if (moved.has(r.id)) continue
+    const f = archiveFolder(r)
+    by.set(f, [...(by.get(f) ?? []), r])
+  }
+  mkdirSync(DEVDASH(), { recursive: true, mode: 0o700 })
+  m.failed = 0
+  for (const [f, rows] of by) {
+    // A file of the member's own (0600, their home): the entries are too long for a command line, and private.
+    const file = join(DEVDASH(), `.archive-import-${process.pid}.jsonl`)
+    try {
+      writeFileSync(file, `${rows.map((r) => JSON.stringify(archiveEntry(r))).join('\n')}\n`, { mode: 0o600 })
+      const out = await run(['archive', 'import', file], { cwd: f, timeoutMs: 300_000 })
+      const path = /^\s*(\/\S+\/archive\.jsonl)\s*$/m.exec(out)?.[1]
+      // Worktrees share their main checkout's archive: the main checkout is the folder that stays.
+      if (path && (!m.files[path] || !f.includes('/worktrees/'))) m.files[path] = f
+      m.skipped += Number(/(\d+) skipped/.exec(out)?.[1] ?? 0)
+      m.moved[f] = [...(m.moved[f] ?? []), ...rows.map((r) => r.id)]
+    } catch (err) {
+      m.failed += rows.length
+      console.error(`compacks archive ${f}:`, (err as Error).message)
+    } finally { rmSync(file, { force: true }) }
+  }
+  m.done = m.failed === 0
+  m.at = Date.now()
+  writeFileSync(archivedFile(), JSON.stringify(m), { mode: 0o600 })
+  return archiveResult(m)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Account → Memory: the member's one memory, Compacks: their pins, every project's and every session's, and the
+// archive of every project, in one list. Deleting a pin retires it (Compacks' own way: a copy marked superseded, so the
+// history stays and nothing reads it as current); deleting an archive entry is `compacks archive remove` in its project.
 
 export type PinRow = { id: string; kind: string; text: string; detail: string | null; project: string; scope: 'project' | 'session'; file: string }
-type Item = { id: string; kind: string; text: string; detail?: string | null; status?: string }
-function pinsIn(file: string): Item[] {
-  const out: Item[] = []
+type Item = { id: string; kind: string; text: string; detail?: string | null; status?: string; at?: number }
+/** A JSON-lines file of Compacks' items, the last line of each id winning. */
+function itemsIn(file: string): Item[] {
+  const out = new Map<string, Item>()
   for (const line of (() => { try { return readFileSync(file, 'utf8').split('\n') } catch { return [] } })()) {
     try {
       const it = JSON.parse(line) as Item
       if (typeof it.id !== 'string') continue
-      const i = out.findIndex((o) => o.id === it.id)
-      if (i >= 0) out.splice(i, 1)
-      out.push(it)
-    } catch { /* not a pin */ }
+      out.delete(it.id)
+      out.set(it.id, it)
+    } catch { /* not an item */ }
   }
-  return out.filter((i) => i.status !== 'superseded')
+  return [...out.values()]
 }
+const pinsIn = (file: string) => itemsIn(file).filter((i) => i.status !== 'superseded')
+const dirs = (p: string) => { try { return readdirSync(p) } catch { return [] } }
+const projectName = (d: string) => d.replace(/-[0-9a-f]{8}$/, '')
 export function listPins(): PinRow[] {
   const out: PinRow[] = []
-  const dirs = (p: string) => { try { return readdirSync(p) } catch { return [] } }
   for (const d of dirs(join(home(), 'projects'))) {
     const file = join(home(), 'projects', d, 'pins.jsonl')
-    for (const it of pinsIn(file)) out.push({ id: it.id, kind: it.kind, text: it.text, detail: it.detail ?? null, project: d.replace(/-[0-9a-f]{8}$/, ''), scope: 'project', file })
+    for (const it of pinsIn(file)) out.push({ id: it.id, kind: it.kind, text: it.text, detail: it.detail ?? null, project: projectName(d), scope: 'project', file })
   }
   for (const d of dirs(join(home(), 'sessions'))) {
     const file = join(home(), 'sessions', d, 'pins.jsonl')
@@ -484,4 +584,77 @@ export function retirePin(id: string, file: string) {
   if (!it) return false
   writeFileSync(file, `${JSON.stringify({ ...it, status: 'superseded' })}\n`, { flag: 'a', mode: 0o600 })
   return true
+}
+
+export type ArchiveRow = { id: string; kind: string; text: string; detail: string | null; at: number | null; project: string; file: string }
+/** Every project's archive, newest first. */
+export function listArchive(): ArchiveRow[] {
+  const out: ArchiveRow[] = []
+  for (const d of dirs(join(home(), 'projects'))) {
+    const file = join(home(), 'projects', d, 'archive.jsonl')
+    for (const it of itemsIn(file)) {
+      const at = typeof it.at === 'number' ? (it.at < 1e12 ? it.at * 1000 : it.at) : null // Unix s or ms, as Compacks takes it
+      out.push({ id: it.id, kind: it.kind || 'imported', text: it.text, detail: it.detail ?? null, at, project: projectName(d), file })
+    }
+  }
+  return out.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+}
+/** The folder an archive file is the project of (where `compacks archive` must run), as its import recorded it. */
+function archiveDir(file: string) {
+  if (!file.startsWith(`${home()}/projects/`) || !file.endsWith('/archive.jsonl') || file.includes('..')) throw new Error('Not one of your archive entries.')
+  // A worktree removed since: its main checkout. A folder gone would make Compacks act on the home folder's project instead.
+  const f = folder(archived().files[file] ?? null)
+  if (!f) throw new Error('Its project folder is gone: remove it with `compacks archive remove` in that project.')
+  return f
+}
+
+export type MemoryItem = { id: string; source: 'pin' | 'archive'; kind: string; text: string; snippet: string | null; at: number | null; project: string; scope: 'project' | 'session' | 'archive'; file: string }
+const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t)
+/**
+ * Account → Memory's one list: pins first (a project's before a session's), then the archive, newest first; filtered by
+ * kind and by every word of `q` (case and Arabic letter forms aside), at most `limit`.
+ */
+export function memoryList(q: string, kind: string | null, limit = 50): { items: MemoryItem[]; total: number } {
+  const norm = (t: string) => t.toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\u064B-\u065F\u0640]/g, '')
+  const words = norm(q).split(/\s+/).filter(Boolean)
+  const all: MemoryItem[] = [
+    ...listPins().sort((a, b) => Number(a.scope === 'session') - Number(b.scope === 'session') || a.project.localeCompare(b.project))
+      .map((p) => ({ id: p.id, source: 'pin' as const, kind: p.kind, text: p.text, snippet: p.detail, at: null, project: p.project, scope: p.scope, file: p.file })),
+    ...listArchive().map((a) => ({ id: a.id, source: 'archive' as const, kind: a.kind, text: a.text, snippet: a.detail, at: a.at, project: a.project, scope: 'archive' as const, file: a.file })),
+  ]
+  const hits = all.filter((i) => (!kind || i.kind === kind) && words.every((w) => norm(`${i.text}\n${i.snippet ?? ''}\n${i.project}`).includes(w)))
+  return { items: hits.slice(0, Math.min(Math.max(limit, 1), 100)).map((i) => ({ ...i, snippet: i.snippet && clip(oneLine(i.snippet), 220) })), total: hits.length }
+}
+/** How much there is: pins, archive entries, and both by kind (Account → Memory's filter). */
+export function memoryCounts() {
+  const pins = listPins(), archive = listArchive()
+  const kinds: Record<string, number> = {}
+  for (const i of [...pins, ...archive]) kinds[i.kind] = (kinds[i.kind] ?? 0) + 1
+  return { pins: pins.length, archive: archive.length, kinds }
+}
+/** One entry in full. */
+export function memoryText(id: string, file: string) {
+  if (file.endsWith('/pins.jsonl')) {
+    const p = listPins().find((x) => x.id === id && x.file === file)
+    return p ? `${p.text}${p.detail ? `\n\n${p.detail}` : ''}` : null
+  }
+  const a = listArchive().find((x) => x.id === id && x.file === file)
+  return a ? `${a.text}${a.detail ? `\n\n${a.detail}` : ''}` : null
+}
+/** Deletes one: a pin retired, an archive entry removed. */
+export async function forget(id: string, file: string) {
+  if (file.endsWith('/pins.jsonl')) return retirePin(id, file)
+  if (!/^[\w.:][\w.:-]{0,199}$/.test(id)) throw new Error('Not one of your archive entries.')
+  return /removed [1-9]/.test(await run(['archive', 'remove', id], { cwd: archiveDir(file) }))
+}
+/** Deletes all of it: every pin retired, every project's archive cleared. */
+export async function forgetAll() {
+  let n = 0
+  for (const p of listPins()) if (retirePin(p.id, p.file)) n++
+  let failed: Error | null = null
+  for (const file of new Set(listArchive().map((a) => a.file))) {
+    try { n += Number(/cleared (\d+)/.exec(await run(['archive', 'clear'], { cwd: archiveDir(file) }))?.[1] ?? 0) } catch (err) { failed = err as Error }
+  }
+  if (failed) throw failed
+  return n
 }

@@ -1,13 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 
-// The memory before Compacks, read-only (recall.ts), and the memory choice per mode, in a home of this test's own.
+// The memory before Compacks (recall.ts: memory.db, read once by the migration, never written), its tools as Compacks
+// answers them now, and the memory choice per mode, in a home of this test's own.
 const home = mkdtempSync(join(tmpdir(), 'dd-recall-'))
 process.env.HOME = home
 const store = join(home, 'memory.db')
@@ -17,12 +18,12 @@ const C = await import('./compacks.ts')
 const M = await import('./memory-mode.ts')
 const { flagSettings, systemAppend } = await import('./claude.ts')
 const { sessionMcp } = await import('./harness.ts')
-test.after(() => { R.close(); rmSync(home, { recursive: true, force: true }) })
+// A killed claude-mem wrapper's child may still be starting from this home: give it a moment before the home goes.
+test.after(async () => { await new Promise((r) => setTimeout(r, 300)); rmSync(home, { recursive: true, force: true }) })
 
 type Row = { kind?: string; type?: string; title: string; body: string; project?: string; files?: string; teammate?: number; at?: number; superseded?: number; session?: string; cwd?: string }
-/** A store as the memory before Compacks left it: its table, no index yet (the agent indexes it again on opening). */
+/** A store as the memory before Compacks left it. */
 function fixture(rows: Row[], path = store) {
-  R.close()
   rmSync(path, { force: true })
   const d = new DatabaseSync(path)
   d.exec(`create table memories (id integer primary key, kind text not null, type text not null, title text not null, body text not null,
@@ -32,53 +33,41 @@ function fixture(rows: Row[], path = store) {
   rows.forEach((r, i) => ins.run(r.kind ?? 'turn', r.type ?? 'change', r.title, r.body, r.project ?? null, r.files ?? '', r.teammate ?? 0, r.at ?? 1_700_000_000_000 + i, r.superseded ?? null, r.session ?? null, r.cwd ?? null, `k${i}`, `h${i}`))
   d.close()
 }
+const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex')
 
-test('the store is searched read-only by bm25 with filters, Arabic normalized, and replaced entries stay readable', () => {
-  fixture([
-    { kind: 'pin', type: 'decision', title: 'Chroma stays off', body: 'Chroma off: it starts a Python server on port 8000 per member.', project: 'devdash' },
-    { title: '1M context by default', body: 'Sessions compact at the full 1M context window', project: 'devdash', files: '/srv/p/apps/agent/src/claude.ts', at: Date.parse('2026-11-01') },
-    { title: 'Unrelated', body: 'the Python packaging docs', project: 'shop' },
-    { kind: 'pin', type: 'decision', title: 'قرار', body: 'قرأت الميموري اليوم وقررنا إبقاء المكتبة القديمة', project: 'ar' },
-    { kind: 'pin', type: 'constraint', title: 'Port 3000', body: 'The API listens on port 3000', project: 'p1', superseded: 6 },
-    { kind: 'pin', type: 'constraint', title: 'Port 4000', body: 'The API listens on port 4000', project: 'p1' },
-  ])
-  assert.equal(R.search('why did we disable Chroma?')[0]!.id, 1, 'a natural question finds it (stop words out, all words then any)')
-  assert.equal(R.search('1M context-default')[0]!.id, 2, 'odd tokens are quoted, not MATCH syntax')
-  assert.deepEqual(R.search('python', { project: 'shop' }).map((h) => h.id), [3])
-  assert.deepEqual(R.search('', { file: 'claude.ts' }).map((h) => h.id), [2])
-  for (const q of ['ميموري', 'الميموري', 'والميموري', 'المكتبه', 'ابقاء']) assert.deepEqual(R.search(q, { project: 'ar' }).map((h) => h.id), [4], q)
-  assert.deepEqual(R.search('api listens').map((h) => h.id), [6])
-  assert.match(R.get([5]), /superseded by #6/)
-  assert.deepEqual(R.timeline(6, 5, 5).map((r) => r.id), [5, 6], "the project's entries around it, in order")
-  assert.match(R.indexLine(R.search('chroma')[0]!), /^#1 \d{4}-\d\d-\d\d decision\/pin · devdash · Chroma stays off.*\(~\d+ tok\)$/)
-  assert.deepEqual(R.pins().map((p) => p.id), [1, 4, 5, 6], 'every pin, replaced ones too, for the migration')
-  assert.equal(R.arabic('الميموري والميموري بالميموري للميموري وميموري'), 'ميموري ميموري ميموري ميموري ميموري')
-  assert.equal(R.arabic('Fix the export, naïve café'), 'Fix the export, naïve café', 'other text as it is')
+test('memory.db is only read, pins apart from the rest, and the file stays byte for byte', () => {
+  fixture([{ kind: 'pin', type: 'decision', title: 'p', body: 'p' }, { title: 't', body: 'b' }, { kind: 'commit', title: 'c', body: 'b' }])
+  const before = sha(store)
+  assert.deepEqual(R.rows(true).map((r) => r.id), [1])
+  assert.deepEqual(R.rows(false).map((r) => r.id), [2, 3])
+  assert.equal(sha(store), before)
+  process.env.DEVDASH_MEMORY_DB = join(home, 'none.db')
+  try { assert.deepEqual(R.rows(false), []) } finally { process.env.DEVDASH_MEMORY_DB = store }
+  assert.ok(!existsSync(join(home, 'none.db')), 'no memory.db: none made')
 })
 
-test('retention still drops old turns, cards and summaries; pins, commits and imports stay', () => {
-  const day = 86_400_000, now = Date.parse('2027-06-01')
-  fixture([...['turn', 'digest', 'summary', 'pin', 'commit', 'import'].map((kind) => ({ kind, title: `old ${kind}`, body: 'b', at: now - 200 * day })), { title: 'recent turn', body: 'b', at: now - 10 * day }])
-  R.prune(180, now)
-  assert.deepEqual(R.search('', { superseded: true, limit: 50 }).map((h) => h.kind).sort(), ['commit', 'import', 'pin', 'turn'])
-})
-
-test('memory_search, memory_get and memory_timeline still answer from it, and never in a teammate\'s turn', async () => {
-  fixture([{ kind: 'commit', type: 'fix', title: 'Login no longer double-hashes', body: 'bcrypt cost 15 made login slow', project: 'shop' }])
+test("memory_search, memory_get and memory_timeline answer from Compacks (its archive), never in a teammate's turn", async () => {
   process.env.COMPACKS_BIN = join(import.meta.dirname, 'testdata', 'fake-compacks.mjs')
   const id = randomUUID()
-  const file = join(home, `${id}.jsonl`)
-  writeFileSync(file, '{}\n')
   let teammate = false
-  const target = () => ({ file, cwd: home, teammate, memory: M.effective({ mode: 'devdash' }) })
+  // No transcript yet: searching every session and reading an archive entry don't need one.
+  const target = () => ({ file: null, cwd: home, teammate, memory: M.effective({ mode: 'devdash' }) })
   const found = await C.tool('mcp.memory_search', id, { query: 'login bcrypt' }, target)
-  assert.match(found, /"name":"compacks_search"/, 'Compacks searches every session of the project')
+  assert.match(found, /"name":"compacks_search"/, 'Compacks searches every session of the project, and its archive')
   assert.match(found, /"all":true/)
-  assert.match(found, /From the memory before Compacks[\s\S]*#1 .*Login no longer double-hashes/)
-  assert.match(await C.tool('mcp.memory_get', id, { ids: [1] }, target), /bcrypt cost 15/)
-  assert.match(await C.tool('mcp.memory_timeline', id, { id: 1 }, target), /#1 /)
+  assert.doesNotMatch(found, /memory before Compacks/, 'nothing read from memory.db any more')
+  const got = await C.tool('mcp.memory_get', id, { ids: [1, '#2', 1] }, target)
+  assert.deepEqual([...got.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]), ['devdash:1', 'devdash:2'], "each entry by its archive id, once")
+  assert.match(await C.tool('mcp.memory_timeline', id, { id: 7 }, target), /"name":"compacks_expand","arguments":\{"id":"devdash:7"\}/)
+  assert.match(await C.tool('mcp.compacks_expand', id, { id: 'devdash:7' }, target), /"id":"devdash:7"/)
+  await assert.rejects(C.tool('mcp.compacks_expand', id, { n: 3 }, target), /no transcript/, 'a transcript event needs its transcript')
+  await assert.rejects(C.tool('mcp.memory_get', id, { ids: ['x'] }, target), /id of an entry/)
   teammate = true
-  for (const t of ['memory_search', 'memory_get', 'memory_timeline']) await assert.rejects(C.tool(`mcp.${t}`, id, { query: 'x', ids: [1], id: 1 }, target), /teammate's turn/, t)
+  for (const t of ['memory_search', 'memory_get', 'memory_timeline', 'compacks_expand']) await assert.rejects(C.tool(`mcp.${t}`, id, { query: 'x', ids: [1], id: 'devdash:1' }, target), /teammate's turn/, t)
+  teammate = false
+  // claude-mem chosen with restore: this session's own state only, so no archive entry either.
+  const state = () => ({ file: null, cwd: home, teammate: false, memory: M.effective({ mode: 'claude-mem' }) })
+  await assert.rejects(C.tool('mcp.compacks_expand', id, { id: 'devdash:1' }, state), /every earlier session/)
 })
 
 test('the default: both for a member who had claude-mem on, Compacks otherwise', () => {
@@ -178,8 +167,7 @@ test("claude-mem's recall on the other agents asks the agent before each call, a
 
 test('switching modes never deletes stored memory', () => {
   fixture([{ title: 'kept', body: 'b' }])
-  const before = R.stats().total
+  const before = sha(store)
   for (const mode of M.MODES) M.effective({ mode }) // the choice lives on the server; nothing here touches the store
-  assert.equal(R.stats().total, before)
+  assert.equal(sha(store), before)
 })
-

@@ -1,14 +1,14 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { AppError, json, query } from '../../core/http.ts'
+import { json, query } from '../../core/http.ts'
 import type { Db } from '../../core/db.ts'
 import type { AgentsService } from '../agents/service.ts'
 import type { AuthEnv, authMiddleware } from '../auth/routes.ts'
 
 // The memory a member's sessions get, and what it keeps. The choice is kept here and sent with every session launch
 // (claude/service.ts): Compacks (stored as 'devdash', its name from before), claude-mem, both, or none. What it keeps
-// lives only in the member's home, read and changed through their own agent: Compacks' pins (apps/agent/src/compacks.ts)
-// and the memory before Compacks, read-only (recall.ts). Every route acts for the signed-in member alone.
+// lives only in the member's home, read and changed through their own agent: Compacks' pins and archive, where the
+// memory before Compacks went (apps/agent/src/compacks.ts). Every route acts for the signed-in member alone.
 
 export const MEMORY_MODES = ['devdash', 'claude-mem', 'both', 'off'] as const
 export type MemoryMode = (typeof MEMORY_MODES)[number]
@@ -45,28 +45,26 @@ export function launchMemory(saved: string | null, listed: boolean): Partial<Mem
 const Settings = z.object({
   mode: z.enum(MEMORY_MODES), brief: z.boolean(), cards: z.boolean(), restore: z.boolean(), retentionDays: z.number().int().min(7).max(3650),
 })
-const List = z.object({ q: z.string().max(300).optional(), kind: z.string().regex(/^[a-z_-]{1,20}$/).optional(), project: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(100).optional() })
-const Id = z.coerce.number().int().positive()
+const List = z.object({ q: z.string().max(300).optional(), kind: z.string().regex(/^[a-z_-]{1,40}$/).optional(), limit: z.coerce.number().int().min(1).max(100).optional() })
+// One entry: its id in one of the member's Compacks files (the agent checks the file is theirs).
+const Entry = z.object({ id: z.string().min(1).max(200), file: z.string().min(1).max(1000) })
 type Status = {
-  stats: { total: number; kinds: Record<string, number> }
-  compacks: { installed: boolean; version: string | null; pins: number; migrated: { project: number; session: number; skipped: number; failed: number } | null }
+  compacks: {
+    installed: boolean; version: string | null; pins: number; archive: number; kinds: Record<string, number>
+    migrated: { project: number; session: number; skipped: number; failed: number } | null
+    archived: { moved: number; skipped: number; failed: number; done: boolean; projects: Record<string, number> } | null
+  }
   claudeMem: { enabled: boolean }
 }
-export type CompacksPin = { id: string; kind: string; text: string; detail: string | null; project: string; scope: 'project' | 'session'; file: string }
 export type MemoryItem = {
-  id: number; kind: string; type: string; title: string; snippet: string; sessionId: string | null; sessionTitle: string | null; project: string | null
-  agent: string | null; at: number; superseded: boolean; teammate: boolean
+  id: string; source: 'pin' | 'archive'; kind: string; text: string; snippet: string | null; at: number | null; project: string
+  scope: 'project' | 'session' | 'archive'; file: string
 }
 
 export function memoryRoutes(db: Db, agents: Pick<AgentsService, 'request'>, mw: Pick<ReturnType<typeof authMiddleware>, 'requireUser'>) {
   const repo = memoryRepo(db)
   const me = (c: { get: (k: 'user') => { id: number; username: string } }) => c.get('user')
   const ask = <T>(username: string, msg: object, timeoutMs = 30_000) => agents.request<T & { ok?: true }>(username, msg, timeoutMs)
-  const id = (v: string) => {
-    const r = Id.safeParse(v)
-    if (!r.success) throw new AppError(400, 'invalid_input', 'Invalid memory id.')
-    return r.data
-  }
   return new Hono<AuthEnv>()
     .use(mw.requireUser)
     // The choice and what's stored. `status` null: their agent isn't reachable right now (the choice still saves).
@@ -78,25 +76,19 @@ export function memoryRoutes(db: Db, agents: Pick<AgentsService, 'request'>, mw:
       return c.json({ saved, effective, status })
     })
     // Applies to new sessions, and to running ones when they next start. Switching never deletes stored memory.
+    // (retentionDays is still stored, as the memory before Compacks read it: nothing prunes any more.)
     .put('/settings', json(Settings), async (c) => {
-      const u = me(c)
       const s = c.req.valid('json')
-      const before = repo.get(u.id)
-      repo.set(u.id, s)
-      // A shorter retention applies at once (when the agent is reachable); nothing else here touches what's stored.
-      if (s.retentionDays !== (before?.retentionDays ?? MEMORY_DEFAULTS.retentionDays)) await ask(u.username, { op: 'memory.configure', retentionDays: s.retentionDays }).catch(() => {})
+      repo.set(me(c).id, s)
       return c.json({ saved: s })
     })
-    // Compacks' pins, every project's and session's; retiring one keeps its history (Compacks' own way).
-    .get('/pins', async (c) => c.json(await ask<{ pins: CompacksPin[] }>(me(c).username, { op: 'memory.pins' })))
-    .post('/pins/retire', json(z.object({ id: z.string().min(1).max(200), file: z.string().min(1).max(1000) })), async (c) =>
-      c.json(await ask<{ deleted: boolean }>(me(c).username, { op: 'memory.pin.delete', ...c.req.valid('json') })))
-    // The memory before Compacks: searched, read and deleted, never added to.
+    // Compacks: pins and archive in one list, searched and filtered; one read in full; deleting one retires a pin (its
+    // history stays, Compacks' own way) or removes an archive entry; deleting all does both.
     .get('/', query(List), async (c) => {
-      const { q, kind, project, limit } = c.req.valid('query')
-      return c.json(await ask<{ items: MemoryItem[] }>(me(c).username, { op: 'memory.list', q: q ?? '', kind, project, limit }))
+      const { q, kind, limit } = c.req.valid('query')
+      return c.json(await ask<{ items: MemoryItem[]; total: number }>(me(c).username, { op: 'memory.list', q: q ?? '', kind, limit }))
     })
-    .get('/:id', async (c) => c.json(await ask<{ text: string }>(me(c).username, { op: 'memory.get', id: id(c.req.param('id')) })))
-    .delete('/:id', async (c) => c.json(await ask<{ deleted: boolean }>(me(c).username, { op: 'memory.delete', id: id(c.req.param('id')) })))
+    .get('/entry', query(Entry), async (c) => c.json(await ask<{ text: string | null }>(me(c).username, { op: 'memory.get', ...c.req.valid('query') })))
+    .post('/delete', json(Entry), async (c) => c.json(await ask<{ deleted: boolean }>(me(c).username, { op: 'memory.delete', ...c.req.valid('json') })))
     .delete('/', async (c) => c.json(await ask<{ deleted: number }>(me(c).username, { op: 'memory.clear' })))
 }
