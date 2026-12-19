@@ -78,6 +78,7 @@ test('the CLI checks the session before a long command, and sends with the sessi
   assert.deepEqual(calls[0], { method: 'session.send', id: ID, text: 'render done', from: ID, check: false })
   await assert.rejects(cli('after', ['--id', OTHER, '--', 'touch /tmp/never-run-by-devdash-test'], call, env), /no session/)
   assert.equal(calls.at(-1)!.check, true)
+  assert.equal(calls.at(-1)!.after, 'start', 'DevDash hears a job is out for the session')
   assert.equal(calls.length, 2, 'nothing ran, nothing sent')
 })
 
@@ -100,4 +101,14 @@ test("after runs the command even when DevDash is restarting at the start", asyn
   assert.equal(await cli('after', ['--', 'exit 4'], call, env), 4)
   assert.equal(checked, 1)
   assert.match(sent[0]!, /failed: exit 4/)
+})
+
+test("after tells DevDash when the job ends, also when it's quiet on success", async () => {
+  const calls: Record<string, unknown>[] = []
+  const call = async (_m: string, params: object) => { calls.push(params as Record<string, unknown>); return { ok: true, title: 'Render' } }
+  assert.equal(await cli('after', ['--quiet-on-success', '--', 'true'], call, env), 0)
+  assert.deepEqual(calls.map((c) => [c.check, c.after, c.text]), [[true, 'start', ''], [true, 'end', '']])
+  calls.length = 0
+  assert.equal(await cli('after', ['--', 'exit 2'], call, env), 2)
+  assert.deepEqual(calls.map((c) => [c.check, c.after]), [[true, 'start'], [false, 'end']])
 })

@@ -12,6 +12,9 @@ process.stdin.on('end', () => {
   try {
     const all = JSON.parse(input)
     p = { session_id: all.session_id, hook_event_name: all.hook_event_name }
+    // Which notification (a permission prompt asks; an idle reminder doesn't), and what a stop leaves running.
+    if (typeof all.notification_type === 'string') p.notification_type = all.notification_type
+    if (Array.isArray(all.background_tasks) || Array.isArray(all.session_crons)) p.out = (all.background_tasks?.length ?? 0) + (all.session_crons?.length ?? 0)
   } catch {
     return
   }

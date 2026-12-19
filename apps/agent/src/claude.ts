@@ -1409,13 +1409,22 @@ export function createProfile(name: string) {
   mkdirSync(profileDir(name), { recursive: true, mode: 0o700 })
 }
 
-/** Status for CLI-mode sessions, reported by packages/claude-plugin/hooks/report.mjs. */
-export function hook(p: { session_id?: string; hook_event_name?: string }) {
+// Notifications that don't wait on the person: an idle reminder, a login done, a subagent finished.
+const NOT_WAITING = new Set(['idle_prompt', 'auth_success', 'agent_completed'])
+
+/**
+ * Status for CLI-mode sessions, reported by the DevDash plugin's hooks (report.mjs). `out`: on Stop, the background
+ * tasks and scheduled wakeups still running, sent as its wakeups count so a followed session isn't taken for done.
+ */
+export function hook(p: { session_id?: string; hook_event_name?: string; notification_type?: string; out?: number }) {
   const id = p.session_id
   if (!id || !ID_RE.test(id) || chats.has(id)) return // Chat mode reports its own status
+  if (p.hook_event_name === 'Notification' && NOT_WAITING.has(p.notification_type ?? '')) return
   const status: Status | undefined = ({
     UserPromptSubmit: 'working', PreToolUse: 'working', Notification: 'waiting', Stop: 'idle', SessionEnd: 'stopped',
   } as Record<string, Status>)[p.hook_event_name ?? '']
+  if (p.hook_event_name === 'Stop' && typeof p.out === 'number') emit({ ev: 'claude.crons', id, count: Math.max(0, Math.floor(p.out)) })
+  else if (p.hook_event_name === 'SessionEnd') emit({ ev: 'claude.crons', id, count: 0 }) // they went with the CLI
   if (status) emit({ ev: 'claude.status', id, status })
   const l = cliLaunches.get(id)
   if (l && (status === 'idle' || status === 'stopped')) {

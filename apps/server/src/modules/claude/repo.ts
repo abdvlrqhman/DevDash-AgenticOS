@@ -111,7 +111,7 @@ export function claudeRepo(db: Db) {
     status: db.prepare(`update claude_sessions set status = ?, status_detail = ?, mode = ?, last_activity_at = unixepoch() where id = ?`),
     touch: db.prepare(`update claude_sessions set last_activity_at = unixepoch() where id = ?`),
     setProject: db.prepare(`update claude_sessions set project_id = ?, worktree = ? where id = ?`),
-    addSender: db.prepare(`insert or ignore into claude_message_senders (session_id, message_uuid, user_id) values (?, ?, ?)`),
+    addSender: db.prepare(`insert or ignore into claude_message_senders (session_id, message_uuid, user_id, typed) values (?, ?, ?, ?)`),
     senders: db.prepare(`select m.message_uuid, u.id, u.name from claude_message_senders m join users u on u.id = m.user_id where m.session_id = ?`),
     lastSender: db.prepare(`select u.id, u.name from claude_message_senders m join users u on u.id = m.user_id where m.session_id = ? order by m.rowid desc limit 1`),
     queue: db.prepare(`update claude_message_senders set queued = ?, queued_at = unixepoch() where session_id = ? and message_uuid = ?`),
@@ -172,7 +172,8 @@ export function claudeRepo(db: Db) {
       db.prepare(`update claude_sessions set ${keys.map((k) => `${k} = ?`).join(', ')} where id = ?`)
         .run(...keys.map((k) => p[k] as string | number | null), id)
     },
-    addSender: (sessionId: string, uuid: string, userId: number) => void s.addSender.run(sessionId, uuid, userId),
+    /** `typed`: a person wrote it in the message box (not DevDash, a job, another session, autopilot or Hamasa). */
+    addSender: (sessionId: string, uuid: string, userId: number, typed = false) => void s.addSender.run(sessionId, uuid, userId, typed ? 1 : 0),
     /** A message waits in the session's queue: its content as sent, until its agent says it took it (unqueue). */
     queue: (sessionId: string, uuid: string, content: unknown[]) => void s.queue.run(JSON.stringify(content), sessionId, uuid),
     unqueue: (sessionId: string, uuids: string[]) => { for (const u of uuids) s.unqueue.run(sessionId, u) },

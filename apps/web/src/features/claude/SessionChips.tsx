@@ -15,7 +15,7 @@ import { took } from './Blocks'
 import { agentName, harnessOf } from './harness'
 import type { Session } from './data'
 import { SubagentSheet, type OpenAgent } from './SubagentSheet'
-import { useFollowed, useUnfollow } from '../assistant/Following'
+import { followWoke, useFollowed, useUnfollow } from '../assistant/Following'
 import { followLabel, followNeedsYou } from '../assistant/follow-label'
 import { AGENT_NAME } from '../assistant/store'
 
@@ -65,6 +65,7 @@ function FollowChip({ id, status }: { id: string; status: string }) {
       <PopoverContent align="start" className="w-72 text-sm">
         <p className="font-medium">{AGENT_NAME} is following this session</p>
         <p className="mt-1 text-xs text-muted-foreground">Goal: {f.goal}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{followWoke(f)}</p>
         <p className="mt-2 text-xs text-muted-foreground">
           When it finishes, asks or fails, {AGENT_NAME} reads it and continues it within your autopilot rules (up to {f.maxReplies} times
           until you write), or tells you in your chat. It never answers a permission prompt for you.

@@ -120,7 +120,8 @@ const stdin = async () => {
 
 /** Returns the exit code. */
 export async function cli(cmd: string | undefined, args: string[], call: Call, env = process.env): Promise<number> {
-  const send = (id: string, text: string, check = false) => call('session.send', { id, text, from: env.DEVDASH_SESSION_ID ?? null, check })
+  // `after`: an `after` job starting or ending, so DevDash knows the session still has work out (a followed one isn't done yet).
+  const send = (id: string, text: string, check = false, after?: 'start' | 'end') => call('session.send', { id, text, from: env.DEVDASH_SESSION_ID ?? null, check, ...(after ? { after } : {}) })
   switch (cmd) {
     case 'send': {
       const a = parseSend(args, env)
@@ -131,11 +132,14 @@ export async function cli(cmd: string | undefined, args: string[], call: Call, e
     case 'after': {
       const a = parseAfter(args, env)
       // A wrong or archived session fails now, not after an hour's render; DevDash restarting doesn't stop the job.
-      await send(a.id, '', true).catch((err: Error) => {
+      await send(a.id, '', true, 'start').catch((err: Error) => {
         if (!TRANSIENT.test(err.message)) throw err
         console.error(`devdash: ${err.message} Running it anyway; the session hears when it ends.`)
       })
-      return runAfter(a, (id, text) => patient(() => send(id, text)))
+      const code = await runAfter(a, (id, text) => patient(() => send(id, text, false, 'end')))
+      // Quiet on success sends no news: DevDash still hears that the job is over.
+      if (a.quiet && code === 0) await send(a.id, '', true, 'end').catch(() => {})
+      return code
     }
     default:
       console.log(SESSION_HELP)

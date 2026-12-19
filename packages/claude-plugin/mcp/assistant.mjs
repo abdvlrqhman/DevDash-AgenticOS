@@ -3,6 +3,9 @@
 // starts, whether this session is a personal agent.
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 const id = { type: 'string', description: 'The session id (from sessions_list, or the /sessions/<id> link).' }
+// The tools every follow-up wake-up uses load with the conversation instead of behind Claude Code's tool search, so a
+// wake-up doesn't spend a whole extra model call looking them up. Other agents ignore it.
+const LOAD = { 'anthropic/alwaysLoad': true }
 const days = {
   description: 'Weekdays it repeats on: names ("mon", "thu"), numbers (0 = Sunday), or "daily", "weekdays", "weekends". Default: daily.',
   anyOf: [{ type: 'string' }, { type: 'array', items: { type: ['string', 'integer'] } }],
@@ -16,6 +19,7 @@ export const ASSISTANT_TOOLS = [
   },
   {
     name: 'session_read',
+    _meta: LOAD,
     description: "One session's state and recent conversation: who said what, which tools its agent used, and what it's waiting for. Use it to check on work before reporting.",
     inputSchema: obj({ id, last: { type: 'integer', description: 'How many recent entries (default 30, up to 80).' } }, ['id']),
   },
@@ -45,9 +49,10 @@ export const ASSISTANT_TOOLS = [
     description: "Follow a session for the person until its work is done: DevDash wakes you in this chat when it finishes a turn, asks something or fails, and you continue it or tell them. Only when they ask you to (or for a session you start for work they asked for).",
     inputSchema: obj({ id, goal: { type: 'string', description: 'What should be true when it is done, in one line: "panel polished and a PR open".' } }, ['id', 'goal']),
   },
-  { name: 'session_unfollow', description: 'Stop following a session: its goal is reached, or they asked.', inputSchema: obj({ id }, ['id']) },
+  { name: 'session_unfollow', _meta: LOAD, description: 'Stop following a session: its goal is reached, or they asked.', inputSchema: obj({ id }, ['id']) },
   {
     name: 'follow_reply',
+    _meta: LOAD,
     description: "Only after DevDash woke you about a followed session: continue it on your own with the next step the person already agreed, within their autopilot rules. Refused when autopilot is off, for red, after 5 replies, when a person took over or it goes in circles: then tell them instead.",
     inputSchema: obj({
       id, text: { type: 'string', description: 'The message to the session.' },
@@ -56,11 +61,15 @@ export const ASSISTANT_TOOLS = [
   },
   {
     name: 'follow_keep',
-    description: "Only after DevDash woke you about a followed session: there's nothing new for the person (it's still on it). The follow stays as it was, nothing is shown to them and they aren't notified; you're woken again when it changes. Then write nothing to them about it.",
-    inputSchema: obj({ id }, ['id']),
+    _meta: LOAD,
+    description: "Only after DevDash woke you about a followed session: there's nothing new for the person (it's still on it). The follow stays as it was, nothing is shown to them and they aren't notified; you're woken again when it changes. Then end your turn without writing anything.",
+    inputSchema: obj({
+      id, minutes: { type: 'integer', description: "Mid-way through something long you know the length of (a render, a test run): for this many minutes (up to 240) you're woken about it only if it asks, fails or stops." },
+    }, ['id']),
   },
   {
     name: 'follow_answer',
+    _meta: LOAD,
     description: "Only after DevDash woke you about a followed session that asks a question: answer it for the person, within their autopilot rules (never a permission prompt; never a red question). Same limits as follow_reply.",
     inputSchema: obj({
       id, answers: { type: 'object', description: '{"<the question, exactly>": "<the chosen option\'s label, or your answer>"}', additionalProperties: { type: 'string' } },

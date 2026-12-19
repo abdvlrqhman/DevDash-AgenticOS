@@ -86,12 +86,14 @@ export function registerWake({ db, agents, claude, notify, owe = () => {}, now =
    * news for a session open in its terminal, which takes no messages from DevDash, and for one a person stopped.
    */
   agents.onRpc('session.send', async (username, params) => {
-    const p = (params ?? {}) as { id?: unknown; text?: unknown; from?: unknown; check?: unknown }
+    const p = (params ?? {}) as { id?: unknown; text?: unknown; from?: unknown; check?: unknown; after?: unknown }
     const user = userOf(username)
     const s = own(user, p.id, { cli: true })
     if (soloAgent(s.harness, claude.opened(user.id)) && p.from !== s.id) {
       throw new AppError(403, 'solo', `${agentName(s.harness)} sessions take only what you type, or a job started from that session itself. To let jobs and other sessions reach them, turn on "Let teammates and automations use my ${agentName(s.harness)} sessions" in Agent setup.`)
     }
+    // An `after` job out for it: a session Hamasa follows isn't done while one runs (claude.background).
+    if (p.after === 'start' || p.after === 'end') claude.job(s.id, p.after === 'start' ? 1 : -1)
     if (p.check) return { ok: true, title: s.title }
     const body = text(p.text)
     if (!allow(`job:${s.id}`, JOB_MAX)) throw new AppError(429, 'too_many', `Jobs sent "${s.title}" ${JOB_MAX} messages in the last 10 minutes: wait, or put it all in one.`)

@@ -11,11 +11,15 @@ import { useTopic } from '@/lib/live'
 import { toast } from '@/lib/toast'
 import { cn } from '@/lib/utils'
 import { assistantQuery } from './AssistantDock'
-import { followLabel, followLight as light, followNeedsYou } from './follow-label'
+import { followLabel, followLight as light, followNeedsYou, wokeLabel } from './follow-label'
 import { AGENT_NAME, panelCoversPage, setAssistantOpen } from './store'
 
 type State = Awaited<ReturnType<typeof assistantQuery.queryFn & {}>>
 export type Follow = State['following']['sessions'][number]
+
+const clock = (s: number) => new Date(s * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+/** Why Hamasa last woke about it, and whether it keeps quiet about it for now, as the member reads it. */
+export const followWoke = (f: Follow) => wokeLabel(f, Math.floor(Date.now() / 1000), clock)
 
 /** The session Hamasa follows with this id, if it does. */
 export function useFollowed(sessionId: string): Follow | undefined {
@@ -49,7 +53,7 @@ export function FollowStrip({ st }: { st: State }) {
         {st.following.sessions.map((f) => { const status = live[f.sessionId] ?? f.status; return (
           <li key={f.sessionId} className="flex min-h-8 items-center gap-2 text-sm">
             <StatusLight state={light(status)} className="shrink-0" />
-            <Link to="/sessions/$id" params={{ id: f.sessionId }} title={f.goal} className="min-w-0 flex-1 truncate hover:underline"
+            <Link to="/sessions/$id" params={{ id: f.sessionId }} title={`Goal: ${f.goal}\n${followWoke(f)}`} className="min-w-0 flex-1 truncate hover:underline"
               onClick={() => { if (panelCoversPage()) setAssistantOpen(false) }}>{f.title}</Link>
             <span className={cn('shrink-0 text-xs tabular-nums', followNeedsYou(status) ? 'text-attention-foreground dark:text-attention' : 'text-muted-foreground')}>{followLabel(f, status)}</span>
             <button type="button" aria-label={`Stop following ${f.title}`} title="Stop following" disabled={unfollow.isPending}

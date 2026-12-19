@@ -158,3 +158,17 @@ test("a session stops another of the member's own, on any agent, and it stays st
   await assert.rejects(t.tool('session_interrupt', 's1', { id: 'h1' }), /isn't one of the sessions in your list/)
   await assert.rejects(t.tool('session_interrupt', 'h1', { id: 's2' }), /only in Ann's own sessions/)
 })
+
+test("an `after` job out for a session counts as work it still has out, until the job says it ended", async () => {
+  const t = setup()
+  assert.equal(t.claude.background('s1'), 0)
+  await t.cliSend({ id: 's1', text: '', from: 's1', check: true, after: 'start' })
+  await t.cliSend({ id: 's1', text: '', from: 's1', check: true, after: 'start' })
+  assert.equal(t.claude.background('s1'), 2)
+  await t.cliSend({ id: 's1', text: 'render finished: exit 0', from: 's1', after: 'end' })
+  assert.equal(t.claude.background('s1'), 1)
+  await t.cliSend({ id: 's1', text: '', from: 's1', check: true, after: 'end' }) // quiet on success: no news, still over
+  assert.equal(t.claude.background('s1'), 0)
+  await t.cliSend({ id: 's1', text: '', from: 's1', check: true, after: 'end' })
+  assert.equal(t.claude.background('s1'), 0, 'never below none')
+})

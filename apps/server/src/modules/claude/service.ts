@@ -633,6 +633,8 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
         const mode = st === 'stopped' ? 'chat' : ev.mode === 'cli' || ev.mode === 'chat' ? ev.mode : s.mode
         repo.setStatus(s.id, st === 'stopped' ? 'idle' : st, typeof ev.detail === 'string' ? ev.detail : null, mode)
         if (st !== 'working' && st !== 'waiting') { typedTurn.delete(s.id); othersTurn.delete(s.id) }
+        // The CLI exited: the wakeups its Stop hook reported went with it (not "lost" ones a restart should resume).
+        if (st === 'stopped' && s.mode === 'cli' && live.get(s.id)?.crons) setLive(s.id, { crons: 0 })
         // Project pages show who is working there right now.
         if (s.project_id && (st === 'stopped' ? 'idle' : st) !== s.status) hub.publish('projects', { type: 'changed' })
         // Claude may have committed: look for "fixes #N" now rather than at the next fetch.
@@ -794,6 +796,12 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     o.crons && 'cancelled the wakeups and loops you had scheduled: schedule again the ones you still need',
   ].filter(Boolean).join(', and ')}.)`
   const resumed = new Map<string, number>()
+  // `devdash session after` jobs out per session, when each started. shortcut: in memory, so a server restart forgets
+  // them (a followed session then counts as done when its turn ends); a job that never says it ended stops counting
+  // after JOB_HOURS. Keep them in the db if long jobs across restarts matter.
+  const jobs = new Map<string, number[]>()
+  const JOB_HOURS = 6
+  const jobsOut = (id: string) => (jobs.get(id) ?? []).filter((at) => Date.now() - at < JOB_HOURS * 3600_000).length
   async function resumeInterrupted(s: SessionRow, text = RESUME_TEXT) {
     resumed.set(s.id, Date.now())
     try {
@@ -965,7 +973,7 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
     // Someone else's message id would put their name on this one.
     if (id && (repo.senders(s.id)[id]?.id ?? user.id) !== user.id) throw new AppError(409, 'id_taken', 'That message id belongs to another message.')
     const { docs, note } = await attach(s, uuid, files, uploads)
-    repo.addSender(s.id, uuid, user.id)
+    repo.addSender(s.id, uuid, user.id, typed)
     typedTurn.set(s.id, (typedTurn.get(s.id) ?? true) && typed && user.id === s.owner_id)
     othersTurn.set(s.id, (othersTurn.get(s.id) ?? false) || user.id !== s.owner_id)
     const message = { role: 'user', content: content(`${text}${note}`.trim(), images, docs) }
@@ -1570,8 +1578,19 @@ export function claudeService({ db, agents, hub, notify, projects, tailnetConnec
       return () => void prompts.delete(fn)
     },
 
-    /** How many background helpers (shells, subagents, monitors) a session has running after its turn. */
-    background: (id: string) => live.get(id)?.tasks?.length ?? 0,
+    /**
+     * What a session still has out after its turn, so it isn't done yet: background helpers (shells, subagents,
+     * monitors), wakeups and loops it scheduled, and `devdash session after` jobs that will wake it.
+     */
+    background: (id: string) => (live.get(id)?.tasks?.length ?? 0) + (live.get(id)?.crons ?? 0) + jobsOut(id),
+    /** A `devdash session after` job for this session started (+1) or ended (-1). */
+    job(id: string, delta: 1 | -1) {
+      const at = jobs.get(id) ?? []
+      if (delta > 0) at.push(Date.now())
+      else at.shift()
+      if (at.length) jobs.set(id, at)
+      else jobs.delete(id)
+    },
 
     /** A member's sessions that aren't archived, for features that watch them, each saying whether it's a team role's. */
     ownedActive: (username: string) => repo.ownedActive(username).map((s) => ({ ...s, role: !!roleLabel(s) })),
