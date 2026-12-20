@@ -131,7 +131,7 @@ install -m 755 "$REL/deploy/devdash-cli" /usr/local/bin/devdash
 # Compacks is every member's memory (apps/agent/src/compacks.ts): the version this release is built for, installed or
 # switched to on every deploy (one already there: no download). Offline, DevDash runs without it (no restore, no memory
 # tools; also with an older one, which it refuses) until an admin installs it from the Server page.
-/usr/local/libexec/devdash-compacks-update.sh || echo "could not install Compacks now: install it from the Server page" >&2
+/usr/local/libexec/devdash-compacks-update.sh --ensure || echo "could not install Compacks now: install it from the Server page" >&2
 
 # Codex's sandbox: where AppArmor restricts user namespaces (Ubuntu 24.04), only the bubblewrap Codex ships may make
 # them, by this profile. Checked before it's installed, and a load that fails only warns: Codex then asks to run

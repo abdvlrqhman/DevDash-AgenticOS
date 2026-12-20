@@ -4,7 +4,8 @@
 # release, checked against the release's SHA-256 before anything is unpacked. Its own self-update stays off: members'
 # sessions run it with COMPACKS_NO_UPDATE=1, and this root-owned install is what the Server page updates. Versioned dirs
 # + a `current` symlink; keeps the previous version for rollback. Run as root; downloading runs as devdash-build.
-# Usage: compacks-update.sh [version]   (default: the version DevDash is built and tested against, compacks.ts VERSION)
+# Usage: compacks-update.sh [version | --ensure]   (none: the latest release, the Server page's Update; --ensure: every
+# deploy, keeps a working install at compacks.ts VERSION or newer, else installs that version; a version: that one)
 set -euo pipefail
 main() {
 [[ $(id -u) -eq 0 ]] || { echo "run as root" >&2; exit 1; }
@@ -22,9 +23,24 @@ ROOT_TMP=$(mktemp -d)
 trap 'rm -rf "$TMP" "$ROOT_TMP"' EXIT
 build() { runuser -u devdash-build -- "$@"; }
 get() { build curl -fsSL --max-time "$1" -H 'User-Agent: devdash-compacks-update' "${@:2}"; }
-VER=${1:-0.2.1}
+# The oldest Compacks DevDash works with (apps/agent compacks.ts VERSION).
+MIN=0.2.1
+at_least() { [[ $(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1) == "$2" ]]; }
+VER=${1:-}
+if [[ $VER == --ensure ]]; then
+  # Every deploy: a working install at MIN or newer stays as it is (no network); otherwise MIN is installed.
+  CUR=$(build env HOME="$TMP" COMPACKS_NO_UPDATE=1 "$BASE/current/bin/compacks" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
+  if [[ -n $CUR ]] && at_least "$CUR" "$MIN"; then echo "compacks: $CUR"; exit 0; fi
+  VER=$MIN
+elif [[ -z $VER ]]; then
+  # The Server page's Update: the project's latest release, as GitHub names it, never below MIN.
+  VER=$(get 30 "$API/latest" | grep -oE '"tag_name": *"v?[0-9]+\.[0-9]+\.[0-9]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+  [[ -n $VER ]] || { echo "couldn't read Compacks' latest release: nothing changed" >&2; exit 1; }
+  at_least "$VER" "$MIN" || { echo "Compacks' latest release ($VER) is older than $MIN, which DevDash needs: nothing changed" >&2; exit 1; }
+fi
 VER=${VER#v}
-[[ $VER =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $1" >&2; exit 1; }
+# A version named by hand (a rollback) is the admin's choice, older than MIN too: then memory stays off until updated.
+[[ $VER =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: ${1:-latest}" >&2; exit 1; }
 TAG=v$VER
 ASSET=compacks-$TARGET.tar.gz
 DIR="$BASE/$VER"

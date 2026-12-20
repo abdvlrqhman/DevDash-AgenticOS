@@ -40,10 +40,10 @@ const run = (...args: string[]) => spawnSync('bash', [join(import.meta.dirname, 
   encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin`, DEVDASH_COMPACKS_BASE: base, DEVDASH_COMPACKS_LINK: link },
 })
 
-test('compacks-update installs the version DevDash is built for, checked against its checksum, switches current, and keeps the previous one', async () => {
+test('compacks-update: --ensure installs the version DevDash needs, Update the latest release, checked against its checksum; the previous one stays', async () => {
   const { VERSION } = await import('../apps/agent/src/compacks.ts')
   const { COMPACKS_VERSION } = await import('../apps/server/src/modules/status/service.ts')
-  assert.equal(/VER=\$\{1:-([\d.]+)\}/.exec(readFileSync(join(import.meta.dirname, 'compacks-update.sh'), 'utf8'))?.[1], VERSION, "the script's default is the agent's")
+  assert.equal(/MIN=([\d.]+)/.exec(readFileSync(join(import.meta.dirname, 'compacks-update.sh'), 'utf8'))?.[1], VERSION, "the script's floor is the agent's")
   assert.equal(COMPACKS_VERSION, VERSION, "the Server page's is the agent's")
   release('0.1.2')
   const first = run('0.1.2')
@@ -52,19 +52,32 @@ test('compacks-update installs the version DevDash is built for, checked against
   assert.equal(statSync(join(base, '0.1.2', 'bin', 'compacks')).mode & 0o777, 0o755)
   assert.equal(readlinkSync(join(base, 'current')), join(base, '0.1.2'))
   assert.equal(readlinkSync(link), join(base, 'current', 'bin', 'compacks'))
+  // Every deploy (--ensure): 0.1.2 is older than DevDash needs, so the needed version goes in.
   release(VERSION)
-  assert.equal(run().status, 0)
+  const ensured = run('--ensure')
+  assert.equal(ensured.status, 0, ensured.stderr)
   assert.equal(readlinkSync(join(base, 'current')), join(base, VERSION))
   assert.ok(existsSync(join(base, '0.1.2')), 'the previous version stays, for rollback')
   assert.equal(execFileSync(join(base, 'current', 'bin', 'compacks'), ['--version'], { encoding: 'utf8' }).trim(), `compacks ${VERSION}`)
-  // Every deploy runs it: with that version there, nothing is downloaded (offline too).
+  // The Server page's Update (no argument): the latest release GitHub names.
+  release('9.4.1')
+  writeFileSync(join(site, 'releases_latest'), JSON.stringify({ tag_name: 'v9.4.1' }))
+  const latest = run()
+  assert.equal(latest.status, 0, latest.stderr)
+  assert.equal(readlinkSync(join(base, 'current')), join(base, '9.4.1'))
+  // With a working newer one there, a deploy changes nothing and downloads nothing (offline too).
   rmSync(site, { recursive: true }); mkdirSync(site)
-  const again = run()
+  const again = run('--ensure')
   assert.equal(again.status, 0, again.stderr)
-  // Rolling back is asking for that version: it's there already.
-  const back = run('0.1.2')
+  assert.equal(readlinkSync(join(base, 'current')), join(base, '9.4.1'))
+  // Update with GitHub unreachable: nothing changes.
+  const offline = run()
+  assert.equal(offline.status, 1)
+  assert.match(offline.stderr, /couldn't read Compacks' latest release: nothing changed/)
+  // Rolling back is asking for the previous version: it's kept (one back), so nothing is downloaded.
+  const back = run(VERSION)
   assert.equal(back.status, 0, back.stderr)
-  assert.equal(readlinkSync(join(base, 'current')), join(base, '0.1.2'))
+  assert.equal(readlinkSync(join(base, 'current')), join(base, VERSION))
 })
 
 test('compacks-update refuses a bad checksum, a bad version and a release without this machine\'s build, changing nothing', () => {

@@ -15,7 +15,7 @@ const run = promisify(execFile)
 /** Google's release manifests for Antigravity's CLI, as its own installer reads them (antigravity.google/cli/install.sh). */
 const AGY_MANIFESTS = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
 const read = (path: string) => { try { return readFileSync(path, 'utf8') } catch { return null } }
-/** The Compacks DevDash is built for: the same as apps/agent compacks.ts VERSION and deploy/compacks-update.sh's default. */
+/** The oldest Compacks DevDash works with: the same as apps/agent compacks.ts VERSION and the update script's floor. */
 export const COMPACKS_VERSION = '0.2.1'
 /** The release this server runs (/opt/devdash/releases/<id>, the real path it started from): agents should run it too. */
 export const RELEASE = basename(resolve(import.meta.dirname, '../../../../..'))
@@ -143,6 +143,8 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
       },
     }
   }
+  /** Whether version a is at least b (x.y.z). */
+  const newer = (a: string, b: string) => { const n = (v: string) => v.split('.').map(Number).reduce((t, x) => t * 1000 + x, 0); return n(a) >= n(b) }
   const ran = (bin: string) => () => run(bin, ['--version'], { timeout: 10_000 }).then((r) => r.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null)
   const npmLatest = (pkg: string) => () => fetch(`https://registry.npmjs.org/${pkg}/latest`, { signal: AbortSignal.timeout(5000) })
     .then((r) => r.json() as Promise<{ version?: string }>).then((j) => j.version ?? null)
@@ -163,11 +165,15 @@ export function statusService({ db, agents, services, browser, runDir, dataDir, 
     newest: () => fetch(`${AGY_MANIFESTS}/linux_${process.arch === 'arm64' ? 'arm64' : 'amd64'}.json`, { signal: AbortSignal.timeout(5000) })
       .then((r) => r.json() as Promise<{ version?: string }>).then((j) => (/^\d+\.\d+\.\d+$/.test(j.version ?? '') ? j.version! : null)),
   })
-  // Compacks, every member's memory (deploy/compacks-update.sh): its newest is the version this DevDash is built and
-  // tested against (apps/agent compacks.ts VERSION), which the update installs; a later release comes with DevDash's own
-  // update. Sessions run it fresh for each step, so a new version applies at once.
+  // Compacks, every member's memory (deploy/compacks-update.sh): its newest is the project's latest GitHub release, which
+  // the update installs; never below the version this DevDash needs (apps/agent compacks.ts VERSION). Sessions run it
+  // fresh for each step, so a new version applies at once.
   const compacks = agentInstall({
-    name: 'compacks', read: ran('/opt/devdash/compacks/current/bin/compacks'), installed: linked('compacks'), newest: async () => COMPACKS_VERSION,
+    name: 'compacks', read: ran('/opt/devdash/compacks/current/bin/compacks'), installed: linked('compacks'),
+    newest: () => fetch('https://api.github.com/repos/abdvlrqhman/compacks/releases/latest', { headers: { 'user-agent': 'devdash' }, signal: AbortSignal.timeout(5000) })
+      .then((r) => r.json() as Promise<{ tag_name?: string }>)
+      .then((j) => { const v = j.tag_name?.replace(/^v/, '') ?? ''; return /^\d+\.\d+\.\d+$/.test(v) && newer(v, COMPACKS_VERSION) ? v : COMPACKS_VERSION })
+      .catch(() => COMPACKS_VERSION),
   })
   // The team browser: neko's image. An update downloads its newest release of the major version the root helper speaks
   // (its settings and API), which the browser runs from its next start.
