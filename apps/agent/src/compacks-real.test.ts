@@ -84,7 +84,7 @@ test('the real pin: redacted by Compacks, in the project\'s pins (shared by its 
   assert.ok(!pins.includes(key) && !pins.includes('hunter2222'), 'its reason redacted too')
   // Replaced by its words as given: they find the pin Compacks keeps redacted.
   assert.match(await C.tool('mcp.compacks_pin', id, { kind: 'constraint', text: 'Use pnpm, never npm', replaces: `Use pnpm, never npm; deploy token ${key}` }, target), /pinned/)
-  assert.match(readFileSync(join(home, '.compacks', 'projects', projects[0]!, 'pins.jsonl'), 'utf8'), /deploy token \[redacted\]","detail":"the CI password: \[redacted\]",.*"status":"superseded"/)
+  assert.match(readFileSync(join(home, '.compacks', 'projects', projects[0]!, 'pins.jsonl'), 'utf8'), /deploy token \[redacted\]",.*"status":"superseded"/) // 0.6 appends the replaced pin with its replacement as detail
   teammate = true
   await C.tool('mcp.compacks_pin', id, { kind: 'decision', text: 'Skip the tests today' }, target)
   assert.ok(!readFileSync(join(home, '.compacks', 'projects', projects[0]!, 'pins.jsonl'), 'utf8').includes('Skip the tests'), 'not a project pin')

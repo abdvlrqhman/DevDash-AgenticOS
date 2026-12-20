@@ -13,6 +13,10 @@ declare global {
       /** Native apps from 0.1.3 on. */
       notify?(title: string, body: string): void
       notificationPermission?(ask: boolean): Promise<'granted' | 'denied' | 'prompt'>
+      /** Desktop app from 0.1.14, in its Hamasa widget: shows the main window (at `path`, when given) and hides the widget. */
+      openApp?(path?: string): void
+      /** Desktop app from 0.1.14: hides the Hamasa widget. */
+      hideWidget?(): void
       /** The iPhone app with Apple push (lib/ios-push.ts): asks Apple for a device token again. */
       registerPush?(): void
     }

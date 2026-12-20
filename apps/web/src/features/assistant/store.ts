@@ -31,6 +31,10 @@ export function toggleBig() {
 export const useBig = () => useSyncExternalStore(subscribe, () => big)
 
 /** On phones the chat covers the whole page: what it opens there has to close it to be seen. */
+/** The desktop app's Hamasa widget (apps/shell/src-tauri/src/widget.rs): this chat alone, in a small window of its own. */
+export const WIDGET_PATH = '/widget/hamasa'
+export const inWidget = () => location.pathname === WIDGET_PATH
+
 export const panelCoversPage = () => !window.matchMedia('(min-width: 640px)').matches
 
 /** The conversation the open chat shows, so a notification about it isn't shown on top of it. */

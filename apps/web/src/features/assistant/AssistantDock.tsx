@@ -9,7 +9,7 @@ import { useTopic } from '@/lib/live'
 import { cn } from '@/lib/utils'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { sessionQuery, type Session } from '../claude/data'
-import { AGENT_NAME, panelCoversPage, setAssistantOpen, toggleAssistant, useAssistantOpen, useBig } from './store'
+import { AGENT_NAME, inWidget, panelCoversPage, setAssistantOpen, toggleAssistant, useAssistantOpen, useBig } from './store'
 
 /**
  * Hamasa, each member's personal agent: an expandable chat over the page's bottom-right corner, never part of the
@@ -67,11 +67,16 @@ export function useMarkSeen(id: string) {
   useEffect(() => {
     if (!due) return
     const look = () => {
-      if (document.visibilityState === 'visible') void unwrap(api.api.assistant.seen.$post({ json: { sessionId: id } })).then((r) => qc.setQueryData(assistantQuery.queryKey, r), () => {})
+      // The widget's window can be hidden and still say visible: there it counts once it has the focus.
+      if (document.visibilityState === 'visible' && (!inWidget() || document.hasFocus())) void unwrap(api.api.assistant.seen.$post({ json: { sessionId: id } })).then((r) => qc.setQueryData(assistantQuery.queryKey, r), () => {})
     }
     look()
     document.addEventListener('visibilitychange', look)
-    return () => document.removeEventListener('visibilitychange', look)
+    window.addEventListener('focus', look)
+    return () => {
+      document.removeEventListener('visibilitychange', look)
+      window.removeEventListener('focus', look)
+    }
   }, [due, id, qc])
 }
 

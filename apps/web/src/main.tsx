@@ -53,6 +53,16 @@ const app = createRoute({
   },
 })
 
+// The desktop app's Hamasa widget: the chat alone, in its own small window (no sidebar, no notifications of its own).
+const widget = createRoute({
+  getParentRoute: () => root,
+  path: '/widget/hamasa',
+  component: lazy(() => import('./features/assistant/HamasaWidget'), 'HamasaWidget'),
+  beforeLoad: async ({ context }) => {
+    if (!(await context.queryClient.ensureQueryData(meQuery))) throw redirect({ to: '/login' })
+  },
+})
+
 const home = createRoute({ getParentRoute: () => app, path: '/', component: HomePage })
 const members = createRoute({ getParentRoute: () => app, path: '/members', component: lazy(() => import('./features/members/MembersPage'), 'MembersPage') })
 const terminal = createRoute({
@@ -133,7 +143,7 @@ const legacyClaude = createRoute({
 })
 
 const router = createRouter({
-  routeTree: root.addChildren([login, invite, reset, storageCallback, app.addChildren([home, claude.addChildren([claudeIndex, claudeSetup, claudeSession]), legacyClaude, terminal, files, vaultRoute, network, storage, browserRoute, serverRoute, services, service, serviceView, projects, project, projectSkill, skills, skillReview, skill, teamRole, teamThreads, teamThread, approvals, approvalsProject, buildRun, tasks, task, tools, tool, notes, note, members, account, more, autopilot, autopilotActivity])]),
+  routeTree: root.addChildren([login, invite, reset, storageCallback, widget, app.addChildren([home, claude.addChildren([claudeIndex, claudeSetup, claudeSession]), legacyClaude, terminal, files, vaultRoute, network, storage, browserRoute, serverRoute, services, service, serviceView, projects, project, projectSkill, skills, skillReview, skill, teamRole, teamThreads, teamThread, approvals, approvalsProject, buildRun, tasks, task, tools, tool, notes, note, members, account, more, autopilot, autopilotActivity])]),
   context: { queryClient },
   defaultPreload: 'intent',
 })

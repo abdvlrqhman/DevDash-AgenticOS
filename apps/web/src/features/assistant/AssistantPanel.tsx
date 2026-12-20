@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, ArrowLeftRight, CalendarClock, Ellipsis, Eraser, ExternalLink, History as HistoryIcon, Maximize2, Minimize2, Minus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { AppWindow, ArrowLeft, ArrowLeftRight, CalendarClock, Ellipsis, Eraser, ExternalLink, History as HistoryIcon, Maximize2, Minimize2, Minus, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { confirmAction } from '@/components/app/confirm'
 import { NativeSelect } from '@/components/app/native-select'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,7 @@ import { modeLabel, profilesQuery, relativeTime, sessionQuery, STATUS_LABEL, typ
 import { HARNESS, HARNESSES, harnessOf, type Harness } from '../claude/harness'
 import { ModelMenu, SessionView, type Updater } from '../claude/SessionPage'
 import { AgentGlyph, assistantQuery, statusDot } from './AssistantDock'
-import { AGENT_NAME, pageTag, panelCoversPage, setAssistantOpen, showingSession, toggleBig, useBig } from './store'
+import { AGENT_NAME, inWidget, pageTag, panelCoversPage, setAssistantOpen, showingSession, toggleBig, useBig } from './store'
 import { openVoiceSettings, useVoice, VoiceBar, VoiceButton, voiceQuery } from '../voice/VoiceMode'
 import { FollowSetting, FollowStrip } from './Following'
 
@@ -49,6 +49,13 @@ export function AssistantPanel() {
 /** Expand (not on phones, where the chat is the whole screen already) and minimize, at the end of every top bar. */
 function WindowButtons() {
   const big = useBig()
+  // The desktop widget is its own small window: open the app from it, or put it away.
+  if (inWidget()) return (
+    <>
+      <Button variant="ghost" size="icon" aria-label="Open DevDash" title="Open DevDash" onClick={() => window.devdashShell?.openApp?.()}><AppWindow /></Button>
+      <Button variant="ghost" size="icon" aria-label="Hide" title="Hide (Esc)" onClick={() => window.devdashShell?.hideWidget?.()}><Minus /></Button>
+    </>
+  )
   return (
     <>
       <Button variant="ghost" size="icon" className="max-sm:hidden" aria-label={big ? 'Make smaller' : 'Expand'} title={big ? 'Make smaller' : 'Expand'} onClick={toggleBig}>

@@ -12,6 +12,8 @@ use tauri_plugin_opener::OpenerExt;
 mod ios_push;
 #[cfg(desktop)]
 mod tray;
+#[cfg(desktop)]
+mod widget;
 
 /// Desktop self-update, from the space this app opens rather than from GitHub: DevDash's repository can be private, so
 /// each space serves the app's releases itself (https://<space>/api/app/latest.json). Every update is still checked
@@ -105,8 +107,28 @@ const BRIDGE: &str = r#"
       });
     },
     showDownload(id) { location.href = 'devdash-shell://reveal?id=' + encodeURIComponent(id) },
+    openApp(path) { location.href = 'devdash-shell://open-app?p=' + encodeURIComponent(path || '') },
+    hideWidget() { location.href = 'devdash-shell://hide-widget' },
   };
 "#;
+
+/// The bridge every window of the space gets (the main window, Hamasa's widget), with this app's version.
+fn bridge() -> String {
+    #[cfg(target_os = "ios")]
+    let bridge = [BRIDGE, ios_push::BRIDGE].concat();
+    #[cfg(not(target_os = "ios"))]
+    let bridge = BRIDGE.to_string();
+    // The page can tell what this app can do (0.1.9 on: links can go through openExternal on phones too).
+    format!("{bridge}\n  window.devdashShell.version = '{}';\n", env!("CARGO_PKG_VERSION"))
+}
+
+/// The page background for light or dark mode, so loading never flashes white in dark mode.
+fn background(window: &tauri::WebviewWindow) -> tauri::webview::Color {
+    match window.theme().unwrap_or(tauri::Theme::Light) {
+        tauri::Theme::Dark => tauri::webview::Color(10, 10, 10, 255),
+        _ => tauri::webview::Color(250, 250, 250, 255),
+    }
+}
 
 fn is_external(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "mailto")
@@ -193,6 +215,10 @@ fn shell_action(app: &tauri::AppHandle, url: &Url) {
         }
         #[cfg(target_os = "ios")]
         Some("push-register") => ios_push::register(app),
+        #[cfg(desktop)]
+        Some("open-app") => widget::open_app(app, &param(url, "p")),
+        #[cfg(desktop)]
+        Some("hide-widget") => widget::hide(app),
         #[cfg(desktop)]
         Some("reveal") => {
             let file = param(url, "id").parse::<usize>().ok().and_then(|i| DOWNLOADED.lock().unwrap().get(i).cloned());
@@ -312,17 +338,13 @@ pub fn run() {
                 app.handle().plugin(tauri_plugin_process::init())?;
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
                 tray::create(app.handle())?;
+                app.handle().plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
+                widget::register(app.handle());
             }
 
-            #[cfg(target_os = "ios")]
-            let bridge = [BRIDGE, ios_push::BRIDGE].concat();
-            #[cfg(not(target_os = "ios"))]
-            let bridge = BRIDGE.to_string();
-            // The page can tell what this app can do (0.1.9 on: links can go through openExternal on phones too).
-            let bridge = format!("{bridge}\n  window.devdashShell.version = '{}';\n", env!("CARGO_PKG_VERSION"));
             let nav_app = app.handle().clone();
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .initialization_script(bridge)
+                .initialization_script(bridge())
                 .on_navigation(move |url| {
                     if url.scheme() != "devdash-shell" {
                         return true;
@@ -369,12 +391,7 @@ pub fn run() {
             };
 
             let window = builder.build()?;
-            // Match the page background to light/dark mode, so loading never flashes white in dark mode.
-            let bg = match window.theme().unwrap_or(tauri::Theme::Light) {
-                tauri::Theme::Dark => tauri::webview::Color(10, 10, 10, 255),
-                _ => tauri::webview::Color(250, 250, 250, 255),
-            };
-            let _ = window.set_background_color(Some(bg));
+            let _ = window.set_background_color(Some(background(&window)));
             let home = window.url().ok().filter(|u| u.scheme() != "about").unwrap_or_else(|| Url::parse(BUNDLED_HOME).expect("valid URL"));
             app.manage(Home(home));
             Ok(())
